@@ -928,6 +928,7 @@ export function Composer() {
   // Mounted per message (keyed in App): the editor starts from this state's HTML.
   const c0 = compose()!;
   let editorEl!: HTMLDivElement;
+  let subjectEl!: HTMLInputElement;
   let root!: HTMLElement;
   const [editor, setEditor] = createSignal<Editor>();
   const [tick, setTick] = createSignal(0);
@@ -1044,8 +1045,11 @@ export function Composer() {
       onTransaction: () => setTick((t) => t + 1),
     });
     setEditor(ed);
-    // Reopened (undo, edit after a failure) or a reply with recipients: straight to the text.
-    if (c0.to.length > 0) ed.commands.focus('end');
+    // Recipients but no subject yet (a new message to someone, from an address's menu or the
+    // address book): the subject next. Reopened (undo, edit after a failure) or a reply with
+    // recipients: straight to the text.
+    if (c0.to.length > 0 && !c0.subject.trim()) subjectEl.focus();
+    else if (c0.to.length > 0) ed.commands.focus('end');
     onCleanup(() => ed.destroy());
   });
 
@@ -1337,6 +1341,7 @@ export function Composer() {
             Subject
           </label>
           <input
+            ref={subjectEl}
             id="cmp-subject"
             class="cmp-subject"
             type="text"

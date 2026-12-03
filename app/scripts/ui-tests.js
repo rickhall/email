@@ -4174,7 +4174,7 @@ describe('attachments, many', () => {
 });
 
 describe('people in the header', () => {
-  test('right-click a name: write to them, or copy their address', async () => {
+  test('right-click a name: write to them (the subject focused), or copy their address', async () => {
     const { page, errors, context, close } = await open({ threaded: false });
     try {
       await page.evaluate(() => {
@@ -4206,6 +4206,8 @@ describe('people in the header', () => {
       // The name with the address, as it goes out.
       const fromAddr = (await page.locator('.reader .reader-from-addr').textContent()).replace(/[<>]/g, '').trim();
       assert.deepEqual(to, [`${fromName} <${fromAddr}>`]);
+      // Who it goes to is filled in: the subject is next to write.
+      await w.waitForFunction(() => document.activeElement?.id === 'cmp-subject');
       assert.deepEqual(errors, []);
     } finally {
       await close();
