@@ -3792,6 +3792,46 @@ describe('sender pane', () => {
     }
   });
 
+  test("the list's keys work in the panel, on what's picked there: next, read, move, archive", async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.fill('.search-field input', 'from:lumengoods');
+      await page.waitForSelector('.search-layer .row');
+      await page.waitForTimeout(400);
+      await page.locator('.search-layer .row').first().click();
+      await page.keyboard.press('ControlOrMeta+2');
+      await page.locator('.sp-row').nth(1).waitFor();
+      // J (the keymap's next): the next one picked and opened.
+      await page.locator('.sp-row').first().click();
+      await page.keyboard.press('j');
+      const second = await page.locator('.sp-row').nth(1).getAttribute('data-id');
+      await page.waitForFunction((id) => document.querySelector('.sp-row.on')?.dataset.id === id && document.querySelectorAll('.sp-row.on').length === 1, second);
+      // (The panel looks again for the one opened.)
+      await page.waitForTimeout(400);
+      // All of them: Shift+U marks them read, again unread, and they stay picked.
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.waitForFunction(() => document.querySelectorAll('.sp-row.on').length > 1);
+      const n = await page.locator('.sp-row.on').count();
+      await page.keyboard.press('Shift+U');
+      await page.waitForFunction(() => document.querySelectorAll('.sp-row.on.unread').length === 0);
+      await page.keyboard.press('Shift+U');
+      await page.waitForFunction((n) => document.querySelectorAll('.sp-row.on.unread').length === n, n);
+      // V: the panel's Move to… opens; Escape closes it.
+      await page.locator('.sp-list').focus();
+      await page.keyboard.press('v');
+      await page.locator('.move-picker').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.move-picker').waitFor({ state: 'detached' });
+      assert.equal(await page.evaluate(() => document.activeElement?.className), 'sp-list', 'back in the panel');
+      // E archives them all, not just the list's selection.
+      await page.keyboard.press('e');
+      await page.locator('.toast', { hasText: `Archived ${n.toLocaleString('en-US')} messages` }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('deleting just the open one opens the next email; Undo goes back', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {

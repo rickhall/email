@@ -145,7 +145,8 @@ come first when you type an address.
 **Everything from a sender** at a glance: Ctrl/⌘+2 opens a panel beside the message with all
 the mail from whoever sent it, in every folder. Select them all (Ctrl/⌘+A) and delete, archive or
 move them to a folder at once — the quickest way to clear out a newsletter, or to file all of
-someone's mail; the next message opens in its place.
+someone's mail; the next message opens in its place. The list's keys work there too (archive,
+move, delete, read, star…), on what you've picked in the panel.
 
 ![The sender panel beside a message, three messages picked](docs/screenshots/sender.png)
 

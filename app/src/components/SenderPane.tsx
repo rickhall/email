@@ -2,10 +2,10 @@ import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show
 import { api, errorMessage, events, type Action, type MessageSummary, type SenderPage } from '../api';
 import { folderById, revealMessage, selectedMessageId, selectedThread, setSenderPane } from '../state';
 import { fmtNum, smartDate } from '../lib/format';
-import { hint, MOD } from '../lib/shortcuts';
+import { commandFor, hint, MOD } from '../lib/shortcuts';
 import { ArchiveIcon, CloseIcon, ForwardIcon, MoveIcon, ReadIcon, TrashIcon } from './Icons';
 import { platform } from '../lib/platform';
-import { advancePastRemoved, registerSenderSelectAll, UNDO_WINDOW_MS } from '../lib/actions';
+import { advancePastRemoved, registerSenderSelectAll, runShortcut, UNDO_WINDOW_MS } from '../lib/actions';
 import { forwardAsAttachments } from '../lib/compose';
 import { hideToast, showToast } from './Toast';
 import { cardFor, loadCards } from '../lib/addressBook';
@@ -110,6 +110,9 @@ export function SenderPane() {
   const allPicked = () => rows().length > 0 && rows().every((m) => picked().has(m.id));
   const modKey = (e: MouseEvent | KeyboardEvent) => (platform === 'macos' ? e.metaKey : e.ctrlKey);
   let listEl!: HTMLDivElement;
+  let moveBtn!: HTMLButtonElement;
+  /** The move picker was opened with the keymap's Move key (in the list), not the button. */
+  let openedByKey = false;
 
   /** A click on row `i`: just it (and open it), ⌘/Ctrl one more or one less, ⇧ a range. */
   function click(m: MessageSummary, i: number, e: MouseEvent) {
@@ -151,26 +154,61 @@ export function SenderPane() {
     forwardAsAttachments(accountId, chosen.map((m) => ({ id: m.id, subject: m.subject, size: m.size ?? 0 })));
   }
 
+  /** Make row `i` the one the keys are at: just it (and open it), or with ⇧ one more picked. */
+  function stepTo(i: number, extend: boolean) {
+    const m = rows()[Math.max(0, Math.min(rows().length - 1, i))];
+    if (!m) return;
+    const k = rows().indexOf(m);
+    if (extend) {
+      const next = new Set(picked());
+      next.add(m.id);
+      setPicked(next);
+      anchor = m.id;
+    } else click(m, k, new MouseEvent('click'));
+    listEl.querySelectorAll('.sp-row')[k]?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** The panel's keys: the list's own (from the keymap, lib/shortcuts.ts) on what's picked here,
+   *  not on the list's selection. With none or one picked (the one open), the rest (reply,
+   *  snooze, tags, undo…) act on the open message, as they do from the list. */
   function onKey(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.altKey) return;
     const at = rows().findIndex((r) => r.id === anchor);
+    const cmd = commandFor(e);
+    const chosen = rows().filter((m) => picked().has(m.id));
+    const some = chosen.length > 0;
+    const pageRows = Math.max(1, Math.floor(listEl.clientHeight / (listEl.querySelector<HTMLElement>('.sp-row')?.offsetHeight || 48)) - 1);
     if (modKey(e) && !e.shiftKey && e.key.toLowerCase() === 'a') {
       void pickEverything();
-    } else if (e.key === 'Escape' && picked().size > 0) {
+    } else if (e.key === 'Escape' && some) {
       setPicked(new Set<number>());
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && picked().size > 0) {
+    } else if ((e.key === 'Delete' || e.key === 'Backspace' || cmd === 'delete') && some) {
       void act({ kind: 'trash' }, 'Deleted');
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      const i = Math.max(0, Math.min(rows().length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)));
-      const m = rows()[i];
-      if (!m) return;
-      if (e.shiftKey) {
-        const next = new Set(picked());
-        next.add(m.id);
-        setPicked(next);
-        anchor = m.id;
-      } else click(m, i, new MouseEvent('click'));
-      listEl.querySelectorAll('.sp-row')[i]?.scrollIntoView({ block: 'nearest' });
-    } else return;
+    } else if (cmd === 'archive' && some) {
+      void act({ kind: 'archive' }, 'Archived');
+    } else if (cmd === 'move' && some) {
+      if (!busy()) {
+        openedByKey = true;
+        setMovePicker(moveBtn);
+      }
+    } else if (cmd === 'spam' && some) {
+      void act({ kind: 'spam' }, 'Marked as spam');
+    } else if (cmd === 'unread' && some) {
+      // As in the list: any unread makes them all read, else all unread.
+      void act({ kind: chosen.some((m) => m.unread) ? 'read' : 'unread' }, '');
+    } else if (cmd === 'star' && some) {
+      void act({ kind: chosen.some((m) => !m.flagged) ? 'flag' : 'unflag' }, '');
+    } else if (cmd === 'forward' && chosen.length > 1) {
+      forward();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || cmd === 'next' || cmd === 'prev') {
+      stepTo(at + (e.key === 'ArrowDown' || cmd === 'next' ? 1 : -1), e.shiftKey);
+    } else if (cmd === 'first' || cmd === 'last') {
+      stepTo(cmd === 'first' ? 0 : rows().length - 1, false);
+    } else if (cmd === 'page-down' || cmd === 'page-up') {
+      stepTo(Math.max(0, at) + (cmd === 'page-down' ? pageRows : -pageRows), false);
+    } else if (chosen.length > 1 || (chosen.length === 1 && chosen[0]!.id !== source()) || !runShortcut(e)) {
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
   }
@@ -200,7 +238,7 @@ export function SenderPane() {
       // Deleting what's open here: the overview moves on to the next email, as its own Delete does.
       // Finding the next one failing (the conversation changed meanwhile) doesn't stop the
       // delete: the reader just doesn't move on.
-      if (action.kind === 'trash' || action.kind === 'archive' || action.kind === 'move') putBack = await advancePastRemoved(moving).catch(() => null);
+      if (action.kind === 'trash' || action.kind === 'archive' || action.kind === 'move' || action.kind === 'spam') putBack = await advancePastRemoved(moving).catch(() => null);
       // All at once: each can be undone only for a while after it's made (UNDO_WINDOW_MS), so
       // the first mustn't wait on the others.
       const started = Date.now();
@@ -213,14 +251,21 @@ export function SenderPane() {
       }
       // Undo offered only while it can still work (less a moment for the click to get there).
       const undoLeft = ops.length ? started + UNDO_WINDOW_MS - 300 - Date.now() : 0;
+      // Marked: no toast (the rows show it). The Mark read button clears the picks; marked by key
+      // (no label) they stay, to mark back with the same key.
+      if (action.kind === 'read' || action.kind === 'unread' || action.kind === 'flag' || action.kind === 'unflag') {
+        if (label) setPicked(new Set<number>());
+        return;
+      }
       setPicked(new Set<number>());
-      if (action.kind === 'read') return;
       if (!changed) putBack?.();
       const n = moving.length;
       const toast = showToast({
         kind: 'ok',
         text:
-          action.kind === 'move'
+          action.kind === 'spam'
+            ? n === 1 ? 'Marked as spam' : `Marked ${fmtNum(n)} messages as spam`
+            : action.kind === 'move'
             ? `Moved ${n === 1 ? '1 message' : `${fmtNum(n)} messages`} to ${label}` +
               (chosen.length > n ? ` (${fmtNum(chosen.length - n)} already there)` : '')
             : `${label} ${n === 1 ? '1 message' : `${fmtNum(n)} messages`}`,
@@ -313,8 +358,12 @@ export function SenderPane() {
               aria-label="Move to folder"
               aria-haspopup="dialog"
               aria-expanded={!!movePicker()}
+              ref={moveBtn}
               disabled={busy()}
-              onClick={(e) => setMovePicker(movePicker() ? null : e.currentTarget)}
+              onClick={(e) => {
+                openedByKey = false;
+                setMovePicker(movePicker() ? null : e.currentTarget);
+              }}
             >
               <MoveIcon />
             </button>
@@ -337,8 +386,10 @@ export function SenderPane() {
                 .map((m) => m.id)}
               anchor={btn()}
               onClose={(refocus) => {
+                const b = btn();
                 setMovePicker(null);
-                if (refocus) btn().focus();
+                // Back where it was opened from: the button, or the list when opened by key.
+                if (refocus) (openedByKey ? listEl : b).focus();
               }}
               onPick={(dest) => {
                 setMovePicker(null);
