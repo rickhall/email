@@ -6679,6 +6679,25 @@ body.dragging-message * {
   word-break: break-all;
   user-select: text;
 }
+.src-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.find-bar.src-find {
+  top: 8px;
+  right: 22px;
+}
+::highlight(src-find-hit) {
+  background-color: rgba(255, 204, 0, 0.75);
+  color: #000;
+}
+::highlight(src-find-current) {
+  background-color: rgb(255, 150, 50);
+  color: #000;
+}
 .src-ask {
   flex: none;
   display: flex;

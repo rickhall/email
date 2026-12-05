@@ -2177,9 +2177,23 @@ export function createMockBackend(): Backend {
         `Date: ${date}`,
         `Message-ID: <${m.id}@demo.example>`,
         'MIME-Version: 1.0',
-        'Content-Type: text/plain; charset=utf-8',
-        '',
-        m.snippet ?? '',
+        ...(m.hasAttachments
+          ? [
+              'Content-Type: multipart/mixed; boundary="b1"',
+              '',
+              '--b1',
+              'Content-Type: text/plain; charset=utf-8',
+              '',
+              m.snippet ?? '',
+              '--b1',
+              'Content-Type: application/pdf; name="document.pdf"',
+              'Content-Transfer-Encoding: base64',
+              '',
+              // A big attachment's lines (a source thousands of lines long, as a real one is).
+              ...Array.from({ length: 3000 }, (_, i) => `JVBERi0xLjcKJcfsj6IKNSAwIG9iago8PC9MZW5ndGggNiAwIFIvRmlsdGVyIC9GbGF0ZUR${(i * 7919).toString(36).padStart(8, 'm')}`),
+              '--b1--',
+            ]
+          : ['Content-Type: text/plain; charset=utf-8', '', m.snippet ?? '']),
       ].join('\r\n');
     },
     async google_status() {

@@ -58,7 +58,7 @@ function clear() {
 
 /** The text as a pattern in `highlightRegex`'s shape: group 1 the (empty) boundary, group 2 the
  *  match; any case. */
-function pattern(text: string): RegExp {
+export function findPattern(text: string): RegExp {
   return new RegExp(`()(${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
 }
 
@@ -68,7 +68,7 @@ function mark() {
   const text = findText();
   const root = pane();
   if (!text || !root) return;
-  const re = pattern(text);
+  const re = findPattern(text);
   const hl = highlight(HIT);
   for (const el of root.querySelectorAll<HTMLElement>('iframe, .plain')) {
     if (el instanceof HTMLIFrameElement) {

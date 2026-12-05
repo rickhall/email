@@ -150,8 +150,8 @@ move, delete, read, star…), on what you've picked in the panel.
 
 ![The sender panel beside a message, three messages picked](docs/screenshots/sender.png)
 
-**Message source** (Ctrl/⌘+U or ⌥⌘U, or right-click a message), with questions to Claude
-about it: why wasn't this marked as spam, is it genuine, who really sent it.
+**Message source** (Ctrl/⌘+U or ⌥⌘U, or right-click a message), with Ctrl/⌘+F to find in it
+and questions to Claude about it: why wasn't this marked as spam, is it genuine, who really sent it.
 
 **AI apps:** let Claude Desktop, Claude Code or another MCP app read, search, draft and tidy
 your mail (Settings › AI apps; off until you turn it on; deleting and sending always ask you
