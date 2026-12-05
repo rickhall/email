@@ -137,6 +137,14 @@ enum Cmd {
     GraphProbe {
         email: String,
     },
+    /// Why a Microsoft account's IMAP won't open: signs in in the browser (as the app does, with
+    /// Graph too), shows what Microsoft's tokens say the account is, asks Graph who it is, then
+    /// tries IMAP on each of Microsoft's servers with each name it might go by. Nothing is
+    /// stored or changed.
+    MsImapProbe {
+        /// The address, to fill in on Microsoft's page.
+        email: Option<String>,
+    },
     /// A server's folders as it lists them (LIST, with attributes) and which are subscribed
     /// (LSUB). Read-only; signs in as `flags` does.
     Folders {
@@ -274,6 +282,7 @@ async fn main() -> Result<()> {
             conn.logout().await;
             Ok(())
         }
+        Cmd::MsImapProbe { email } => ms_imap_probe(email.as_deref()).await,
         Cmd::Probe { email, folder, uid, host } => probe::run(&email, &folder, uid, &host).await,
         Cmd::ReconcileCheck { data_dir, email, folder, chunk } => {
             use std::collections::HashSet;
@@ -482,5 +491,121 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// A JWT's claims (its payload, unchecked), or None for a token that isn't one (Microsoft
+/// accounts' access tokens for Outlook are opaque).
+fn jwt_claims(token: &str) -> Option<serde_json::Value> {
+    use base64::Engine;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+async fn ms_imap_probe(hint: Option<&str>) -> Result<()> {
+    use mail_core::oauth;
+    let redirect = oauth::Redirect::listen().await?;
+    let pkce = oauth::Pkce::new();
+    let uri = redirect.uri.clone();
+    let url = oauth::microsoft_authorize_url(&uri, redirect.state(), &pkce.challenge, hint, true);
+    println!("Signing in in the browser…");
+    if std::process::Command::new("open").arg(&url).status().is_err() {
+        println!("Open this: {url}");
+    }
+    let code = redirect.code().await?;
+    let tokens = oauth::microsoft_exchange(&code, &pkce.verifier, &uri).await?;
+    println!("\ngranted scopes: {}", tokens.scope.as_deref().unwrap_or("?"));
+
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |n: Option<&str>| {
+        if let Some(n) = n.map(str::trim).filter(|n| n.contains('@')) {
+            if !names.iter().any(|x| x.eq_ignore_ascii_case(n)) {
+                names.push(n.to_string());
+            }
+        }
+    };
+    if let Some(claims) = tokens.id_token.as_deref().and_then(jwt_claims) {
+        println!("\nID token:");
+        for k in ["email", "preferred_username", "name", "tid", "oid", "sub", "iss", "idp"] {
+            if let Some(v) = claims.get(k) {
+                println!("  {k}: {v}");
+            }
+        }
+        add(claims["email"].as_str());
+        add(claims["preferred_username"].as_str());
+    } else {
+        println!("\nno ID token");
+    }
+    match jwt_claims(&tokens.access_token) {
+        Some(c) => {
+            println!("\nmail access token (a JWT):");
+            for k in ["aud", "scp", "upn", "unique_name", "puid", "tid", "idtyp"] {
+                if let Some(v) = c.get(k) {
+                    println!("  {k}: {v}");
+                }
+            }
+            add(c["upn"].as_str());
+            add(c["unique_name"].as_str());
+        }
+        None => println!("\nmail access token: opaque ({} characters), as for a personal account", tokens.access_token.len()),
+    }
+
+    // Graph: who the account is there, and its mailbox's addresses.
+    if let Some(refresh) = tokens.refresh_token.as_deref() {
+        match oauth::microsoft_refresh_for(refresh, oauth::GRAPH_SCOPES).await {
+            Ok(g) => {
+                let auth = format!("Bearer {}", g.access_token);
+                for path in ["/v1.0/me/mailFolders/inbox?$select=displayName,totalItemCount", "/v1.0/me/messages?$top=1&$select=receivedDateTime,toRecipients"] {
+                    match oauth::graph_get(&auth, path).await {
+                        Ok((status, body)) => {
+                            println!("\nGraph {path}: {status}\n  {}", body.chars().take(800).collect::<String>());
+                        }
+                        Err(e) => println!("\nGraph {path}: {e:#}"),
+                    }
+                }
+            }
+            Err(e) => println!("\nGraph token refused: {e:#}"),
+        }
+    }
+    if let Some(h) = hint {
+        add(Some(h));
+    }
+
+    println!("\nIMAP, with the mail token:");
+    for host in ["outlook.office365.com", "imap-mail.outlook.com", "outlook.office.com"] {
+        for user in &names {
+            let cfg = mail_core::imap::ServerConfig {
+                host: host.into(),
+                port: 993,
+                user: user.clone(),
+                credentials: mail_core::imap::Credentials::OAuth2 { access_token: tokens.access_token.clone() },
+            };
+            match mail_core::imap::connect(&cfg).await {
+                Ok(mut conn) => {
+                    let inbox = conn.session.examine("INBOX").await.map(|m| m.exists.to_string()).unwrap_or_else(|e| format!("EXAMINE failed: {e}"));
+                    println!("  {host} as {user}: OPENED (INBOX: {inbox} messages)");
+                    conn.logout().await;
+                }
+                Err(e) => println!("  {host} as {user}: {e:#}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::jwt_claims;
+    use base64::Engine;
+
+    #[test]
+    fn a_jwt_s_claims_are_read_and_an_opaque_token_has_none() {
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"email":"john.doe@example.com","tid":"t1"}"#);
+        let claims = jwt_claims(&format!("h.{payload}.sig")).expect("claims");
+        assert_eq!(claims["email"], "john.doe@example.com");
+        assert_eq!(claims["tid"], "t1");
+        assert!(jwt_claims("EwBIBMl6BAAUBKgm8k1UswUNwklmy2v7U").is_none(), "an opaque token");
+        assert!(jwt_claims("a.not-base64!.c").is_none());
     }
 }

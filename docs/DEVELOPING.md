@@ -153,7 +153,7 @@ scopes; Graph then keeps a refresh token of its own (keychain entry `<address>#g
 `oauth::graph_key`), apart from the mail one: two renewals racing with one rotating token left
 the second refused. A refused Graph renewal is retried after an hour (mail's stay refused until
 a new sign-in). `mailsync graph-probe <email>` checks it,
-read-only.
+read-only. `mailsync ms-imap-probe [address]` is for a Microsoft account that can't be added ("authenticated but not connected" with IMAP turned on): a browser sign-in as the app's, with Graph, then it prints the ID token's claims (and the access token's, when it's a JWT, as a work account's is), reads the inbox through Graph, and tries IMAP with the token on `outlook.office365.com`, `imap-mail.outlook.com` and `outlook.office.com` as each name the tokens give. Nothing is stored. Some old Outlook.com mailboxes open through Graph and on none of these (#77).
 
 It's set on each computer, and nothing on one tells another, so it's offered
 (`components/GraphOffer.tsx`): right after a Microsoft account is added, once on each
