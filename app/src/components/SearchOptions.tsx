@@ -6,7 +6,7 @@ import {
   folderById,
   SEARCH_FIELDS,
   searchFields,
-  searchScope,
+  searchScopeNow,
   selectedFolderId,
   setSearchFields,
   setSearchScope,
@@ -28,7 +28,7 @@ const MENU_W = 230;
 const ALT = platform === 'macos' ? '⌥' : 'Alt';
 
 const multi = () => (accounts()?.length ?? 0) > 1;
-const scope = (): SearchScope => (searchScope() === 'accounts' && !multi() ? 'all' : searchScope());
+const scope = (): SearchScope => (searchScopeNow() === 'accounts' && !multi() ? 'all' : searchScopeNow());
 const folderName = () => folderById(selectedFolderId())?.displayName ?? 'This folder';
 export const scopeLabel = () => (scope() === 'accounts' ? 'All accounts' : scope() === 'all' ? 'All folders' : folderName());
 const allFields = () => searchFields().length === ALL_SEARCH_FIELDS.length;

@@ -1870,6 +1870,78 @@ describe('search', () => {
   });
 });
 
+describe('tags in the sidebar', () => {
+  test("a tag under Tags shows its mail from every account, whatever the search's scope; typing hands the scope back", async () => {
+    // The search set to this folder only.
+    const { page, errors, close } = await open({ threaded: false, init: () => localStorage.setItem('ui.searchScope', JSON.stringify('folder')) });
+    try {
+      const tags = page.locator('.sidebar-tags .tag-view');
+      assert.ok((await tags.count()) >= 5, 'the defined tags are listed');
+      const results = async () => {
+        await page.waitForFunction(() => /\d+ results?$/.test(document.querySelector('.search-count span')?.textContent?.trim() ?? ''));
+        return Number((await page.locator('.search-count span').first().textContent()).replace(/[^\d]/g, ''));
+      };
+      // Typed: in this folder only.
+      await page.fill('.search-field input', 'tag:"Important"');
+      await page.waitForSelector('.search-layer .row');
+      const here = await results();
+      await page.fill('.search-field input', '');
+      // From the sidebar: every account.
+      const important = tags.filter({ hasText: 'Important' });
+      await important.click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === 'tag:"Important"');
+      await page.waitForFunction((n) => {
+        const t = document.querySelector('.search-count span')?.textContent?.trim() ?? '';
+        return /\d+ results?$/.test(t) && Number(t.replace(/[^\d]/g, '')) > n;
+      }, here);
+      const everywhere = await results();
+      assert.ok(everywhere > here, `${everywhere} in every account, ${here} in the folder`);
+      assert.match(await page.locator('.search-field input').getAttribute('placeholder'), /all accounts/i, 'it says where it looks');
+      await page.waitForFunction(() => document.querySelector('.sidebar-tags .tag-view.selected')?.textContent?.includes('Important'));
+      // Every row has the tag.
+      const n = Math.min(10, await page.locator('.search-layer .row').count());
+      for (let i = 0; i < n; i++) assert.ok((await page.locator('.search-layer .row').nth(i).locator('.tag-dot').count()) > 0, `row ${i} is tagged`);
+      // Typing more: the search's own scope again, and the tag isn't marked.
+      await page.locator('.search-field input').press('End');
+      await page.keyboard.type(' ');
+      await page.waitForFunction(() => !document.querySelector('.sidebar-tags .tag-view.selected'));
+      await page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) === n, here);
+      assert.equal(await page.evaluate(() => localStorage.getItem('ui.searchScope')), '"folder"', 'the chosen scope is kept');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('tags in the sidebar, on or off', () => {
+  test('Settings › General turns the sidebar’s Tags off and on, kept after a reload', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.locator('.sidebar-tags .tag-view').first().waitFor();
+      const toggle = async (on) => {
+        await page.keyboard.press('ControlOrMeta+,');
+        await page.locator('.st-nav-item', { hasText: 'General' }).click();
+        const box = page.locator('.st-check', { hasText: 'Show them in the sidebar' }).locator('input');
+        if (on) await box.check();
+        else await box.uncheck();
+        await page.keyboard.press('Escape');
+      };
+      await toggle(false);
+      await page.locator('.sidebar-tags').waitFor({ state: 'detached' });
+      await page.reload();
+      await page.waitForSelector('.folder-layer .row');
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('.sidebar-tags').count(), 0, 'still off after a reload');
+      await toggle(true);
+      await page.locator('.sidebar-tags .tag-view').first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('settings layout', () => {
   test('Keyboard: the search narrows the shortcuts by name, section or key; Esc empties it', async () => {
     const { page, errors, close } = await open({ threaded: false });

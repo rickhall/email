@@ -8,6 +8,7 @@ import { pictureLevel, setPictureLevel, type PictureLevel } from '../lib/senderI
 import { attachmentSearch, domainRules, httpPictures, setAttachmentSearch, setDomainRules, setHttpPictures } from '../lib/privacy';
 import { setTheme, theme, THEMES } from '../lib/theme';
 import { pinFavorites, setPinFavorites } from '../lib/favorites';
+import { setSidebarTags, sidebarTags } from '../lib/tags';
 import { accountLogo, logoFromFile, setAccountLogo } from '../lib/accountLogos';
 import {
   bindKey,
@@ -1300,6 +1301,12 @@ function GeneralSection() {
           <label class="st-check">
             <input type="checkbox" checked={pinFavorites()} onChange={(e) => setPinFavorites(e.currentTarget.checked)} />
             Keep them at the top of the sidebar while the folders scroll
+          </label>
+        </Field>
+        <Field label="Tags">
+          <label class="st-check">
+            <input type="checkbox" checked={sidebarTags()} onChange={(e) => setSidebarTags(e.currentTarget.checked)} />
+            Show them in the sidebar, each with its mail from every account
           </label>
         </Field>
       </SettingsGroup>

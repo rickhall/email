@@ -534,6 +534,45 @@ body.resizing iframe {
   overflow-x: hidden;
   scrollbar-width: none;
 }
+/* Tags (under Favorites): each tag's mail in every account, its icon in the tag's color. */
+.sidebar-tags {
+  padding: 2px 0 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--sep);
+}
+/* A tag's row: a folder row's look (not its class: that's for folders). */
+.tag-view {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin: 0 8px;
+  padding-right: 10px;
+  width: calc(100% - 16px);
+  box-sizing: border-box;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+  transition: background 80ms;
+}
+.tag-view:hover {
+  background: var(--bg-hover);
+}
+.tag-view.selected {
+  background: var(--away-sel-folder-bg, var(--sel-folder-bg));
+}
+.tag-view.selected .folder-name {
+  font-weight: 650;
+  color: var(--away-sel-folder-fg, var(--sel-folder-fg));
+}
+.sidebar-tags .folder-name {
+  flex: 1 1 auto;
+}
+.sidebar-tags .folder-icon svg path {
+  fill: currentColor;
+  fill-opacity: 0.85;
+}
 .fav-head {
   padding: 8px 14px 4px 16px;
   font-size: 11px;
