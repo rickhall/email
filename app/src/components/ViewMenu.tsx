@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import type { ListSort } from '../api';
+import { api, type ListSort } from '../api';
 import {
   conversationScope,
   includeTrash,
@@ -296,6 +296,21 @@ export function ViewMenuPopover() {
             <span class="vm-label">Settings…</span>
             <kbd>{hint('settings')}</kbd>
           </button>
+          <Show when={platform !== 'macos'}>
+            <div class="vm-sep" />
+            <button
+              role="menuitem"
+              class="vm-item"
+              onClick={() => {
+                setOpen(false);
+                void api.quitApp();
+              }}
+            >
+              <span class="vm-check" aria-hidden="true" />
+              <span class="vm-label">Quit</span>
+              <kbd>{hint('quit')}</kbd>
+            </button>
+          </Show>
         </div>
       </Portal>
     </Show>

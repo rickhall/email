@@ -706,6 +706,8 @@ export interface EventMap {
   'export-finished': ExportResult;
   /** closing (or, quit, quitting) with an export running: ask, then close_anyway */
   'confirm-close': { status: ExportStatus; quit: boolean };
+  /** quitting: each compose window saves its draft now, then says so (draft_saved) */
+  'save-drafts': null;
   /** mailto: links came from another program: take them (take_mailto_links) */
   mailto: null;
   /** writing help: a piece of the text being written for request `requestId` */
@@ -885,6 +887,8 @@ export interface CommandMap {
   export_status: { args: Record<string, never>; ret: ExportStatus | null };
   remove_account: { args: { accountId: number }; ret: void };
   close_anyway: { args: { quit: boolean }; ret: void };
+  quit_app: { args: Record<string, never>; ret: void };
+  draft_saved: { args: Record<string, never>; ret: void };
   default_mail_status: { args: Record<string, never>; ret: DefaultMail };
   make_default_mail: { args: Record<string, never>; ret: void };
   set_account_mark: { args: { accountId: number; letter: string | null; color: string | null }; ret: void };

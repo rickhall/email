@@ -4,6 +4,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { readText } from '@tauri-apps/plugin-clipboard-manager';
 import { emit as tauriEmit, listen as tauriListen } from '@tauri-apps/api/event';
 import { api, isTauri, type FileInfo } from '../api';
+import { platform } from './platform';
 
 // Windows: the main window, and one compose window per draft ("compose-<draft id>"). In the
 // browser preview a compose window is a popup page (?compose=<id>), and windows talk over a
@@ -23,6 +24,17 @@ export const composeDraftId: number | null = windowLabel.startsWith('compose-') 
 export const isComposeWindow = composeDraftId != null;
 
 export const isSettingsWindow = windowLabel === 'settings';
+
+// Linux and Windows: Ctrl+Q quits, from any of the app's windows, a dialog open or not (macOS:
+// the app menu's ⌘Q). There's no menu bar there; View options has Quit too.
+if (platform !== 'macos') {
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.code === 'KeyQ') {
+      e.preventDefault();
+      void api.quitApp();
+    }
+  });
+}
 
 /** Where Settings opens: a section (null: where it was) and the account whose page is shown. */
 export interface SettingsAt {

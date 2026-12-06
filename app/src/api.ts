@@ -438,6 +438,10 @@ export const api = {
   exportStatus: (): Promise<ExportStatus | null> => call('export_status', {}),
   /** Stop the export and close the window (or quit) after all. */
   closeAnyway: (quit: boolean): Promise<void> => call('close_anyway', { quit }),
+  /** Quit (Linux, Windows): drafts being written are saved first; an export asks first. */
+  quitApp: (): Promise<void> => call('quit_app', {}),
+  /** This compose window has saved its draft, as quitting asked (save-drafts). */
+  draftSaved: (): Promise<void> => call('draft_saved', {}),
   /** Remove an account from this computer (nothing changes on the server). */
   removeAccount: (accountId: number): Promise<void> => call('remove_account', { accountId }),
   /** Leave an address out of the suggestions from now on. */
@@ -484,6 +488,7 @@ export const events = {
   onExportProgress: (cb: (p: EventMap['export-progress']) => void) => on('export-progress', cb),
   onExportFinished: (cb: (p: EventMap['export-finished']) => void) => on('export-finished', cb),
   onConfirmClose: (cb: (p: EventMap['confirm-close']) => void) => on('confirm-close', cb),
+  onSaveDrafts: (cb: () => void) => on('save-drafts', cb),
   onAiText: (cb: (p: EventMap['ai-text']) => void) => on('ai-text', cb),
   onMcpConfirm: (cb: (p: EventMap['mcp-confirm']) => void) => on('mcp-confirm', cb),
   onMcpConfirmDone: (cb: (p: EventMap['mcp-confirm-done']) => void) => on('mcp-confirm-done', cb),

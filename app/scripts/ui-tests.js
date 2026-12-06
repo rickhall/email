@@ -2587,6 +2587,44 @@ describe('accounts', () => {
     }
   });
 
+  test('Quit (Linux, Windows): in View options and Ctrl+Q, from a dialog too; with an export running it asks first', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const quits = () => page.evaluate(() => window.__quits ?? 0);
+      await page.locator('.folder-layer .view-menu-btn').click();
+      const item = page.locator('.vm-item', { hasText: 'Quit' });
+      assert.equal((await item.locator('kbd').textContent()).trim(), 'Ctrl+Q');
+      await item.click();
+      await page.waitForFunction(() => window.__quits === 1);
+      assert.equal(await page.locator('.vm-item').count(), 0, 'the menu closed');
+      // Ctrl+Q, also over a dialog (Settings here).
+      await page.keyboard.press('Control+q');
+      await page.waitForFunction(() => window.__quits === 2);
+      await page.keyboard.press('Control+,');
+      await page.waitForSelector('.settings');
+      await page.keyboard.press('Control+q');
+      await page.waitForFunction(() => window.__quits === 3);
+      // An export running: asked, and Keep exporting doesn't quit.
+      const who = (await page.locator('.sidebar .account-name').allTextContents())[1];
+      const card = await accountCard(page, who);
+      await card.getByRole('button', { name: 'Export…' }).click();
+      await page.getByRole('button', { name: 'Choose folder and export…' }).click();
+      await page.waitForSelector('.acct-dialog', { state: 'detached' });
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Control+q');
+      const ask = page.locator('.modal.confirm');
+      await ask.getByText(/An export of .* is still running/).waitFor();
+      await ask.getByRole('button', { name: 'Keep exporting' }).click();
+      assert.equal(await quits(), 3, 'not quit');
+      await page.keyboard.press('Control+q');
+      await ask.getByRole('button', { name: 'Stop export and quit' }).click();
+      await page.waitForFunction(() => window.__quits === 4);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('export an account, then remove it', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {

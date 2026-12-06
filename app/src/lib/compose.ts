@@ -361,6 +361,14 @@ function reopen(draft: unknown): void {
   if (d && typeof d === 'object' && 'accountId' in d) void openDraftWindow(d);
 }
 
+if (isComposeWindow) {
+  // Quitting: the draft as it is now, not as it was at the last pause in typing.
+  void events.onSaveDrafts(async () => {
+    await saveNow();
+    await api.draftSaved().catch(() => {});
+  });
+}
+
 if (!isComposeWindow) {
   // A compose window sent a message (and closed): the undo window plays out here.
   onBroadcast('compose-sent', ({ id, sendAt }) => {

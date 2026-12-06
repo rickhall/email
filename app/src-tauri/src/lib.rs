@@ -1414,14 +1414,55 @@ struct ConfirmClose {
 
 /// Stop the export, then close the main window (`quit`: quit) after all: the user said so.
 #[tauri::command]
-fn close_anyway(app: tauri::AppHandle, core: State<'_, Arc<Core>>, quit: bool) {
+async fn close_anyway(app: tauri::AppHandle, core: State<'_, Arc<Core>>, quit: bool) -> Res<()> {
     core.cancel_export();
     if quit {
-        app.exit(0);
+        quit_now(&app).await;
     } else if let Some(w) = app.get_webview_window("main") {
         // destroy: no second close request (the export may take a moment to stop)
         let _ = w.destroy();
     }
+    Ok(())
+}
+
+/// Quit (Linux and Windows: Ctrl+Q, or View options › Quit; macOS has its app menu's). With an
+/// export running it asks first, as closing does ("confirm-close"). Compose windows don't keep
+/// the app then, as closing the main window lets them: their drafts are saved first.
+#[tauri::command]
+async fn quit_app(app: tauri::AppHandle) -> Res<()> {
+    tracing::info!("quit asked");
+    if !ask_before_closing(&app, true) {
+        quit_now(&app).await;
+    }
+    Ok(())
+}
+
+/// The compose windows still to save their drafts before quitting (`quit_now`), by label.
+#[derive(Default)]
+struct DraftsToSave(std::sync::Mutex<BTreeSet<String>>);
+
+/// A compose window has saved its draft, as `quit_now` asked ("save-drafts").
+#[tauri::command]
+fn draft_saved(window: tauri::WebviewWindow, waiting: State<'_, DraftsToSave>) {
+    waiting.0.lock().unwrap_or_else(|e| e.into_inner()).remove(window.label());
+}
+
+/// Each compose window saves its draft (each answers `draft_saved`; at most two seconds, so a
+/// window that doesn't answer can't keep the app), then the app ends.
+async fn quit_now(app: &tauri::AppHandle) {
+    let compose: BTreeSet<String> = app.webview_windows().into_keys().filter(|l| l.starts_with("compose-")).collect();
+    if !compose.is_empty() {
+        let n = compose.len();
+        *app.state::<DraftsToSave>().0.lock().unwrap_or_else(|e| e.into_inner()) = compose;
+        let _ = app.emit("save-drafts", ());
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < until && !app.state::<DraftsToSave>().0.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let left = app.state::<DraftsToSave>().0.lock().unwrap_or_else(|e| e.into_inner()).len();
+        tracing::info!(windows = n, unanswered = left, "quitting: drafts saved");
+    }
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -1626,6 +1667,7 @@ fn mailto_links(app: &tauri::App) {
     use tauri_plugin_deep_link::DeepLinkExt;
     app.manage(MailtoLinks::default());
     app.manage(AiRuns::default());
+    app.manage(DraftsToSave::default());
     let handle = app.handle().clone();
     app.deep_link().on_open_url(move |event| {
         let urls: Vec<String> = event.urls().iter().map(|u| u.to_string()).collect();
@@ -2001,6 +2043,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             take_mailto_links,
             close_anyway,
+            quit_app,
+            draft_saved,
             start_at_login,
             set_start_at_login,
             export_plan,

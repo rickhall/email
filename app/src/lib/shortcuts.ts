@@ -98,6 +98,7 @@ export const COMMANDS: CommandSection[] = [
       c('check-mail', 'Check for new mail'),
       c('shortcuts', 'Keyboard shortcuts', ['?']),
       c('settings', 'Settings', ['Mod+,']),
+      c('quit', 'Quit', ['Mod+Q']),
     ],
   },
   {

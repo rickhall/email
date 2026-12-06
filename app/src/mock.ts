@@ -1725,6 +1725,11 @@ export function createMockBackend(): Backend {
 
   const forgotten = new Set<string>();
   let exporting: { accountId: number; done: number; total: number; cancel: boolean } | null = null;
+  // Quitting, as the desktop app would end: counted, for the tests (a page can't end itself).
+  const quitNow = () => {
+    const w = window as unknown as { __quits?: number };
+    w.__quits = (w.__quits ?? 0) + 1;
+  };
   let mailDefault = false;
   const handlers: { [K in CommandName]: (args: CommandMap[K]['args']) => Promise<CommandMap[K]['ret']> } = {
     async list_accounts() {
@@ -2945,9 +2950,14 @@ export function createMockBackend(): Backend {
     async export_status() {
       return exporting ? { accountId: exporting.accountId, done: exporting.done, total: exporting.total } : null;
     },
-    async close_anyway() {
+    async close_anyway({ quit }) {
       if (exporting) exporting.cancel = true;
+      if (quit) quitNow();
     },
+    async quit_app() {
+      if (!(window as unknown as { __askClose: (quit: boolean) => boolean }).__askClose(true)) quitNow();
+    },
+    async draft_saved() {},
     async remove_account({ accountId }) {
       await sleep(1200); // a large account takes a while: the dialog shows it
       diskFree += 1_400_000_000;
