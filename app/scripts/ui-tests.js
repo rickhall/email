@@ -1770,9 +1770,9 @@ describe('search', () => {
       assert.equal(await page.locator('.search-layer .row').count(), 0, 'without the text: not found');
       assert.deepEqual(await ticked(), ['Subject', 'Sender', 'Recipients']);
       assert.equal(await narrowed(), true, 'the icon says the search is narrowed');
-      // Everything: all of them ticked; again, none (to tick one or two); nothing's looked for.
+      // Everything: all of them ticked, the headers too; again, none (to tick one or two); nothing's looked for.
       await item('Everything').click();
-      assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments']);
+      assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments', 'Headers']);
       await item('Everything').click();
       await page.waitForTimeout(400);
       assert.deepEqual(await ticked(), [], 'none');
@@ -1797,7 +1797,9 @@ describe('search', () => {
       await page.fill('.search-field input', 'package');
       await searchOptions(page);
       assert.deepEqual(await ticked(), ['Text']);
+      // Everything ticks the headers too; unticked, as they were to begin with.
       await item('Everything').click();
+      await item('Headers').click();
       assert.equal(await narrowed(), false);
       assert.deepEqual(errors, []);
     } finally {
@@ -1844,6 +1846,11 @@ describe('search', () => {
       await page.waitForSelector('.folder-layer .row');
       await searchOptions(page);
       assert.deepEqual(await ticked(), ['Headers']);
+      // Everything ticks and unticks the headers with the rest.
+      await item('Everything').click();
+      assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments', 'Headers']);
+      await item('Everything').click();
+      assert.deepEqual(await ticked(), [], 'Headers off with the rest');
       await item('Everything').click();
       await item('Headers').click();
       assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments']);
