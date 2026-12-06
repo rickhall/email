@@ -627,7 +627,8 @@ impl Core {
             }
             let mut started: Option<(std::time::Instant, usize)> = None;
             loop {
-                match store.index_bodies(100) {
+                // The headers first: only their start is read, so they're quick.
+                match store.index_headers(200).and_then(|h| Ok(h + store.index_bodies(100)?)) {
                     Ok(0) => {
                         if let Some((t, n)) = started.take()
                             && n > 1000

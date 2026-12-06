@@ -6,9 +6,11 @@ import {
   folderById,
   SEARCH_FIELDS,
   searchFields,
+  searchHeaders,
   searchScope,
   selectedFolderId,
   setSearchFields,
+  setSearchHeaders,
   setSearchScope,
   toggleSearchField,
   type SearchScope,
@@ -20,7 +22,8 @@ import { CheckIcon, FunnelIcon } from './Icons';
 // The search options, in one menu behind an icon after the search field: where to look (All
 // accounts, All folders, the current folder), what plain words are matched in (Match in: any
 // of them together; it stays open while ticking, ⌥/Alt-click ticks only that one, Everything
-// ticks them all or unticks them all). The funnel is accent-colored while Match in narrows
+// ticks them all or unticks them all; Headers, apart from Everything, adds every header's
+// name and value, as X-Mailer or a calendar's: ⌥/Alt-click looks only there). The funnel is accent-colored while Match in narrows
 // the search. (Unread, starred and with attachments only are View options › Show,
 // which the results' header has as a folder's does.)
 
@@ -37,15 +40,15 @@ const allFields = () => searchFields().length === ALL_SEARCH_FIELDS.length;
 export const fieldsLabel = (): string => {
   const on = SEARCH_FIELDS.filter((f) => searchFields().includes(f.field)).map((f) => f.label);
   const off = SEARCH_FIELDS.filter((f) => !searchFields().includes(f.field)).map((f) => f.label);
-  if (!off.length) return 'Everything';
-  if (!on.length) return 'Nothing';
-  return on.length > off.length ? `All but ${off.join(', ')}` : on.join(', ');
+  const fields = !off.length ? 'Everything' : !on.length ? '' : on.length > off.length ? `All but ${off.join(', ')}` : on.join(', ');
+  if (searchHeaders()) return fields ? `${fields}, Headers` : 'Headers';
+  return fields || 'Nothing';
 };
 /** The search field's placeholder: what a search will look through, before typing. */
 export const searchPlaceholder = () => `Search ${scope() === 'folder' ? folderName() : scopeLabel().toLowerCase()} · ${fieldsLabel().toLowerCase()}`;
-/** Match in narrows the search: the funnel is accent-colored (the line over the results and
- *  the placeholder say how). */
-const narrowed = () => !allFields();
+/** Match in isn't the usual (Everything, no headers): the funnel is accent-colored (the line
+ *  over the results and the placeholder say how). */
+const narrowed = () => !allFields() || searchHeaders();
 
 export function SearchOptions() {
   const [anchor, setAnchor] = createSignal<HTMLElement | null>(null);
@@ -57,7 +60,7 @@ export function SearchOptions() {
         aria-label="Search options"
         aria-haspopup="menu"
         aria-expanded={!!anchor()}
-        title={`Search options: ${scopeLabel()}${allFields() ? '' : ', some fields'}`}
+        title={`Search options: ${scopeLabel()}${allFields() ? '' : ', some fields'}${searchHeaders() ? ', headers' : ''}`}
         onClick={(e) => setAnchor(anchor() ? null : e.currentTarget)}
       >
         <FunnelIcon />
@@ -142,10 +145,24 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
               () => searchFields().includes(f.field),
               f.label,
               `Match plain words in ${f.label.toLowerCase()} · ${ALT}-click: only ${f.label.toLowerCase()}`,
-              (e) => toggleSearchField(f.field, e.altKey),
+              (e) => {
+                if (e.altKey) setSearchHeaders(false);
+                toggleSearchField(f.field, e.altKey);
+              },
             )
           }
         </For>
+        {check(
+          searchHeaders,
+          'Headers',
+          `Also match plain words in every header, as X-Mailer or a calendar's · ${ALT}-click: only the headers`,
+          (e) => {
+            if (e.altKey) {
+              setSearchFields([]);
+              setSearchHeaders(true);
+            } else setSearchHeaders(!searchHeaders());
+          },
+        )}
       </div>
     </Portal>
   );

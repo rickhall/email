@@ -1387,6 +1387,25 @@ export function createMockBackend(): Backend {
       }, 20_000);
   }
 
+  /** A message's headers in its source (the lines before the body's): also what search's
+   *  Headers looks through. An invitation has a calendar's header. */
+  function sourceHeaders(m: MessageSummary): string[] {
+    const date = new Date(m.date * 1000).toUTCString();
+    return [
+      `Return-Path: <${m.fromAddr}>`,
+      `Received: from mail.${m.fromAddr.split('@')[1] ?? 'example.com'} (mail.example.net [203.0.113.7])`,
+      `\tby mx.example.com with ESMTPS id x1si2; ${date}`,
+      `Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=${m.fromAddr}; dkim=pass header.d=${m.fromAddr.split('@')[1] ?? ''}`,
+      'X-Spam-Status: No, score=1.2',
+      ...(/^lunch tomorrow/i.test(m.subject) ? ['X-Calendar-Event: eventCreated; calendar=work'] : []),
+      `From: ${m.fromName ? `"${m.fromName}" ` : ''}<${m.fromAddr}>`,
+      `Subject: ${m.subject}`,
+      `Date: ${date}`,
+      `Message-ID: <${m.id}@demo.example>`,
+      'MIME-Version: 1.0',
+    ];
+  }
+
   // ---- quick search over sender / recipients / subject
   function runSearch(
     accountId: number | null,
@@ -1400,7 +1419,8 @@ export function createMockBackend(): Backend {
       !filter ||
       (filter.keep ?? []).includes(m.id) ||
       ((filter.read == null || filter.read === !m.unread) && (!filter.flagged || m.flagged) && (!filter.attachments || m.hasAttachments));
-    const inField = (f: SearchField) => !fields || fields.length === 0 || fields.includes(f);
+    // No fields: all but the headers (as the core).
+    const inField = (f: SearchField) => (!fields || fields.length === 0 ? f !== 'headers' : fields.includes(f));
     const terms: Term[] = parseQuery(query);
     if (terms.length === 0) return [];
     const out: MessageSummary[] = [];
@@ -1416,6 +1436,7 @@ export function createMockBackend(): Backend {
         const textT = tokenize(m.snippet ?? '');
         // Attachments: the demo's have no text, only names.
         const filesT = tokenize((meta.get(m.id)?.attachments ?? []).map((a) => a.name).join(' '));
+        const headT = () => tokenize(sourceHeaders(m).join(' '));
         const ok = terms.every((t) => {
           const hit =
             t.field === 'tag'
@@ -1430,7 +1451,10 @@ export function createMockBackend(): Backend {
                     ? fieldMatches(textT, t.words)
                     : t.field === 'attachment'
                     ? fieldMatches(filesT, t.words)
+                    : t.field === 'header'
+                    ? fieldMatches(headT(), t.words)
                     : (inField('attachments') && fieldMatches(filesT, t.words)) ||
+                      (inField('headers') && fieldMatches(headT(), t.words)) ||
                       (inField('sender') && fieldMatches(fromT, t.words)) ||
                       (inField('subject') && fieldMatches(subjT, t.words)) ||
                       (inField('recipients') && fieldMatches(toTokens, t.words)) ||
@@ -2165,18 +2189,8 @@ export function createMockBackend(): Backend {
       await sleep(10);
       const m = byId.get(id);
       if (!m) throw 'This message is no longer here.';
-      const date = new Date(m.date * 1000).toUTCString();
       return [
-        `Return-Path: <${m.fromAddr}>`,
-        `Received: from mail.${m.fromAddr.split('@')[1] ?? 'example.com'} (mail.example.net [203.0.113.7])`,
-        `\tby mx.example.com with ESMTPS id x1si2; ${date}`,
-        `Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=${m.fromAddr}; dkim=pass header.d=${m.fromAddr.split('@')[1] ?? ''}`,
-        'X-Spam-Status: No, score=1.2',
-        `From: ${m.fromName ? `"${m.fromName}" ` : ''}<${m.fromAddr}>`,
-        `Subject: ${m.subject}`,
-        `Date: ${date}`,
-        `Message-ID: <${m.id}@demo.example>`,
-        'MIME-Version: 1.0',
+        ...sourceHeaders(m),
         ...(m.hasAttachments
           ? [
               'Content-Type: multipart/mixed; boundary="b1"',

@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS messages (
     -- (a whole-message fallback in an account without "keep"), stripped at the next start;
     -- NULL not known yet
     attachments_stored INTEGER,
-    body_indexed    INTEGER NOT NULL DEFAULT 0 -- its text is in body_fts (0: still to do, or a new body)
+    body_indexed    INTEGER NOT NULL DEFAULT 0, -- its text is in body_fts (0: still to do, or a new body)
+    head_indexed    INTEGER NOT NULL DEFAULT 0 -- its header block is in head_fts (0: still to do, or a new body)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS messages_gm ON messages(account_id, gm_msgid) WHERE gm_msgid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_nobody ON messages(account_id, has_body, date DESC);
@@ -377,6 +378,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS file_fts_del AFTER DELETE ON messages BEGIN
     DELETE FROM file_fts WHERE rowid = OLD.id;
 END;
+-- The whole header block of messages whose body is here (every header's name and value, as
+-- X-Mailer or a calendar's headers), for search's Headers field. Filled in the background
+-- (`Store::index_headers`) from the stored message, as body_fts is.
+CREATE VIRTUAL TABLE IF NOT EXISTS head_fts USING fts5(
+    headers,
+    content='', contentless_delete=1,
+    tokenize='unicode61 remove_diacritics 2', prefix='2 3');
+CREATE TRIGGER IF NOT EXISTS head_fts_del AFTER DELETE ON messages BEGIN
+    DELETE FROM head_fts WHERE rowid = OLD.id;
+END;
+CREATE INDEX IF NOT EXISTS messages_head_unindexed ON messages(id) WHERE has_body=1 AND head_indexed=0;
 
 -- The highest message id used yet: a new message's id counts on from it (`NEXT_MESSAGE_ID`), so
 -- no id is used twice. (SQLite would reuse the newest one's id once it's deleted: a sent
@@ -501,6 +513,14 @@ const MIGRATIONS: &[fn(&Connection) -> Result<()>] = &[
         }
         Ok(())
     },
+    // 18: search in the headers of messages (head_fts, filled by `index_headers`)
+    |db| {
+        let has: bool = db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='head_indexed'")?.exists([])?;
+        if !has {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN head_indexed INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        Ok(())
+    },
 ];
 const SCHEMA_VERSION: i64 = BASE_VERSION + MIGRATIONS.len() as i64;
 
@@ -508,6 +528,16 @@ const SCHEMA_VERSION: i64 = BASE_VERSION + MIGRATIONS.len() as i64;
 /// than a step) must check: `SCHEMA` runs after the steps, so an older database may not have it.
 fn table_exists(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1")?.exists([name])?)
+}
+
+/// The header block of a raw message (up to the first empty line) as text, folded lines
+/// joined: what search's Headers field looks through.
+fn header_text(raw: &[u8]) -> String {
+    let crlf = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let lf = raw.windows(2).position(|w| w == b"\n\n");
+    let end = crlf.into_iter().chain(lf).min().unwrap_or(raw.len());
+    let text = String::from_utf8_lossy(&raw[..end]);
+    text.replace("\r\n", "\n").replace("\n ", " ").replace("\n\t", " ")
 }
 
 const BODY_SCHEMA: &str = r#"
@@ -2190,7 +2220,7 @@ impl Store {
         // A term matches in the header index or in the text: the union of the two.
         for t in terms.into_iter().flatten() {
             let mut sets = Vec::new();
-            for (table, expr) in [("msg_fts", t.head), ("body_fts", t.body), ("file_fts", t.files)] {
+            for (table, expr) in [("msg_fts", t.head), ("body_fts", t.body), ("file_fts", t.files), ("head_fts", t.headers)] {
                 if let Some(expr) = expr {
                     args.push(Box::new(expr));
                     sets.push(format!("SELECT rowid FROM {table} WHERE {table} MATCH ?{}", args.len()));
@@ -3307,7 +3337,7 @@ impl Store {
         // inline pictures): parsed only for whole bodies the parser says have attachments.
         let stored = omitted.is_none() && has_attachments && crate::partial::has_omittable(raw);
         self.db().execute(
-            "UPDATE messages SET has_body=1, snippet=?2, has_attachments=?3, omitted=?4, attachments_stored=?5, body_indexed=0
+            "UPDATE messages SET has_body=1, snippet=?2, has_attachments=?3, omitted=?4, attachments_stored=?5, body_indexed=0, head_indexed=0
              WHERE id=?1",
             params![id, snippet, has_attachments, omitted, stored],
         )?;
@@ -3385,6 +3415,57 @@ impl Store {
         // Those passed over are still waiting (a later batch takes them); a batch that only
         // passed over still counts as work, so the caller asks again.
         Ok(done_n.max(usize::from(!texts.is_empty())))
+    }
+
+    /// Make the headers of up to `batch` messages whose body is here searchable (head_fts),
+    /// newest first: only the header block is read. Returns how many were done: 0 when none
+    /// are waiting.
+    pub fn index_headers(&self, batch: usize) -> Result<usize> {
+        let ids: Vec<i64> = {
+            let db = self.rdb();
+            let mut stmt = db.prepare_cached("SELECT id FROM messages WHERE has_body=1 AND head_indexed=0 ORDER BY id DESC LIMIT ?1")?;
+            stmt.query_map([batch as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        // (id, the body's length as read, its headers)
+        let mut heads: Vec<(i64, Option<i64>, String)> = Vec::with_capacity(ids.len());
+        {
+            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            // The headers are at the start: no need to read a big message whole.
+            let mut stmt = bodies.prepare_cached("SELECT length(raw), substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
+            for id in &ids {
+                let row: Option<(i64, Vec<u8>)> = stmt.query_row([id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+                heads.push(match row {
+                    Some((len, start)) => (*id, Some(len), header_text(&start)),
+                    None => (*id, None, String::new()),
+                });
+            }
+        }
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        {
+            let mut del = tx.prepare_cached("DELETE FROM head_fts WHERE rowid=?1")?;
+            let mut add = tx.prepare_cached("INSERT INTO head_fts (rowid, headers) VALUES (?1, ?2)")?;
+            let mut done = tx.prepare_cached("UPDATE messages SET head_indexed=1 WHERE id=?1")?;
+            let mut waiting = tx.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND has_body=1 AND head_indexed=0")?;
+            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let mut len_now = bodies.prepare_cached("SELECT length(raw) FROM bodies WHERE message_id=?1")?;
+            for (id, len, text) in &heads {
+                // As in `index_bodies`: a message gone or given a new body since is left for later.
+                if !waiting.exists([id])? || len_now.query_row([id], |r| r.get::<_, i64>(0)).optional()? != *len {
+                    continue;
+                }
+                del.execute([id])?;
+                if !text.trim().is_empty() {
+                    add.execute(params![id, text])?;
+                }
+                done.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(heads.len())
     }
 
     /// The attachments of a message stored without them, as (name, mime, bytes) from the
@@ -6172,6 +6253,53 @@ mod tests {
     }
 
     #[test]
+    fn search_in_the_headers() {
+        let dir = std::env::temp_dir().join(format!("mail-core-search-headers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("x@example.com", "x", Provider::Imap, "h", 993).unwrap();
+        store
+            .sync_folder_list(acct.id, &[ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true }])
+            .unwrap();
+        let inbox = store.folders(acct.id).unwrap()[0].id;
+        let mk = |uid: u32, subject: &str| HeaderRecord { gm_msgid: None, gm_labels: None, subject: subject.into(), from_addr: "jane.doe@example.com".into(), ..rec(uid, 0, &[]) };
+        store.upsert_headers(acct.id, inbox, &[mk(1, "Lunch"), mk(2, "Notes"), mk(3, "Not here")], &HashMap::new()).unwrap();
+        let id = |subject: &str| -> i64 { store.db().query_row("SELECT id FROM messages WHERE subject=?1", [subject], |r| r.get(0)).unwrap() };
+        let hits = |q: &str, fields: &[&str]| -> Vec<String> {
+            store.search(acct.id, None, q, fields, 0, 50).unwrap().messages.into_iter().map(|m| m.subject).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+        };
+        // An invitation: a calendar's header, folded over two lines. The text mentions it too
+        // (after the blank line), which isn't a header.
+        store
+            .store_body(id("Lunch"), b"Subject: Lunch\r\nX-Calendar-Event: eventCreated;\r\n\tcalendar=work\r\nContent-Type: text/plain\r\n\r\nSee you there.\r\n", None, false, None)
+            .unwrap();
+        store.store_body(id("Notes"), b"Subject: Notes\nX-Mailer: Acme Mail\n\nNo eventCreated header here, only in the text.\n", None, false, None).unwrap();
+        // Not indexed yet: nothing.
+        assert!(hits("eventCreated", &["headers"]).is_empty());
+        assert_eq!(store.index_headers(1).unwrap(), 1);
+        assert_eq!(store.index_headers(100).unwrap(), 1);
+        assert_eq!(store.index_headers(100).unwrap(), 0, "each once");
+        assert_eq!(hits("eventCreated", &["headers"]), ["Lunch"]);
+        assert_eq!(hits("header:eventcreated", &[]), ["Lunch"], "with header:, whatever is ticked");
+        assert_eq!(hits("header:calendar=work", &[]), ["Lunch"], "a folded line's rest");
+        assert_eq!(hits("header:X-Mailer:Acme", &[]), ["Notes"], "a header's name and value");
+        assert_eq!(hits("header:see", &[]), Vec::<String>::new(), "not the text");
+        // Plain words: not in the headers unless asked for.
+        while store.index_bodies(100).unwrap() > 0 {}
+        assert_eq!(hits("eventCreated", &[]), ["Notes"], "the text, not the headers");
+        assert_eq!(hits("eventCreated", &["body", "headers"]), ["Lunch", "Notes"]);
+        // A new body: its headers are read again.
+        store.store_body(id("Lunch"), b"Subject: Lunch\r\n\r\nCanceled.\r\n", None, false, None).unwrap();
+        assert_eq!(store.index_headers(100).unwrap(), 1);
+        assert!(hits("header:eventCreated", &[]).is_empty());
+        // A message gone: its headers too.
+        store.db().execute("DELETE FROM messages WHERE subject='Notes'", []).unwrap();
+        let left: i64 = store.db().query_row("SELECT count(*) FROM head_fts WHERE head_fts MATCH 'acme'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn search_in_attachments() {
         let dir = std::env::temp_dir().join(format!("mail-core-search-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6310,6 +6438,7 @@ mod tests {
                  ALTER TABLE accounts DROP COLUMN shared_of;
                  ALTER TABLE messages DROP COLUMN attachments_stored;
                  DROP INDEX messages_unindexed; ALTER TABLE messages DROP COLUMN body_indexed;
+                 DROP INDEX messages_head_unindexed; ALTER TABLE messages DROP COLUMN head_indexed;
                  DROP TABLE identities;
                  CREATE TABLE identities (id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, email TEXT NOT NULL,
                    name TEXT NOT NULL, new_sig INTEGER, reply_sig INTEGER, is_default INTEGER NOT NULL DEFAULT 0);
@@ -6478,11 +6607,13 @@ mod tests {
         let db = Connection::open(dir.join("mail.db")).unwrap();
         db.execute_batch(&format!(
             "ALTER TABLE accounts DROP COLUMN nickname;
+             DROP INDEX messages_head_unindexed; ALTER TABLE messages DROP COLUMN head_indexed;
              CREATE TABLE account_names (account_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
              INSERT INTO account_names VALUES ({id}, 'Home mail');
              PRAGMA user_version={};",
-            // before the nickname step, which is followed by the one for shared mailboxes
-            SCHEMA_VERSION - 2
+            // before the nickname step, which is followed by the ones for shared mailboxes and
+            // for search in headers
+            SCHEMA_VERSION - 3
         ))
         .unwrap();
         drop(db);
