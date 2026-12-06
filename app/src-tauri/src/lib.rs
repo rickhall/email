@@ -397,6 +397,12 @@ async fn disable_graph(core: State<'_, Arc<Core>>, account_id: i64) -> Res<()> {
     core.disable_graph(account_id).map_err(err)
 }
 
+/// SPIKE: an account's mail through Microsoft Graph or IMAP (`Core::set_mail_graph`).
+#[tauri::command]
+async fn set_mail_graph(core: State<'_, Arc<Core>>, account_id: i64, on: bool) -> Res<()> {
+    core.set_mail_graph(account_id, on).map_err(err)
+}
+
 /// A message's whole source as text.
 #[tauri::command]
 async fn message_source(core: State<'_, Arc<Core>>, id: i64) -> Res<String> {
@@ -1184,6 +1190,14 @@ async fn forward_events(app: tauri::AppHandle, core: Arc<Core>) {
                 Ok(CoreEvent::MessageReady { id }) => { let _ = app.emit("message-ready", IdPayload { id }); }
                 Ok(CoreEvent::ActionFailed { message }) => { let _ = app.emit("action-failed", MessagePayload { message }); }
                 Ok(CoreEvent::Sync(status)) => { let _ = app.emit("sync-status", status); }
+                // Microsoft won't open the mailbox over IMAP: its mail through Graph (asked for if
+                // not allowed yet: the account's change brings the app's offer).
+                Ok(CoreEvent::MailboxClosed { account_id }) => {
+                    if let Err(e) = core.set_mail_graph(account_id, true) {
+                        tracing::warn!(account_id, "switching to Microsoft Graph: {e:#}");
+                    }
+                    accounts_dirty.insert(account_id);
+                }
                 Ok(CoreEvent::Sent { account_id, id }) => {
                     let _ = app.emit("message-sent", SendPayload { account_id, id, message: None });
                 }
@@ -2010,6 +2024,7 @@ pub fn run() {
             remove_account,
             enable_graph,
             disable_graph,
+            set_mail_graph,
             add_shared_mailbox,
             default_mail_status,
             make_default_mail,

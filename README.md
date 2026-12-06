@@ -55,7 +55,10 @@ Accounts › **+ Add account**.
   browser. If the form asks for a password for a Microsoft 365 address instead, choose **Sign in
   with Microsoft** under it. Outlook.com and Hotmail need IMAP turned on first (on outlook.com:
   Settings › Mail › Forwarding and IMAP). A newly made account may not be allowed to turn it on
-  for a while. Work and school accounts need IMAP allowed by their administrator. A **shared
+  for a while. Work and school accounts need IMAP allowed by their administrator. If Microsoft
+  still won't open the mailbox that way, Email reads it through Microsoft Graph instead, after
+  asking for your permission once more (Settings › Accounts › the account › Services › Mail
+  shows which, and switches). A **shared
   mailbox** you have Full Access to is added by its address in the account's settings
   (Settings › Accounts › the account › Identity): it opens through your sign-in, as an account of
   its own, and you can send from it if you also have Send As.

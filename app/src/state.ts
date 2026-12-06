@@ -599,6 +599,9 @@ function checkSelectedMessage(changed: number[]) {
 }
 
 let started = false;
+/** Each Microsoft account's last sync phase (see the sync status listener). */
+const lastPhase = new Map<number, string>();
+
 export async function initApp(): Promise<void> {
   if (started) return;
   started = true;
@@ -621,6 +624,13 @@ export async function initApp(): Promise<void> {
     }),
     events.onMessagesChanged(({ folderIds }) => checkSelectedMessage(folderIds)),
     events.onSyncStatus((s) => {
+      // A Microsoft account's state changing (an error, idle again) may be its mail switched to
+      // Microsoft Graph: the account list says (and the app asks for Graph if it isn't allowed).
+      const acc = (accounts() ?? []).find((a) => a.id === s.accountId);
+      if (acc?.auth === 'microsoft' && lastPhase.get(s.accountId) !== s.phase) {
+        lastPhase.set(s.accountId, s.phase);
+        api.listAccounts().then(setAccounts, (e) => console.warn('list_accounts', e));
+      }
       setSyncByAccount(s.accountId, s);
     }),
     events.onOpenMessage(({ folderId, id, gone }) => {

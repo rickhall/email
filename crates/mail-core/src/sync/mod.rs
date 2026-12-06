@@ -19,6 +19,7 @@
 
 pub mod chunked;
 pub mod export;
+pub mod graph_mail;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -166,6 +167,12 @@ struct Shared {
     /// Last status published to the UI.
     status: Mutex<SyncStatus>,
     gmail: Mutex<bool>,
+    /// SPIKE: this account's mail goes through Microsoft Graph, not IMAP (`graph_mail`).
+    graph_mail: bool,
+    /// Since when IMAP has refused to open the mailbox, with no connection since (Microsoft).
+    not_opened_since: Mutex<Option<std::time::Instant>>,
+    /// `CoreEvent::MailboxClosed` sent (once).
+    closed_reported: std::sync::atomic::AtomicBool,
     /// Credentials were rejected: every task parks until the account is restarted with new
     /// ones, rather than retrying (repeated bad logins can get an account locked).
     auth_failed: std::sync::atomic::AtomicBool,
@@ -250,6 +257,19 @@ impl Shared {
 
     /// While the first pass after connecting shows "Updating folders", name the folder it's on
     /// (routine passes stay quiet: they don't report this phase).
+    /// IMAP signed in but Microsoft didn't open the mailbox. Going on for
+    /// `graph_mail::MAILBOX_CLOSED_FOR` (no connection in between), on an account of its own
+    /// signed in with Microsoft: `CoreEvent::MailboxClosed`, once.
+    fn mailbox_not_opened(&self) {
+        use std::sync::atomic::Ordering;
+        let since = *self.not_opened_since.lock().unwrap().get_or_insert_with(std::time::Instant::now);
+        let microsoft = self.account.auth == AuthKind::Microsoft && self.account.shared_of.is_none();
+        if microsoft && since.elapsed() >= graph_mail::MAILBOX_CLOSED_FOR && !self.closed_reported.swap(true, Ordering::SeqCst) {
+            tracing::warn!(account = self.account.email, "Microsoft won't open the mailbox over IMAP; switching to Microsoft Graph");
+            self.emit(CoreEvent::MailboxClosed { account_id: self.account.id });
+        }
+    }
+
     fn note_folder(&self, folder_id: i64) {
         let mut s = self.header.lock().unwrap();
         if s.phase == SyncPhase::Folders {
@@ -288,6 +308,7 @@ impl Shared {
             match imap::connect(&cfg).await {
                 Ok(conn) => {
                     *self.gmail.lock().unwrap() = conn.caps.gmail;
+                    *self.not_opened_since.lock().unwrap() = None;
                     return Ok(conn);
                 }
                 Err(e) => {
@@ -419,7 +440,17 @@ impl AccountSync {
     ) -> AccountSync {
         let (focus_tx, focus) = watch::channel(None);
         let (urgent_tx, urgent_rx) = mpsc::unbounded_channel();
+        let graph_mail = account.mail_graph && graph.is_some();
+        if graph_mail {
+            tracing::info!(account = account.email, "mail through Microsoft Graph (spike)");
+        }
+        // Its mail must go through Graph, which it hasn't been allowed yet: nothing to sync until
+        // it is (the app asks; see GraphOffer).
+        let waiting_for_graph = account.mail_graph && graph.is_none();
         let shared = Arc::new(Shared {
+            graph_mail,
+            not_opened_since: Mutex::new(None),
+            closed_reported: std::sync::atomic::AtomicBool::new(false),
             store,
             oauth,
             graph,
@@ -450,6 +481,35 @@ impl AccountSync {
             options,
         });
 
+        if waiting_for_graph {
+            tracing::info!(account = shared.account.email, "mail through Microsoft Graph, waiting for permission");
+            shared.set_status(
+                SyncPhase::Error,
+                None,
+                0,
+                0,
+                Some(format!(
+                    "Microsoft doesn't let Email open {} the usual way. Allow Email to read it through Microsoft \
+                     (Settings › Accounts › {} › Mail) and it comes in.",
+                    shared.account.email, shared.account.email
+                )),
+            );
+            let tasks = vec![tokio::spawn(status_task(shared.clone())), tokio::spawn(send_task(shared.clone()))];
+            drop(urgent_rx);
+            return AccountSync { shared, focus_tx, urgent_tx, tasks };
+        }
+        if shared.graph_mail {
+            let tasks = vec![
+                tokio::spawn(supervise("graph-headers", shared.clone(), |s| Box::pin(graph_mail::header_task(s)))),
+                tokio::spawn(graph_mail::interactive_task(shared.clone(), urgent_rx)),
+                tokio::spawn(status_task(shared.clone())),
+                tokio::spawn(send_task(shared.clone())),
+                tokio::spawn(snooze_task(shared.clone())),
+                tokio::spawn(graph_task(shared.clone())),
+                tokio::spawn(supervise("graph-bodies", shared.clone(), |s| Box::pin(graph_mail::body_task(s)))),
+            ];
+            return AccountSync { shared, focus_tx, urgent_tx, tasks };
+        }
         let mut tasks = vec![
             tokio::spawn(supervise("headers", shared.clone(), |s| Box::pin(header_task(s)))),
             tokio::spawn(interactive_task(shared.clone(), urgent_rx)),
@@ -639,6 +699,9 @@ where
             Err(e) => {
                 tracing::warn!(account = shared.account.email, task = name, "sync error: {}", crate::imap::readable(&e));
                 limited = imap::is_limit_error(&e);
+                if imap::is_not_opened_error(&e) {
+                    shared.mailbox_not_opened();
+                }
                 if name == "headers" && !imap::is_auth_error(&e) {
                     let phase = if limited {
                         SyncPhase::Limited
@@ -1429,7 +1492,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
         if let Some(c) = conn.as_mut() {
             // It steps aside for what the user asked for meanwhile (an opened message, a folder
             // change), and goes on after it.
-            if let Err(e) = run_outbox(&shared, c, Some(&rx), None).await {
+            if let Err(e) = run_outbox(&shared, Some(c), Some(&rx), None).await {
                 tracing::debug!("outbox: {}", crate::imap::readable(&e));
                 conn = None;
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1596,7 +1659,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
                 let queued = shared.store.ops_touching(shared.account.id, &req.touches)?;
                 if !queued.is_empty() {
                     tracing::info!(actions = queued.len(), "folder change: sending the queued actions on its folders first");
-                    run_outbox(&shared, c, None, Some(&queued)).await?;
+                    run_outbox(&shared, Some(c), None, Some(&queued)).await?;
                 }
                 // One that couldn't go (waiting to try again), or queued meanwhile: not yet.
                 if !shared.store.ops_touching(shared.account.id, &req.touches)?.is_empty() {
@@ -1628,7 +1691,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
             // Actions queued just before (replied/forwarded markers) go first: the folder sync
             // waits for them, and this task is the one that sends them.
             let synced = async {
-                run_outbox(&shared, c, None, None).await?;
+                run_outbox(&shared, Some(c), None, None).await?;
                 sync_pushed_folder(&shared, c, folder_id).await
             };
             if let Err(e) = synced.await {
@@ -1956,7 +2019,7 @@ fn is_rejection(e: &anyhow::Error) -> bool {
 /// change (see `FolderRequest::touches`).
 async fn run_outbox(
     shared: &Shared,
-    conn: &mut Connection,
+    mut conn: Option<&mut Connection>,
     yield_to: Option<&mpsc::UnboundedReceiver<Job>>,
     only: Option<&[i64]>,
 ) -> Result<()> {
@@ -1984,11 +2047,15 @@ async fn run_outbox(
                 paused = true;
                 break;
             }
-            let activity = conn.activity.clone();
-            let sent = if let ServerOp::Graph { .. } | ServerOp::GraphReport { .. } = &ops[0] {
+            let sent = if shared.graph_mail {
+                graph_mail::run_op(shared, &ops[0]).await
+            } else if let ServerOp::Graph { .. } | ServerOp::GraphReport { .. } = &ops[0] {
                 run_graph_op(shared, &ops[0]).await
-            } else {
+            } else if let Some(conn) = conn.as_deref_mut() {
+                let activity = conn.activity.clone();
                 imap::stall_timeout(&activity, STALL_TIMEOUT, "sending an action", conn.run_op(&ops[0])).await.and_then(|r| r)
+            } else {
+                Err(anyhow::anyhow!("no connection to send it on"))
             };
             match sent {
                 Ok(()) => {

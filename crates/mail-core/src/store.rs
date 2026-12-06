@@ -1060,7 +1060,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -1109,6 +1109,7 @@ impl Store {
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, AuthKind::parse(&r.get::<_, String>(2)?), r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
         )?;
+        let mail_graph: bool = db.query_row("SELECT coalesce((SELECT value='1' FROM settings WHERE key='graph_mail_' || accounts.id), 0) FROM accounts WHERE id=?1", [id], |r| r.get(0))?;
         Ok(Account {
             id,
             email: email.into(),
@@ -1121,6 +1122,7 @@ impl Store {
             auth,
             keywords,
             graph,
+            mail_graph,
             mark_letter,
             mark_color,
             nickname,
@@ -1142,7 +1144,8 @@ impl Store {
         let mut stmt = db.prepare(
             "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, auth, keywords,
                     mark_letter, mark_color, coalesce(graph, 0), nickname, shared_of,
-                    (SELECT p.email FROM accounts p WHERE p.id = accounts.shared_of)
+                    (SELECT p.email FROM accounts p WHERE p.id = accounts.shared_of),
+                    coalesce((SELECT value='1' FROM settings WHERE key='graph_mail_' || accounts.id), 0)
              FROM accounts ORDER BY position IS NULL, position, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1163,6 +1166,7 @@ impl Store {
                 nickname: r.get(13)?,
                 shared_of: r.get(14)?,
                 shared_via: r.get(15)?,
+                mail_graph: r.get(16)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1206,6 +1210,8 @@ impl Store {
             stmt.query_map([account_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
         db.execute("DELETE FROM accounts WHERE id=?1", [account_id])?;
+        // (A choice of its own: an account added later may get its id.)
+        db.execute("DELETE FROM settings WHERE key=?1", [format!("graph_mail_{account_id}")])?;
         drop(db);
         let bodies = self.bodies.lock().unwrap_or_else(|e| e.into_inner());
         let tx = bodies.unchecked_transaction()?;
@@ -1225,6 +1231,17 @@ impl Store {
         // Every IMAP server lists INBOX. A listing without it is a server glitch, not a mass
         // deletion: update what's listed but remove nothing.
         let trustworthy = listed.iter().any(|f| f.raw_name.eq_ignore_ascii_case("INBOX"));
+        self.sync_folder_list_as(account_id, listed, trustworthy)
+    }
+
+    /// `sync_folder_list` for a listing known to be complete (Graph's, whose folders aren't
+    /// named INBOX): folders not in it are removed.
+    pub fn sync_complete_folder_list(&self, account_id: i64, listed: &[ListedFolder]) -> Result<()> {
+        let has_inbox = listed.iter().any(|f| f.role == Some(crate::model::FolderRole::Inbox));
+        self.sync_folder_list_as(account_id, listed, has_inbox)
+    }
+
+    fn sync_folder_list_as(&self, account_id: i64, listed: &[ListedFolder], trustworthy: bool) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
         if trustworthy {

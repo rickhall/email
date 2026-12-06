@@ -579,6 +579,47 @@ function GraphField(props: { account: Account; onMessage: (m: { text: string; er
   );
 }
 
+/** SPIKE: how a Microsoft account's mail comes in: the usual way (IMAP), or through Microsoft
+ *  Graph, which Email switches to by itself when Microsoft won't open the mailbox the usual
+ *  way. Through Graph needs its permission: asked for here if it isn't given yet. */
+function MailGraphField(props: { account: Account; onMessage: (m: { text: string; error?: boolean } | null) => void }) {
+  const [waiting, setWaiting] = createSignal(false);
+  const choose = async (on: boolean) => {
+    props.onMessage(null);
+    setWaiting(true);
+    try {
+      if (on && !props.account.graph) await api.enableGraph(props.account.id);
+      await api.setMailGraph(props.account.id, on);
+      await reloadAccounts();
+    } catch (err) {
+      props.onMessage({ text: errorMessage(err), error: true });
+    } finally {
+      setWaiting(false);
+    }
+  };
+  return (
+    <Field label="Mail">
+      <span
+        class="st-muted"
+        title="Email reads mail the usual way (IMAP). When Microsoft doesn't allow that for a mailbox, Email switches to Microsoft's own connection (Microsoft Graph) by itself."
+      >
+        {waiting()
+          ? 'Waiting for Microsoft…'
+          : props.account.mailGraph
+            ? props.account.graph
+              ? 'Through Microsoft (Graph)'
+              : 'Through Microsoft (Graph): waiting for your permission'
+            : 'The usual way (IMAP)'}
+      </span>
+      <Show when={!waiting()}>
+        <button class="link-btn st-field-action" onClick={() => void choose(!props.account.mailGraph)}>
+          {props.account.mailGraph ? 'Use the usual way' : 'Read through Microsoft…'}
+        </button>
+      </Show>
+    </Field>
+  );
+}
+
 /** Microsoft 365 accounts: the shared mailboxes opened through it (Settings › Accounts › the
  *  account › Identity, after its addresses). One is added by its address (Microsoft has no list of
  *  those an account can open), checked by opening it with the account's sign-in; the trash can
@@ -1044,6 +1085,9 @@ function AccountPage(props: { d: AccountDetails }) {
             </Show>
             <Show when={account()?.auth === 'microsoft' ? account() : undefined}>
               {(a) => <GraphField account={a()} onMessage={setMsg} />}
+            </Show>
+            <Show when={account()?.auth === 'microsoft' && account()?.sharedOf == null ? account() : undefined}>
+              {(a) => <MailGraphField account={a()} onMessage={setMsg} />}
             </Show>
           </Match>
         </Switch>

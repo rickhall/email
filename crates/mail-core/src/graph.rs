@@ -157,6 +157,14 @@ fn markers_of(v: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Seconds from a response head's `Retry-After` (Graph sends seconds, not a date).
+fn retry_after(head: &str) -> Option<u64> {
+    head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case("retry-after").then(|| v.trim().parse().ok()).flatten()
+    })
+}
+
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
 }
@@ -191,35 +199,56 @@ impl Graph {
 
     /// One request; JSON back (Null for an empty answer). A rejected token is renewed and the
     /// request tried once more.
-    async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        for attempt in 0..2 {
+    pub(crate) async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+        let body = body.map(|b| ("application/json", b.to_string()));
+        let text = self.request(method, path, body.as_ref().map(|(t, b)| (*t, b.as_str()))).await?;
+        Ok(if text.iter().all(u8::is_ascii_whitespace) { Value::Null } else { serde_json::from_slice(&text)? })
+    }
+
+    /// One request, its answer's body as bytes. Messages are addressed by their immutable id
+    /// (kept when a message moves). A rejected token is renewed and the request tried once
+    /// more; when Graph says it's busy (429, 503, 504) it's waited for as long as it asks
+    /// (`Retry-After`), a few times.
+    pub(crate) async fn request(&self, method: &str, path: &str, body: Option<(&str, &str)>) -> Result<Vec<u8>> {
+        let mut renewed = false;
+        let mut busy = 0;
+        loop {
             let token = self.session.access_token().await?;
             let auth = format!("Bearer {token}");
-            let mut headers = vec![("Authorization", auth.as_str())];
-            if !body.is_empty() {
-                headers.push(("Content-Type", "application/json"));
+            let mut headers = vec![("Authorization", auth.as_str()), ("Prefer", "IdType=\"ImmutableId\", odata.maxpagesize=200")];
+            if let Some((kind, _)) = body {
+                headers.push(("Content-Type", kind));
             }
-            let (status, text) = crate::oauth::https(HOST, method, path, &headers, &body).await?;
-            if status == 401 && attempt == 0 {
+            // A space ends the request line: Microsoft's front end answers 400 (HTML).
+            let path = path.replace(' ', "%20");
+            let (status, head, text) = crate::oauth::https_raw(HOST, method, &path, &headers, body.map_or("", |b| b.1)).await?;
+            if status == 401 && !renewed {
                 self.session.forget(&token).await;
+                renewed = true;
                 continue;
             }
             if (200..300).contains(&status) {
-                return Ok(if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text)? });
+                return Ok(text);
             }
-            let v: Value = serde_json::from_str(&text).unwrap_or_default();
+            if matches!(status, 429 | 503 | 504) && busy < 4 {
+                busy += 1;
+                let wait = retry_after(&head).unwrap_or(5 * busy).min(120);
+                tracing::info!(status, wait, "Microsoft Graph is busy; waiting");
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                continue;
+            }
+            let v: Value = serde_json::from_slice(&text).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
             let why = v["error"]["message"].as_str().unwrap_or(text.trim()).chars().take(300).collect::<String>();
             if matches!(status, 400 | 403 | 404) {
                 return Err(GraphRejected(format!("Microsoft Graph refused ({status}): {why}")).into());
             }
             bail!("Microsoft Graph: HTTP {status}: {why}");
         }
-        unreachable!()
     }
 
     /// GET a list, following its pages.
-    async fn list(&self, first: &str) -> Result<Vec<Value>> {
+    pub(crate) async fn list(&self, first: &str) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut next = Some(first.to_string());
         while let Some(path) = next.take() {
