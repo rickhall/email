@@ -1907,6 +1907,13 @@ describe('tags in the sidebar', () => {
       await page.waitForFunction(() => !document.querySelector('.sidebar-tags .tag-view.selected'));
       await page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) === n, here);
       assert.equal(await page.evaluate(() => localStorage.getItem('ui.searchScope')), '"folder"', 'the chosen scope is kept');
+      // A folder clicked: the tag's mail is left for it, the search field emptied (even the
+      // folder that was selected all along).
+      await important.click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === 'tag:"Important"');
+      await page.locator('.sidebar .folder.selected').click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === '');
+      await page.locator('.search-layer').waitFor({ state: 'detached' });
       assert.deepEqual(errors, []);
     } finally {
       await close();
