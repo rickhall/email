@@ -37,6 +37,8 @@ export const scopeLabel = () => (scope() === 'accounts' ? 'All accounts' : scope
 const allFields = () => ALL_SEARCH_FIELDS.every((f) => searchFields().includes(f));
 /** Match in › Headers is ticked. */
 const headersShown = () => searchHeaders();
+/** The fields that stay ticked when Headers is ticked or unticked. */
+const fieldsBesideHeaders = () => searchFields();
 /** What plain words are matched in: "Everything", the fields ticked ("Subject, Sender"), or
  *  with most of them ticked, those that aren't ("All but Text"); "Nothing". */
 export const fieldsLabel = (): string => {
@@ -163,7 +165,7 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
           `Also match plain words in every header, as X-Mailer or a calendar's · ${ALT}-click: only the headers`,
           (e) => {
             const on = !headersShown();
-            if (e.altKey) setSearchFields([]);
+            setSearchFields(e.altKey ? [] : fieldsBesideHeaders());
             setSearchHeaders(e.altKey || on);
           },
         )}
