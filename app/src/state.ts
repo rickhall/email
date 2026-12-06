@@ -212,6 +212,7 @@ export const searchFieldsArg = (): SearchField[] | null =>
 /** Match plain words in `fields`. None: nothing is looked for until one is ticked again (and
  *  the app starts again with everything, as `loadFields` takes none for no choice). */
 export function setSearchFields(fields: SearchField[]): void {
+  setSearchView(null);
   const next = ALL_SEARCH_FIELDS.filter((f) => fields.includes(f));
   setSearchFieldsSig(next);
   savePref('ui.searchIn', next);
@@ -250,23 +251,50 @@ export function setSearchQuery(q: string): void {
 }
 
 export function setSearchScope(s: SearchScope): void {
-  setTagView(null);
+  setSearchView(null);
   setSearchScopeSig(s);
   savePref('ui.searchScope', s);
 }
 
-/** A tag's mail, opened from the sidebar's Tags: its search (`tag:"Work"`) in every account and
- *  folder, whatever the search's own scope (which stays as chosen). Over once the query changes
- *  or a scope is picked. */
-const [tagView, setTagView] = createSignal<string | null>(null);
+/** A search opened from the sidebar (a tag's, a search folder's): its query, where it looks and
+ *  what plain words it matches in, whatever the search's own choices (which stay as chosen).
+ *  Over once the query changes, or a scope or a field is picked. `key` says which row opened
+ *  it (`tag:…`, `sf:<id>`); `accountId` / `folderId` for a scope of one account or folder. */
+export interface SearchView {
+  key: string;
+  query: string;
+  scope: SearchScope;
+  accountId?: number;
+  folderId?: number;
+  /** null: every field; left out: the search's own choice */
+  fields?: SearchField[] | null;
+}
+const [searchView, setSearchView] = createSignal<SearchView | null>(null);
+export function openSearchView(v: SearchView): void {
+  setSearchQuery(v.query);
+  setSearchView(v);
+}
+/** The sidebar's search, while it's the search on screen. */
+export const activeSearchView = (): SearchView | null => {
+  const v = searchView();
+  return v && v.query === searchQuery() ? v : null;
+};
+/** A tag's mail: its search (`tag:"Work"`) in every account and folder. */
 export function openTagView(query: string): void {
-  setSearchQuery(query);
-  setTagView(query);
+  openSearchView({ key: `tag:${query}`, query, scope: 'accounts' });
 }
 /** The tag search the sidebar opened, while it's the search on screen. */
-export const tagViewQuery = (): string | null => (tagView() !== null && tagView() === searchQuery() ? tagView() : null);
-/** Where the search looks now: every account for a tag opened from the sidebar, else as chosen. */
-export const searchScopeNow = (): SearchScope => (tagViewQuery() !== null ? 'accounts' : searchScope());
+export const tagViewQuery = (): string | null => {
+  const v = activeSearchView();
+  return v?.key.startsWith('tag:') ? v.query : null;
+};
+/** Where the search looks now: as the sidebar's search says, else as chosen. */
+export const searchScopeNow = (): SearchScope => activeSearchView()?.scope ?? searchScope();
+/** What plain words are matched in now (null: everything). */
+export const searchFieldsNow = (): SearchField[] | null => {
+  const v = activeSearchView();
+  return v && v.fields !== undefined ? v.fields : searchFieldsArg();
+};
 
 export function selectThread(t: ThreadSummary | null): void {
   if (t && t.id === selectedThreadId()) return;

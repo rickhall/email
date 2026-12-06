@@ -73,6 +73,28 @@ const SCENES = [
     },
   },
   {
+    // Search folders in the sidebar (saved searches), one open with its results.
+    name: 'search-folders',
+    async run({ page, shot }) {
+      await page.evaluate(() =>
+        localStorage.setItem(
+          'ui.searchFolders',
+          JSON.stringify([
+            { id: 'a', name: 'Invoices', query: 'invoice', scope: 'accounts', fields: null },
+            { id: 'b', name: 'Roadmap with Sarah', query: 'from:sarah roadmap', scope: 'accounts', fields: null },
+            { id: 'c', name: 'From Lumen Goods', query: 'from:lumengoods', scope: 'accounts', fields: null },
+          ]),
+        ),
+      );
+      await page.reload();
+      await page.waitForSelector('.search-folders .search-folder');
+      await page.click('.search-folders .search-folder >> nth=1');
+      await page.waitForTimeout(600);
+      await openRow(page, '.search-layer .row >> nth=0');
+      await shot(page);
+    },
+  },
+  {
     // Tags: the Tag menu on a tagged message.
     name: 'tags',
     async run({ page, shot }) {

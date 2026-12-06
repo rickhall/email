@@ -1921,6 +1921,74 @@ describe('tags in the sidebar', () => {
   });
 });
 
+describe('search folders', () => {
+  test('a search saved as a search folder opens with where it looked, whatever the search is set to; renamed, moved, removed, kept', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const count = async () => {
+        await page.waitForFunction(() => /\d+ results?$/.test(document.querySelector('.search-count span')?.textContent?.trim() ?? ''));
+        return Number((await page.locator('.search-count span').first().textContent()).replace(/[^\d]/g, ''));
+      };
+      const waitCount = (n) => page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) === n, n);
+      const save = async (q, name) => {
+        await page.fill('.search-field input', q);
+        await page.waitForSelector('.search-layer .row');
+        const menu = await searchOptions(page);
+        await menu.locator('.search-save').click();
+        const dialog = page.locator('.prompt');
+        assert.equal(await dialog.locator('input').inputValue(), q, 'named after the query to start with');
+        await dialog.locator('input').fill(name);
+        await dialog.getByRole('button', { name: 'Save' }).click();
+        await dialog.waitFor({ state: 'detached' });
+      };
+      const rows = page.locator('.search-folders .search-folder');
+      assert.equal(await page.locator('.search-folders').count(), 0, 'none until one is saved');
+      // Every account: saved.
+      await page.fill('.search-field input', 'invoice');
+      await (await searchOptions(page)).getByRole('menuitemradio', { name: 'All accounts' }).click();
+      await page.keyboard.press('Escape');
+      const everywhere = await count();
+      await save('invoice', 'Invoices');
+      await hasText(rows.first(), 'Invoices', 'listed under its name');
+      await page.waitForFunction(() => document.querySelector('.search-folders .search-folder.selected')?.textContent?.includes('Invoices'));
+      // The search set to this folder: fewer.
+      await (await searchOptions(page)).getByRole('menuitemradio', { name: 'Inbox' }).click();
+      await page.keyboard.press('Escape');
+      await page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) < n, everywhere);
+      assert.equal(await page.locator('.search-folders .search-folder.selected').count(), 0, 'not its search any more');
+      await page.fill('.search-field input', '');
+      // Opened: every account again, the search's own scope left as it is.
+      await rows.first().click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === 'invoice');
+      await waitCount(everywhere);
+      assert.equal(await page.evaluate(() => localStorage.getItem('ui.searchScope')), '"folder"');
+      // Kept after a reload.
+      await page.reload();
+      await page.waitForSelector('.folder-layer .row');
+      await hasText(rows.first(), 'Invoices', 'still there');
+      // Renamed.
+      await rows.first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Rename' }).click();
+      await page.locator('.prompt input').fill('Bills');
+      await page.locator('.prompt').getByRole('button', { name: 'Rename' }).click();
+      await hasText(rows.first(), 'Bills', 'renamed');
+      // A second one, moved up above the first.
+      await save('receipt', 'Receipts');
+      assert.deepEqual(await rows.allTextContents(), ['Bills', 'Receipts']);
+      await rows.nth(1).click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Move up' }).click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.search-folders .search-folder')].map((e) => e.textContent).join() === 'Receipts,Bills');
+      // Removed.
+      await rows.first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Remove search folder' }).click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.search-folders .search-folder')].map((e) => e.textContent).join() === 'Bills');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('tags in the sidebar, on or off', () => {
   test('a tag no mail has is left out, until a message gets it; and goes again when it loses it', async () => {
     const { page, errors, close } = await open({ threaded: false });

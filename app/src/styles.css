@@ -534,6 +534,20 @@ body.resizing iframe {
   overflow-x: hidden;
   scrollbar-width: none;
 }
+/* Search folders (under Favorites): saved searches, as tag rows look. */
+.search-folders {
+  padding: 2px 0 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--sep);
+}
+.search-folders .folder-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.search-folder .folder-icon {
+  color: var(--text-3);
+}
 /* Tags (under Favorites): each tag's mail in every account, its icon in the tag's color. */
 .sidebar-tags {
   padding: 2px 0 6px;

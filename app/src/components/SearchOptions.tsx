@@ -5,8 +5,11 @@ import {
   ALL_SEARCH_FIELDS,
   folderById,
   SEARCH_FIELDS,
-  searchFields,
   searchScopeNow,
+  searchFieldsNow,
+  activeSearchView,
+  searchActive,
+  searchQuery,
   selectedFolderId,
   setSearchFields,
   setSearchScope,
@@ -14,7 +17,9 @@ import {
   type SearchScope,
 } from '../state';
 import { platform } from '../lib/platform';
-import { placeNear, useDismiss } from './Actions';
+import { placeNear, promptDialog, useDismiss } from './Actions';
+import { saveSearchFolder } from '../lib/searchFolders';
+import type { SearchField } from '../api';
 import { CheckIcon, FunnelIcon } from './Icons';
 
 // The search options, in one menu behind an icon after the search field: where to look (All
@@ -29,14 +34,16 @@ const ALT = platform === 'macos' ? '⌥' : 'Alt';
 
 const multi = () => (accounts()?.length ?? 0) > 1;
 const scope = (): SearchScope => (searchScopeNow() === 'accounts' && !multi() ? 'all' : searchScopeNow());
-const folderName = () => folderById(selectedFolderId())?.displayName ?? 'This folder';
+const folderName = () => folderById(activeSearchView()?.folderId ?? selectedFolderId())?.displayName ?? 'This folder';
+/** The fields plain words are matched in now (a search folder's own, else as chosen). */
+const fieldsShown = (): SearchField[] => searchFieldsNow() ?? ALL_SEARCH_FIELDS;
 export const scopeLabel = () => (scope() === 'accounts' ? 'All accounts' : scope() === 'all' ? 'All folders' : folderName());
-const allFields = () => searchFields().length === ALL_SEARCH_FIELDS.length;
+const allFields = () => fieldsShown().length === ALL_SEARCH_FIELDS.length;
 /** What plain words are matched in: "Everything", the fields ticked ("Subject, Sender"), or
  *  with most of them ticked, those that aren't ("All but Text"); "Nothing". */
 export const fieldsLabel = (): string => {
-  const on = SEARCH_FIELDS.filter((f) => searchFields().includes(f.field)).map((f) => f.label);
-  const off = SEARCH_FIELDS.filter((f) => !searchFields().includes(f.field)).map((f) => f.label);
+  const on = SEARCH_FIELDS.filter((f) => fieldsShown().includes(f.field)).map((f) => f.label);
+  const off = SEARCH_FIELDS.filter((f) => !fieldsShown().includes(f.field)).map((f) => f.label);
   if (!off.length) return 'Everything';
   if (!on.length) return 'Nothing';
   return on.length > off.length ? `All but ${off.join(', ')}` : on.join(', ');
@@ -139,13 +146,38 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
         <For each={SEARCH_FIELDS}>
           {(f) =>
             check(
-              () => searchFields().includes(f.field),
+              () => fieldsShown().includes(f.field),
               f.label,
               `Match plain words in ${f.label.toLowerCase()} · ${ALT}-click: only ${f.label.toLowerCase()}`,
               (e) => toggleSearchField(f.field, e.altKey),
             )
           }
         </For>
+        <div class="vm-sep" />
+        <button
+          role="menuitem"
+          class="vm-item search-save"
+          disabled={!searchActive()}
+          title="Keep this search in the sidebar, with where it looks and what it matches in"
+          onClick={() => {
+            props.onClose(false);
+            promptDialog({
+              title: 'Save as search folder',
+              text: 'It goes in the sidebar, and looks where this search looks now.',
+              label: 'Name',
+              ok: 'Save',
+              value: searchQuery().trim(),
+              submit: async (name) => {
+                if (!name.trim()) return 'A search folder needs a name.';
+                saveSearchFolder(name);
+                return null;
+              },
+            });
+          }}
+        >
+          <span class="vm-check" aria-hidden="true" />
+          <span class="vm-label">Save as search folder…</span>
+        </button>
       </div>
     </Portal>
   );

@@ -1,6 +1,6 @@
 import { batch, createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import { favoriteFolders, favoriteIndex, moveFavorite, pinFavorites } from '../lib/favorites';
-import { accountMenu, folderMenu } from './ContextMenu';
+import { accountMenu, folderMenu, openContextMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Account, type Folder, type FolderRole, type SyncStatus } from '../api';
@@ -13,7 +13,9 @@ const usedTags = () => tagList().filter((t) => t.used);
 import { AccountDot } from './FolderSwitcher';
 import { cancelExport, exportLabel, exportNow } from '../lib/exports';
 import { fmtNum, loadPref, savePref } from '../lib/format';
-import { AlertIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
+import { AlertIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SearchIcon, SidebarIcon, TagIcon } from './Icons';
+import { moveSearchFolder, openSearchFolder, openSearchFolderId, removeSearchFolder, renameSearchFolder, searchFolders, searchFolderWhere } from '../lib/searchFolders';
+import { promptDialog } from './Actions';
 import { ContactSources } from './ContactSources';
 import { PasswordDialog } from './PasswordPrompt';
 import { restartToUpdate, updateStatus } from '../lib/updates';
@@ -882,6 +884,55 @@ export function Sidebar(props: { flyout?: boolean }) {
                 <section class="favorites" classList={{ pinned: pinFavorites() }} aria-label="Favorite folders">
                   <div class="fav-head">Favorites</div>
                   <For each={favoriteFolders()}>{(f) => <FolderRow folder={f} depth={0} role={!!f.role || isInboxPath(f)} fav />}</For>
+                </section>
+              </Show>
+              <Show when={searchFolders().length > 0}>
+                <section class="search-folders" aria-label="Search folders">
+                  <div class="fav-head">Search folders</div>
+                  <For each={searchFolders()}>
+                    {(sf, i) => (
+                      <button
+                        class="tag-view search-folder"
+                        classList={{ selected: openSearchFolderId() === sf.id }}
+                        style={{ 'padding-left': '30px' }}
+                        title={`${sf.query}\n${searchFolderWhere(sf)}`}
+                        onClick={() => {
+                          if (!openSearchFolder(sf)) showToast({ kind: 'error', text: `“${sf.name}” searched ${searchFolderWhere(sf)}, which isn't here any more. Remove it, or save the search again.` });
+                        }}
+                        onContextMenu={(e) =>
+                          openContextMenu(
+                            e,
+                            [
+                              {
+                                label: 'Rename…',
+                                run: () =>
+                                  promptDialog({
+                                    title: 'Rename search folder',
+                                    label: 'Name',
+                                    ok: 'Rename',
+                                    value: sf.name,
+                                    submit: async (name) => {
+                                      if (!name.trim()) return 'A search folder needs a name.';
+                                      renameSearchFolder(sf.id, name);
+                                      return null;
+                                    },
+                                  }),
+                              },
+                              { label: 'Move up', disabled: i() === 0, run: () => moveSearchFolder(sf.id, i() - 1) },
+                              { label: 'Move down', disabled: i() === searchFolders().length - 1, run: () => moveSearchFolder(sf.id, i() + 1) },
+                              { label: 'Remove search folder', separatorBefore: true, run: () => removeSearchFolder(sf.id) },
+                            ],
+                            e.currentTarget,
+                          )
+                        }
+                      >
+                        <span class="folder-icon">
+                          <SearchIcon />
+                        </span>
+                        <span class="folder-name">{sf.name}</span>
+                      </button>
+                    )}
+                  </For>
                 </section>
               </Show>
               <Show when={sidebarTags() && usedTags().length > 0}>
