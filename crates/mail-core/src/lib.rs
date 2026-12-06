@@ -766,12 +766,14 @@ impl Core {
     /// Waits for the browser (up to 5 minutes, or `cancel_sign_in`), checks the account against
     /// Microsoft's IMAP server, then saves it and starts syncing.
     pub async fn add_microsoft_account(&self, login_hint: Option<String>, display_name: Option<String>, open: impl FnOnce(String)) -> Result<Account> {
-        let (email, refresh) = self.microsoft_sign_in(login_hint.as_deref(), open, false).await?;
+        let (email, refresh, imap_opens) = self.microsoft_sign_in(login_hint.as_deref(), open, false).await?;
         let host = "outlook.office365.com";
         self.secrets.set(&email, &refresh)?;
         let display_name = display_name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| email.clone());
         let account = self.store.insert_account(&email, &display_name, Provider::Outlook, host, 993)?;
         self.store.set_account_auth(account.id, AuthKind::Microsoft)?;
+        // Microsoft won't open it over IMAP: its mail through Graph, once allowed (the app asks).
+        self.store.set_choice(&sync::graph_mail::choice_key(account.id), !imap_opens)?;
         self.store.set_smtp_server(account.id, Some(oauth::microsoft_smtp(&email)))?;
         let account = self.store.accounts()?.into_iter().find(|a| a.id == account.id).ok_or_else(|| anyhow!("account vanished"))?;
         if let Some(old) = self.running.lock().unwrap().remove(&account.id) {
@@ -791,11 +793,14 @@ impl Core {
         if let Some(parent) = account.shared_of {
             account = self.account(parent)?;
         }
-        let (email, refresh) = self.microsoft_sign_in(Some(&account.email), open, false).await?;
+        let (email, refresh, imap_opens) = self.microsoft_sign_in(Some(&account.email), open, false).await?;
         if !email.eq_ignore_ascii_case(&account.email) {
             bail!("You signed in as {email}, not {}. Sign in with that account instead.", account.email);
         }
         self.secrets.set(&account.email, &refresh)?;
+        if !imap_opens {
+            self.store.set_choice(&sync::graph_mail::choice_key(account.id), true)?;
+        }
         self.restart_account(account.id)?;
         for shared in self.shared_accounts(account.id)? {
             self.restart_account(shared.id)?;
@@ -879,7 +884,7 @@ impl Core {
         if account.auth != AuthKind::Microsoft || account.shared_of.is_some() {
             bail!("Only Microsoft accounts need this.");
         }
-        let (email, refresh) = self.microsoft_sign_in(Some(&account.email), open, true).await?;
+        let (email, refresh, imap_opens) = self.microsoft_sign_in(Some(&account.email), open, true).await?;
         if !email.eq_ignore_ascii_case(&account.email) {
             bail!("You signed in as {email}, not {}. Sign in with that account instead.", account.email);
         }
@@ -895,7 +900,24 @@ impl Core {
             bail!("Signed in, but Microsoft Graph isn't available for this account: {e:#}");
         }
         self.store.set_account_graph(account_id, true)?;
+        if !imap_opens {
+            self.store.set_choice(&sync::graph_mail::choice_key(account_id), true)?;
+        }
         tracing::info!(account = account.email, "tags and snooze through Microsoft Graph");
+        self.restart_account(account_id)?;
+        let _ = self.events.send(CoreEvent::FoldersChanged { account_id });
+        Ok(())
+    }
+
+    /// SPIKE: an account's mail through Microsoft Graph (`on`) or IMAP; it starts over with it.
+    /// Through Graph before Graph is allowed, it waits for that (the app asks).
+    pub fn set_mail_graph(&self, account_id: i64, on: bool) -> Result<()> {
+        let account = self.account(account_id)?;
+        if on && (account.auth != AuthKind::Microsoft || account.shared_of.is_some()) {
+            bail!("Only Microsoft accounts can read mail through Microsoft Graph.");
+        }
+        self.store.set_choice(&sync::graph_mail::choice_key(account_id), on)?;
+        tracing::info!(account = account.email, on, "mail through Microsoft Graph");
         self.restart_account(account_id)?;
         let _ = self.events.send(CoreEvent::FoldersChanged { account_id });
         Ok(())
@@ -904,6 +926,7 @@ impl Core {
     /// Stop keeping tags and snooze through Graph (they stay on the messages in Outlook).
     pub fn disable_graph(&self, account_id: i64) -> Result<()> {
         self.store.set_account_graph(account_id, false)?;
+        self.store.set_choice(&sync::graph_mail::choice_key(account_id), false)?;
         let account = self.account(account_id)?;
         self.secrets.delete(&oauth::graph_key(&account.email));
         self.restart_account(account_id)?;
@@ -1018,8 +1041,10 @@ impl Core {
         Ok((email, refresh))
     }
 
-    /// The browser sign-in: (address, refresh token), checked by signing in to IMAP with it.
-    async fn microsoft_sign_in(&self, login_hint: Option<&str>, open: impl FnOnce(String), graph: bool) -> Result<(String, String)> {
+    /// The browser sign-in: (address, refresh token, whether IMAP opens the mailbox), checked by
+    /// signing in to IMAP with it. A mailbox Microsoft won't open over IMAP isn't an error: its
+    /// mail goes through Microsoft Graph instead (`sync::graph_mail`).
+    async fn microsoft_sign_in(&self, login_hint: Option<&str>, open: impl FnOnce(String), graph: bool) -> Result<(String, String, bool)> {
         let redirect = oauth::Redirect::listen().await?;
         let pkce = oauth::Pkce::new();
         let uri = redirect.uri.clone();
@@ -1063,12 +1088,8 @@ impl Core {
             Err(e) => {
                 tracing::warn!("microsoft sign-in: the mailbox didn't open: {e:#}");
                 if imap::is_not_opened_error(&e) {
-                    bail!(
-                        "You're signed in, but Microsoft's mail server didn't open the mailbox for {email}: IMAP \
-                         may be turned off for it. On Outlook.com and Hotmail, turn on Settings › Mail › Forwarding \
-                         and IMAP › Let devices and apps use IMAP, then try again. A new account may not be allowed \
-                         to turn it on for a while: try again later. For a work or school account, your administrator can turn IMAP on."
-                    );
+                    tracing::info!("microsoft sign-in: the mailbox's mail goes through Microsoft Graph");
+                    return Ok((email, refresh, false));
                 }
                 if imap::is_auth_error(&e) {
                     bail!(
@@ -1079,7 +1100,7 @@ impl Core {
                 return Err(e);
             }
         }
-        Ok((email, refresh))
+        Ok((email, refresh, true))
     }
 
     /// What exporting an account involves: its messages, and how many must be downloaded.

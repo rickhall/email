@@ -11,7 +11,9 @@ import { showToast } from './Toast';
 // account is added, once on each computer for an account without it, and when tags or snooze
 // are used on one. "Not now" is remembered (Settings › Accounts › Services turns it on later).
 
-/** Why it's offered: just added, never asked on this computer, or tags/snooze wanted now. */
+/** Why it's offered: just added, never asked on this computer, or tags/snooze wanted now. An
+ *  account whose mail must go through Graph (`mailGraph`: Microsoft won't open it the usual
+ *  way) is asked whatever the reason, in its own words. */
 type Why = 'added' | 'startup' | 'needed';
 
 const ASKED_KEY = 'graph.offered';
@@ -41,6 +43,9 @@ export function graphMissing(folderIds: number[]): Account | undefined {
   return needsGraph(a) ? a : undefined;
 }
 
+/** Accounts whose mail waits for Graph, asked about while the app runs. */
+const askedNow = new Set<number>();
+
 const [request, setRequest] = createSignal<{ account: Account; why: Why } | null>(null);
 
 /** Offer it for this account now (asked for, or just added). */
@@ -55,6 +60,13 @@ export function GraphOfferHost() {
   createEffect(
     on(accounts, (list) => {
       if (!list || request()) return;
+      // Its mail can't come in without it: asked at once (once each time the app runs).
+      const blocked = list.find((a) => needsGraph(a) && a.mailGraph && !askedNow.has(a.id));
+      if (blocked) {
+        askedNow.add(blocked.id);
+        offerGraph(blocked, 'needed');
+        return;
+      }
       const next = list.find((a) => needsGraph(a) && !asked().includes(a.email.toLowerCase()));
       if (next) setTimeout(() => offerGraph(next, 'startup'), 3000);
     }),
@@ -76,7 +88,10 @@ function GraphDialog(props: { account: Account; why: Why; onClose: () => void })
       await api.enableGraph(props.account.id);
       await reloadAccounts();
       props.onClose();
-      showToast({ kind: 'ok', text: `Tags and snooze are on for ${props.account.email}` });
+      showToast({
+        kind: 'ok',
+        text: props.account.mailGraph ? `${props.account.email}'s mail is coming in` : `Tags and snooze are on for ${props.account.email}`,
+      });
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
@@ -89,11 +104,24 @@ function GraphDialog(props: { account: Account; why: Why; onClose: () => void })
     props.onClose();
   };
   return (
-    <Modal label="Tags and snooze" class="graph-offer" onClose={close} onBackdrop={false} focusCard>
+    <Modal label={props.account.mailGraph ? 'Allow Email to read this mailbox' : 'Tags and snooze'} class="graph-offer" onClose={close} onBackdrop={false} focusCard>
       <div class="modal-head">
-        <h2>Keep tags and snooze for {props.account.email}?</h2>
+        <h2>{props.account.mailGraph ? `One more step for ${props.account.email}` : `Keep tags and snooze for ${props.account.email}?`}</h2>
       </div>
-      <div class="acct-dialog-body">
+      <Show when={props.account.mailGraph}>
+        <div class="acct-dialog-body">
+          <p>
+            <strong>Microsoft doesn’t let Email open this mailbox the usual way.</strong> Email can read it another
+            way Microsoft offers, with your permission: sign in once more in your browser and allow it.
+          </p>
+          <p>Your mail then comes in as usual, and tags and snooze work too.</p>
+          <p class="st-muted">A work account may need your administrator’s approval.</p>
+          <Show when={err()}>
+            <p class="st-acct-msg error">{err()}</p>
+          </Show>
+        </div>
+      </Show>
+      <div class="acct-dialog-body" hidden={props.account.mailGraph}>
         <Show when={props.why === 'needed'}>
           <p>
             <strong>Tags and snooze aren’t on for this account on this computer.</strong>
@@ -124,7 +152,7 @@ function GraphDialog(props: { account: Account; why: Why; onClose: () => void })
           Not now
         </button>
         <button class="btn primary swap" classList={{ busy: waiting() }} disabled={waiting()} onClick={() => void turnOn()}>
-          <span aria-hidden={waiting()}>Turn on…</span>
+          <span aria-hidden={waiting()}>{props.account.mailGraph ? 'Allow…' : 'Turn on…'}</span>
           <span aria-hidden={!waiting()}>
             <span class="spinner small on-accent" /> Waiting for Microsoft…
           </span>

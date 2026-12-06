@@ -2481,6 +2481,40 @@ describe('accounts', () => {
     }
   });
 
+  test('a Microsoft mailbox that won\'t open the usual way asks once to be read through Microsoft; Settings › Mail switches either way', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&shared', init: () => localStorage.setItem('graph.offered', JSON.stringify(['john@example.net'])) });
+    try {
+      // Added: Microsoft won't open it over IMAP, so the offer says what's needed, in plain words.
+      await page.keyboard.press('Control+,');
+      await page.locator('.settings .st-nav-item', { hasText: 'Accounts' }).click().catch(() => {});
+      await page.getByRole('button', { name: '+ Add account' }).click();
+      await page.fill('input[placeholder="you@example.com"]', 'jane.noimap@outlook.com');
+      await page.getByRole('button', { name: 'Continue with Microsoft' }).click();
+      const offer = page.locator('.graph-offer');
+      await offer.getByText('One more step for jane.noimap@outlook.com').waitFor({ timeout: 15000 });
+      await offer.getByText(/doesn’t let Email open this mailbox the usual way/).waitFor();
+      await offer.getByRole('button', { name: 'Allow…' }).click();
+      await offer.waitFor({ state: 'detached' });
+      await page.locator('.toast', { hasText: "jane.noimap@outlook.com's mail is coming in" }).waitFor();
+      // Settings › the account › Services › Mail says so, and goes back to the usual way.
+      await page.keyboard.press('Control+,');
+      let acct = await accountCard(page, 'jane.noimap@outlook.com', 'Services');
+      await acct.getByText('Through Microsoft (Graph)', { exact: true }).waitFor();
+      await acct.getByRole('button', { name: 'Use the usual way' }).click();
+      await acct.getByText('The usual way (IMAP)').waitFor();
+      // Another Microsoft account: the usual way, switched there (with Graph's permission, asked).
+      acct = await accountCard(page, 'john@example.net', 'Services');
+      await acct.getByText('The usual way (IMAP)').waitFor();
+      await acct.getByRole('button', { name: 'Read through Microsoft…' }).click();
+      await acct.getByText('Through Microsoft (Graph)', { exact: true }).waitFor();
+      await acct.getByText('On, as Outlook categories').waitFor();
+      await page.keyboard.press('Escape');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('a Microsoft account without tags and snooze on this computer is offered them once', async () => {
     const { page, errors, close } = await open({ threaded: false, query: '&shared' });
     try {

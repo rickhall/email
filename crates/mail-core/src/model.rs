@@ -52,6 +52,9 @@ pub struct Account {
     /// A Microsoft account whose tags and snooze go through Microsoft Graph (the user allowed
     /// it): what IMAP can't keep there.
     pub graph: bool,
+    /// SPIKE: its mail goes through Microsoft Graph, not IMAP (`sync::graph_mail`): chosen, or
+    /// switched to when Microsoft wouldn't open the mailbox over IMAP. Needs `graph` too.
+    pub mail_graph: bool,
     /// Its marker (the tinted letter in the sidebar) as the user set it; None: automatic.
     pub mark_letter: Option<String>,
     /// A colour name from the app's palette; None: automatic.
@@ -600,6 +603,9 @@ pub enum CoreEvent {
     NewMail { account_id: i64, folder_id: i64, messages: Vec<NewMessage> },
     /// Snoozed messages whose time came, set off here (back in the Inbox `folder_id`).
     SnoozeDue { account_id: i64, folder_id: i64, messages: Vec<NewMessage> },
+    /// Microsoft kept refusing to open this account's mailbox over IMAP (`sync::graph_mail`):
+    /// the core switches its mail to Microsoft Graph.
+    MailboxClosed { account_id: i64 },
     /// An export (`Core::export_account`) wrote `done` of `total` messages.
     ExportProgress { account_id: i64, done: u32, total: u32 },
     /// An export ended: written to `path` (a folder), or stopped (`cancelled`), or failed

@@ -161,6 +161,37 @@ computer a few seconds after start for one without it (answered once: `graph.off
 localStorage), and whenever tags or snooze are used on one (the buttons stay on for it). Shared
 mailboxes aren't offered it: theirs would be their account's.
 
+## Mail through Microsoft Graph (when IMAP won't open the mailbox)
+
+Some Microsoft mailboxes (old Outlook.com and Hotmail ones, #77) accept the IMAP sign-in and
+never open ("User is authenticated but not connected"), while Graph reads them. Such an
+account's mail goes through Graph (`crates/mail-core/src/sync/graph_mail.rs`), chosen per
+account (`graph_mail_<id>` in `settings`, `Account::mail_graph`; removed with the account):
+- **When:** adding the account, when IMAP won't open the mailbox (`Core::microsoft_sign_in`
+  returns that instead of failing; the account is added through Graph); while syncing, after
+  `MAILBOX_CLOSED_FOR` (90 s) of the headers task's "not opened" with no connection between
+  (`Shared::mailbox_not_opened`, `CoreEvent::MailboxClosed`, which the app answers with
+  `Core::set_mail_graph`); or Settings › Accounts › the account › Services › Mail, either way.
+  It needs Graph's permission (`accounts.graph`): without it the account syncs nothing and says
+  so, and `GraphOffer` asks in its own words ("One more step…"). Turning Graph off turns it off.
+- **Tasks:** `header_task` (the folder list with counts, a folder's raw name its Graph id;
+  each folder's newest 100, then its delta query; the folder on screen first, every folder
+  each minute), `body_task` (`$value`, the raw message, newest first, four at a time) and
+  `interactive_task` (an opened message, a folder synced now, the outbox) replace IMAP's;
+  sending stays SMTP, and `graph_task` keeps tags and snooze as before.
+- **UIDs:** the store keys a folder's messages by UID, so each Graph message gets one of its
+  own in its folder (`graph_ids`, after the highest the folder ever had: `graph_top`). Requests
+  ask for immutable ids (`Prefer: IdType="ImmutableId"`), kept as the message's `email_id`, and
+  pages of 200; 429/503/504 are waited out (`Retry-After`). These tables are made when first
+  needed, outside `SCHEMA`'s versions. A complete Graph folder list replaces the IMAP one
+  (`Store::sync_complete_folder_list`: complete when it has an Inbox).
+- **Queued actions:** read, star, move, delete for good, `FindByMessageId`, and Append (a
+  message from its MIME) go to Graph (`graph_mail::run_op`, from `run_outbox`); folder changes
+  (make, rename, delete) say they aren't done through Graph yet.
+- **Not yet:** conversations (Graph's list has no In-Reply-To or References), message sizes,
+  and folder changes. This is a first version beside IMAP's code; #77's plan puts both behind
+  one interface (remote ids in the store first).
+
 ## Test against real servers
 
 `crates/mail-core/tests/server.rs` runs the sync engine against Dovecot (IMAP: CONDSTORE, QRESYNC, MOVE, IDLE, special-use folders) and Mailpit (SMTP), in Docker or Podman. Each test signs in as a new user, so it starts from an empty mailbox; a second connection plays another mail client (puts mail in, changes it, checks what reached the server). Covered: the first sync in chunks with all bodies, new mail by IDLE, read and deleted elsewhere, actions reaching the server (and an undone one not), and sending (out through SMTP, filed in Sent, the server's copy replacing the local one; for now ignored, as it hangs). CI runs them on every push.

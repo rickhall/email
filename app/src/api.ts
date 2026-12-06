@@ -445,6 +445,7 @@ export const api = {
   /** Microsoft accounts: tags and snooze through Microsoft Graph (a browser sign-in). */
   enableGraph: (accountId: number): Promise<void> => call('enable_graph', { accountId }),
   disableGraph: (accountId: number): Promise<void> => call('disable_graph', { accountId }),
+  setMailGraph: (accountId: number, on: boolean): Promise<void> => call('set_mail_graph', { accountId, on }),
   /** Add a shared mailbox, by address, as an account of its own (rejects if it can't be opened). */
   addSharedMailbox: (accountId: number, address: string): Promise<Account> => call('add_shared_mailbox', { accountId, address }),
   /** mailto: links from other programs not yet taken (each opens a new message). */

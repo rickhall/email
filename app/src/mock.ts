@@ -840,6 +840,7 @@ export function createMockBackend(): Backend {
       nickname: null,
       markColor: null,
       graph: false,
+      mailGraph: false,
       sharedOf: null,
     };
     accounts.push(acc);
@@ -1784,6 +1785,9 @@ export function createMockBackend(): Backend {
       const email = (loginHint ?? '').trim() || 'john.doe@outlook.com';
       if (accounts.some((x) => x.email === email)) throw `Account ${email} already exists`;
       const acc = createAccount(email, displayName?.trim() || email, 'outlook', SMALL_FOLDERS);
+      // A mailbox Microsoft won't open over IMAP (as an address with "noimap" plays it): its
+      // mail through Graph, once allowed.
+      if (email.includes('noimap')) acc.mailGraph = true;
       void simulateSync(acc, 2_400, 'outlook.office365.com');
       emit('folders-changed', { accountId: acc.id });
       return { ...acc };
@@ -2989,7 +2993,16 @@ export function createMockBackend(): Backend {
     },
     async disable_graph({ accountId }) {
       const acc = accounts.find((x) => x.id === accountId);
-      if (acc) acc.graph = false;
+      if (acc) {
+        acc.graph = false;
+        acc.mailGraph = false;
+      }
+      emit('folders-changed', { accountId });
+    },
+    async set_mail_graph({ accountId, on }) {
+      await sleep(5);
+      const acc = accounts.find((x) => x.id === accountId);
+      if (acc) acc.mailGraph = on;
       emit('folders-changed', { accountId });
     },
     async take_mailto_links() {

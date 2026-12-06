@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use mail_core::model::{CoreEvent, SyncPhase};
 use mail_core::sync::{STRATEGIES, SyncOptions, strategy_by_name};
@@ -48,6 +48,17 @@ enum Cmd {
     },
     /// List available header strategies.
     Strategies,
+    /// SPIKE: an account's mail through Microsoft Graph instead of IMAP (`on`), or back
+    /// (`off`). The account must already use Graph for tags (Settings › its page). Quit the
+    /// app first; its folders are listed again from Graph when it next starts.
+    GraphMail {
+        email: String,
+        /// on or off
+        state: String,
+        /// The app's data folder (default: the installed app's).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
     /// Compare the incremental expunge walk with a full UID comparison for one folder, against
     /// the real server (read-only: EXAMINE). Use a copy of the data directory.
     ReconcileCheck {
@@ -283,6 +294,25 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::MsImapProbe { email } => ms_imap_probe(email.as_deref()).await,
+        Cmd::GraphMail { email, state, data_dir } => {
+            let on = match state.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => bail!("say on or off"),
+            };
+            let dir = match data_dir {
+                Some(d) => d,
+                None => PathBuf::from(std::env::var("HOME")?).join("Library/Application Support/dev.mailclient.desktop"),
+            };
+            let store = mail_core::store::Store::open(&dir)?;
+            let account = store.accounts()?.into_iter().find(|a| a.email.eq_ignore_ascii_case(&email)).ok_or_else(|| anyhow!("no account {email} in {}", dir.display()))?;
+            if on && !account.graph {
+                bail!("{email} doesn't use Microsoft Graph yet: turn on tags and snooze through Graph on its page in Settings first");
+            }
+            store.set_choice(&mail_core::sync::graph_mail::choice_key(account.id), on)?;
+            println!("{email}: mail through {}; start the app again", if on { "Microsoft Graph" } else { "IMAP" });
+            Ok(())
+        }
         Cmd::Probe { email, folder, uid, host } => probe::run(&email, &folder, uid, &host).await,
         Cmd::ReconcileCheck { data_dir, email, folder, chunk } => {
             use std::collections::HashSet;
