@@ -503,6 +503,57 @@ body.resizing iframe {
 .favorites .folder-name {
   flex: 1 1 auto;
 }
+/* A saved search in Favorites: a folder row's look (not its class: that's for folders, and code
+   looking for folders mustn't find it). A tag's has the tag icon in the tag's color. One that
+   nothing matches now is dimmed, not hidden, so nothing under it moves as mail comes and goes. */
+.favorites .saved-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin: 0 8px;
+  padding-right: 10px;
+  width: calc(100% - 16px);
+  box-sizing: border-box;
+  position: relative;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+  transition: background 80ms, transform 150ms var(--ease);
+}
+.favorites .saved-search:hover {
+  background: var(--bg-hover);
+}
+.favorites .saved-search.selected {
+  background: var(--away-sel-folder-bg, var(--sel-folder-bg));
+}
+.favorites .saved-search.selected .folder-name {
+  font-weight: 650;
+  color: var(--away-sel-folder-fg, var(--sel-folder-fg));
+}
+.favorites .saved-search .folder-icon {
+  color: var(--text-3);
+}
+.favorites .saved-search.selected .folder-icon:not(.tagged) {
+  color: var(--away-sel-folder-fg, var(--sel-folder-fg));
+}
+.favorites .saved-search .folder-icon.tagged svg path {
+  fill: currentColor;
+  fill-opacity: 0.85;
+}
+.favorites .saved-search.empty .folder-name {
+  color: var(--text-3);
+}
+.favorites .saved-search.dragging {
+  z-index: 2;
+  transition: none;
+  background: var(--bg-sidebar);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+}
+.favorites .saved-search.settling {
+  transition: none;
+}
 /* Pinned (Settings › General): it stays at the top while the accounts scroll under it; a long
    list scrolls on its own so the accounts keep room. */
 .favorites.pinned {
@@ -515,6 +566,15 @@ body.resizing iframe {
   overflow-y: auto;
   /* never sideways: long names end in … as elsewhere */
   overflow-x: hidden;
+}
+/* A saved search in the rail: a tag's icon in its color, filled as in the sidebar; dimmed when
+   nothing matches. */
+.rail-tag svg path {
+  fill: currentColor;
+  fill-opacity: 0.85;
+}
+.rail-search.empty {
+  opacity: 0.55;
 }
 .rail-favs.pinned {
   position: sticky;
@@ -2069,6 +2129,10 @@ body.resizing iframe {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* ☆ in the search header: Add to favorites; ★ (the accent) when the search is one kept there. */
+.save-search-btn.on {
+  color: var(--accent);
 }
 .search-pending {
   visibility: hidden;

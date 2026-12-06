@@ -114,9 +114,17 @@ Mac), to archive, delete, tag or move them at once, each from the folder it's in
 
 ![Search results for "from:sarah roadmap"](docs/screenshots/search.png)
 
+**Saved searches:** click ☆ over a search's results to keep it in Favorites, among your favorite
+folders, under a name of your own. It looks where it looked when you saved it (every account, one
+account, or one folder) and matches in the same fields, whatever the search is set to now, and shows
+how many of its messages are unread. A tag's search (click a tag on a message to see all its mail,
+in every account) shows with the tag's icon and color. Right-click one to rename, move or remove it.
+
+![Saved searches in Favorites, beside a favorite folder, one open with its results](docs/screenshots/saved-searches.png)
+
 **Tags** work like Thunderbird's and sync with it: press `1`–`9` to tag, and see them as
-coloured dots in the list. On Outlook and Microsoft 365 accounts they're Outlook categories,
-so Outlook shows them too.
+coloured dots in the list. Click a tag on a message for all the mail with it, in every account.
+On Outlook and Microsoft 365 accounts they're Outlook categories, so Outlook shows them too.
 
 ![The Tag menu on a tagged conversation](docs/screenshots/tags.png)
 
@@ -179,7 +187,7 @@ them) to delete, move, mark or tag them together, or forward them as attachments
 **Getting around:** fold the sidebar into a slim rail (Ctrl/⌘+1), or jump to any folder in any
 account by typing its name (Ctrl/⌘+G). Right-click a folder › Add to favorites to keep it at the
 top, above the accounts (it stays there while the folders scroll); drag favorites up or down, or
-Alt+↑/↓, to change their order. Drag messages onto a folder to move them there (Undo in the message
+Alt+↑/↓, to change their order. Searches go there too (see Search). Drag messages onto a folder to move them there (Undo in the message
 that follows).
 
 **Folders:** right-click an account › New folder…, or a folder › New subfolder…, to make one on the

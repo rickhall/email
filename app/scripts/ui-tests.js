@@ -1870,6 +1870,251 @@ describe('search', () => {
   });
 });
 
+describe('saved searches in Favorites', () => {
+  /** The results' count, once the search on screen has answered (no newer one pending). */
+  const resultCount = async (page) => {
+    await page.waitForFunction(
+      () => /\d+ results?$/.test(document.querySelector('.search-count span')?.textContent?.trim() ?? '') && !document.querySelector('.search-pending.on'),
+    );
+    return Number((await page.locator('.search-count span').first().textContent()).replace(/[^\d]/g, ''));
+  };
+  const waitCount = (page, n) =>
+    page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) === n, n);
+  /** Search options › `name` (a place to search in); the menu closed after. */
+  const searchIn = async (page, name) => {
+    await (await searchOptions(page)).getByRole('menuitemradio', { name }).click();
+    if (await page.locator('.search-opts-menu').count()) await page.keyboard.press('Escape');
+    await page.locator('.search-opts-menu').waitFor({ state: 'detached' });
+  };
+  const names = (page) => page.locator('.sidebar .favorites .folder-name').allTextContents();
+  /** ☆ in the search header: name it `name` (checking what it suggests, if `suggested`). */
+  const star = async (page, name, suggested) => {
+    await page.locator('.save-search-btn').click();
+    const dialog = page.locator('.prompt');
+    if (suggested != null) assert.equal(await dialog.locator('input').inputValue(), suggested, 'the name it suggests');
+    await dialog.locator('input').fill(name);
+    await dialog.getByRole('button', { name: 'Add' }).click();
+    await dialog.waitFor({ state: 'detached' });
+  };
+
+  test('☆ keeps a search, with where it looks and what it matches in, among the favorite folders: opened, renamed, moved, removed, kept', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      page.on('console', (m) => m.text().startsWith('RC') && console.log(Date.now() % 100000, m.text()));
+      const saved = page.locator('.sidebar .favorites .saved-search');
+      // A folder favorite first, so the two kinds share the list.
+      await page.locator('.sidebar .folder', { hasText: 'Receipts' }).first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Add to favorites' }).click();
+      await page.locator('.sidebar .favorites .folder').waitFor();
+      // Every account: kept as "Invoices".
+      await page.fill('.search-field input', 'invoice');
+      await searchIn(page, 'All accounts');
+      const everywhere = await resultCount(page);
+      assert.equal(await page.locator('.save-search-btn').getAttribute('aria-pressed'), 'false');
+      await star(page, 'Invoices', 'invoice');
+      assert.deepEqual(await names(page), ['Receipts', 'Invoices'], 'in Favorites, after the folder');
+      await page.waitForFunction(() => document.querySelector('.favorites .saved-search.selected')?.textContent?.includes('Invoices'));
+      assert.equal(await page.locator('.save-search-btn').getAttribute('aria-pressed'), 'true', '★ for a search that is kept');
+      assert.equal(await page.locator('.sidebar .folder.selected').count(), 0, 'no folder marked while its results are on screen');
+      // Counted, as a folder is: what it finds (in its tooltip), and its unread as a badge.
+      await page.waitForFunction(
+        (n) =>
+          (document.querySelector('.favorites .saved-search')?.getAttribute('title') ?? '')
+            .split('\n')
+            .some((l) => / messages?\b/.test(l) && Number(l.split(' message')[0].replace(/\D/g, '')) === n),
+        everywhere,
+      );
+      // The search set to this folder: fewer, and it isn't the kept one any more.
+      await searchIn(page, 'Inbox');
+      await page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) < n, everywhere);
+      assert.equal(await page.locator('.favorites .saved-search.selected').count(), 0, 'not its search any more');
+      assert.equal(await page.locator('.save-search-btn').getAttribute('aria-pressed'), 'false', '☆ again');
+      await page.fill('.search-field input', '');
+      // Opened from Favorites: every account again; the search's own scope is left as chosen.
+      await saved.first().click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === 'invoice');
+      await waitCount(page, everywhere);
+      assert.equal(await page.evaluate(() => localStorage.getItem('ui.searchScope')), '"folder"');
+      // A folder clicked: the saved search is left for it.
+      await page.locator('.sidebar .favorites .folder', { hasText: 'Receipts' }).click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === '');
+      assert.equal(await page.locator('.favorites .saved-search.selected').count(), 0);
+      // Kept after a reload.
+      await page.reload();
+      await page.waitForSelector('.folder-layer .row');
+      assert.deepEqual(await names(page), ['Receipts', 'Invoices'], 'still there, in its place');
+      // Renamed.
+      await saved.first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Rename' }).click();
+      await page.locator('.prompt input').fill('Bills');
+      await page.locator('.prompt').getByRole('button', { name: 'Rename' }).click();
+      await hasText(saved.first().locator('.folder-name'), 'Bills', 'renamed');
+      // Moved above the folder, from its menu; then back with Alt+↓.
+      await saved.first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Move up in favorites' }).click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.favorites .folder-name')].map((e) => e.textContent).join() === 'Bills,Receipts');
+      await saved.first().focus();
+      await page.keyboard.press('Alt+ArrowDown');
+      await page.waitForFunction(() => [...document.querySelectorAll('.favorites .folder-name')].map((e) => e.textContent).join() === 'Receipts,Bills');
+      // ★ takes it out again (opened, it's the search on screen).
+      await saved.first().click();
+      await page.waitForFunction(() => document.querySelector('.save-search-btn')?.getAttribute('aria-pressed') === 'true');
+      await page.locator('.save-search-btn').click();
+      await page.waitForFunction(() => !document.querySelector('.favorites .saved-search'));
+      assert.deepEqual(await names(page), ['Receipts']);
+      // A second one, taken out from its menu.
+      await page.fill('.search-field input', 'receipt');
+      await resultCount(page);
+      await star(page, 'Receipts search');
+      await saved.first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Remove from favorites' }).click();
+      await page.waitForFunction(() => !document.querySelector('.favorites .saved-search'));
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test("a tag's chip shows its mail in every account; ☆ keeps it under the tag's name and icon; nothing matching dims it, in its place", async () => {
+    // The search set to this folder only: the chip's search looks everywhere all the same.
+    const { page, errors, close } = await open({ threaded: false, init: () => localStorage.setItem('ui.searchScope', JSON.stringify('folder')) });
+    try {
+      await page.fill('.search-field input', 'tag:"Important"');
+      await page.waitForSelector('.search-layer .row');
+      const here = await resultCount(page);
+      await page.locator('.search-layer .row').first().click();
+      await page.locator('.reader .tag-chip-main', { hasText: 'Important' }).first().click();
+      await page.waitForFunction((n) => {
+        const t = document.querySelector('.search-count span')?.textContent?.trim() ?? '';
+        return /\d+ results?$/.test(t) && Number(t.replace(/[^\d]/g, '')) > n;
+      }, here);
+      assert.match(await page.locator('.search-scope').textContent(), /All accounts/, 'it says where it looks');
+      // ☆: named after the tag, shown with the tag's icon in its color.
+      await star(page, 'Important', 'Important');
+      const row = page.locator('.sidebar .favorites .saved-search', { hasText: 'Important' });
+      assert.equal(await row.locator('.folder-icon.tagged').count(), 1, "the tag's icon");
+      assert.equal(await row.locator('.folder-icon').evaluate((e) => getComputedStyle(e).color), 'rgb(255, 0, 0)', "in the tag's color");
+      // A search nothing matches: dimmed, not hidden.
+      await page.fill('.search-field input', 'zzqx-nothing-like-this');
+      await searchIn(page, 'All accounts');
+      await page.waitForFunction(() => document.querySelector('.search-count span')?.textContent?.trim() === 'No results');
+      await star(page, 'Nothing');
+      const nothing = page.locator('.sidebar .favorites .saved-search', { hasText: 'Nothing' });
+      await page.waitForFunction(() => [...document.querySelectorAll('.favorites .saved-search')].some((e) => e.classList.contains('empty') && e.textContent.includes('Nothing')));
+      assert.equal(await nothing.count(), 1, 'still listed');
+      assert.equal(await row.evaluate((e) => e.classList.contains('empty')), false, 'one with mail is not dimmed');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test("a saved search's own scope ends once its query is edited, or it's removed: typed again, it's the search as chosen", async () => {
+    const { page, errors, close } = await open({ threaded: false, init: () => localStorage.setItem('ui.searchScope', JSON.stringify('folder')) });
+    try {
+      const scopeLine = () => page.locator('.search-scope').textContent();
+      // Saved in the Inbox, and open.
+      await page.fill('.search-field input', 'from:sarah');
+      await resultCount(page);
+      await star(page, 'Sarah');
+      // Elsewhere, its own folder applies while it's open.
+      await page.fill('.search-field input', '');
+      await page.locator('.sidebar .folder', { hasText: 'Receipts' }).first().click();
+      await page.locator('.favorites .saved-search').click();
+      await page.waitForFunction(() => document.querySelector('.search-scope')?.textContent?.startsWith('Inbox'));
+      // Edited and typed back: the search as chosen, in the folder selected.
+      await page.locator('.search-field input').press('End');
+      await page.keyboard.type('x');
+      await page.keyboard.press('Backspace');
+      await page.waitForFunction(() => document.querySelector('.search-scope')?.textContent?.startsWith('Receipts'));
+      assert.equal(await page.locator('.favorites .saved-search.selected').count(), 0, 'not the saved one any more');
+      // Opened again, then removed while open: its results stay, as the search as chosen; and
+      // the same query typed later looks in the folder selected, not in the Inbox.
+      await page.locator('.favorites .saved-search').click();
+      await page.waitForFunction(() => document.querySelector('.search-scope')?.textContent?.startsWith('Inbox'));
+      await page.locator('.save-search-btn').click();
+      await page.waitForFunction(() => !document.querySelector('.favorites .saved-search'));
+      await page.fill('.search-field input', '');
+      await page.locator('.sidebar .folder', { hasText: 'Receipts' }).first().click();
+      await page.fill('.search-field input', 'from:sarah');
+      await resultCount(page);
+      assert.match(await scopeLine(), /^Receipts/, 'the folder selected');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('saved under a name another has, it asks to replace that one, which keeps its place; renamed to one, it says so', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const saved = page.locator('.sidebar .favorites .saved-search');
+      await page.fill('.search-field input', 'invoice');
+      await resultCount(page);
+      await star(page, 'Bills');
+      await page.fill('.search-field input', 'from:sarah');
+      await resultCount(page);
+      await star(page, 'Sarah');
+      // "bills" again, for another search: asked; No leaves it as it was.
+      await page.fill('.search-field input', 'receipt');
+      await resultCount(page);
+      await star(page, 'bills');
+      const ask = page.locator('.confirm:not(.prompt)');
+      await ask.waitFor();
+      assert.match(await ask.locator('.confirm-text').textContent(), /already a saved search called “Bills” \(invoice\)/);
+      await ask.getByRole('button', { name: 'Cancel' }).click();
+      await ask.waitFor({ state: 'detached' });
+      assert.deepEqual(await names(page), ['Bills', 'Sarah'], 'nothing added');
+      assert.match(await saved.first().getAttribute('title'), /^invoice\n/, 'still its own search');
+      // Replace: the same row, in its place, now with this search (and open).
+      await star(page, 'Bills');
+      await ask.waitFor();
+      await ask.getByRole('button', { name: 'Replace' }).click();
+      await page.waitForFunction(() => document.querySelector('.favorites .saved-search')?.getAttribute('title')?.startsWith('receipt\n'));
+      assert.deepEqual(await names(page), ['Bills', 'Sarah'], 'in its place, not added');
+      await page.waitForFunction(() => document.querySelector('.favorites .saved-search.selected')?.textContent?.includes('Bills'));
+      // Renamed to a name in use: said in the dialog, which stays open.
+      await saved.nth(1).click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Rename' }).click();
+      await page.locator('.prompt input').fill('BILLS');
+      await page.locator('.prompt').getByRole('button', { name: 'Rename' }).click();
+      await hasText(page.locator('.prompt .form-error'), 'Another saved search is called “BILLS”. Choose another name, or remove that one first.', 'why not');
+      await page.keyboard.press('Escape');
+      assert.deepEqual(await names(page), ['Bills', 'Sarah']);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('favorites saved before saved searches still load; a saved search an older copy kept stays in its place', async () => {
+    const { page, errors, close } = await open({
+      threaded: false,
+      init: () => {
+        if (localStorage.getItem('test.seeded')) return;
+        localStorage.setItem('test.seeded', '1');
+        // As an older copy leaves them: folder keys, and a saved search's key it didn't know.
+        localStorage.setItem('ui.favoriteFolders', JSON.stringify(['john.doe@example.com\u0000Receipts', 'search:abc', 'john.doe@example.com\u0000Work']));
+        localStorage.setItem('ui.savedSearches', JSON.stringify([{ id: 'abc', name: 'Invoices', query: 'invoice', scope: 'accounts', fields: null }]));
+      },
+    });
+    try {
+      await page.waitForSelector('.sidebar .favorites .saved-search');
+      assert.deepEqual(await names(page), ['Receipts', 'Invoices', 'Work']);
+      // Reordering keeps every key, so an older copy finds its folders where they were.
+      await page.locator('.sidebar .favorites .folder', { hasText: 'Work' }).click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Move up in favorites' }).click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.favorites .folder-name')].map((e) => e.textContent).join() === 'Receipts,Work,Invoices');
+      const keys = await page.evaluate(() => JSON.parse(localStorage.getItem('ui.favoriteFolders')));
+      assert.ok(keys.every((k) => typeof k === 'string'), 'still a list of strings');
+      assert.deepEqual(keys, ['john.doe@example.com\u0000Receipts', 'john.doe@example.com\u0000Work', 'search:abc']);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('settings layout', () => {
   test('Keyboard: the search narrows the shortcuts by name, section or key; Esc empties it', async () => {
     const { page, errors, close } = await open({ threaded: false });

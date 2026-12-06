@@ -1,6 +1,6 @@
 import { batch, createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
-import { favoriteFolders, favoriteIndex, moveFavorite, pinFavorites } from '../lib/favorites';
-import { accountMenu, folderMenu } from './ContextMenu';
+import { favKey, favoriteIndex, favorites, moveFavorite, openSavedSearch, openSavedSearchId, pinFavorites, savedSearchCount, savedSearchWhere, searchKey, tagOf, type SavedSearch } from '../lib/favorites';
+import { accountMenu, folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Account, type Folder, type FolderRole, type SyncStatus } from '../api';
@@ -8,7 +8,8 @@ import { checkNow, checking, folderById, foldersByAccount, moveAccount, selected
 import { AccountDot } from './FolderSwitcher';
 import { cancelExport, exportLabel, exportNow } from '../lib/exports';
 import { fmtNum, loadPref, savePref } from '../lib/format';
-import { AlertIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SidebarIcon } from './Icons';
+import { AlertIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SearchIcon, SidebarIcon, TagIcon } from './Icons';
+import { tagInfo } from '../lib/tags';
 import { ContactSources } from './ContactSources';
 import { PasswordDialog } from './PasswordPrompt';
 import { restartToUpdate, updateStatus } from '../lib/updates';
@@ -23,7 +24,6 @@ export { isInboxPath, ROLE_ORDER, roleFolders };
 /** Roles whose unread count isn't interesting. Drafts show their total instead. */
 const NO_BADGE = new Set<FolderRole>(['sent', 'trash', 'junk', 'all', 'archive', 'important']);
 
-export { favoriteFolders };
 
 /** Every selectable folder in the rail's order: accounts as arranged, each one's special folders,
  *  then its tree depth first (collapsed or not). */
@@ -440,9 +440,11 @@ function Badge(props: { n: number }) {
  *  with subfolders (`node`) has a chevron in its left margin, so it lines up with those without. */
 function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?: boolean; node?: TreeNode }) {
   const kids = () => (props.node?.children.length ?? 0) > 0;
-  const selected = () => selectedFolderId() === props.folder.id;
+  // Not while a saved search's results are on screen: its row is the one marked then.
+  const selected = () => selectedFolderId() === props.folder.id && !openSavedSearchId();
   const acct = () => (accounts() ?? []).find((a) => a.id === props.folder.accountId);
-  const favMoving = () => props.fav && favDrag()?.id === props.folder.id;
+  const key = () => favKey(props.folder);
+  const favMoving = () => props.fav && favDrag()?.key === key();
   return (
     <button
       class="folder"
@@ -453,11 +455,12 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
         dragging: !!favMoving(),
         settling: !!props.fav && favSettling(),
       }}
-      style={{ 'padding-left': `${12 + props.depth * 14 + 18}px`, ...(props.fav ? favDragStyle(props.folder) : {}) }}
+      style={{ 'padding-left': `${12 + props.depth * 14 + 18}px`, ...(props.fav ? favDragStyle(key()) : {}) }}
       data-folder-id={props.folder.id}
       data-account-id={props.folder.accountId}
+      data-fav-key={props.fav ? (key() ?? undefined) : undefined}
       aria-expanded={kids() ? isExpanded(props.node!) : undefined}
-      onPointerDown={props.fav ? (e) => startFavDrag(e, props.folder) : undefined}
+      onPointerDown={props.fav ? (e) => startFavDrag(e, key()) : undefined}
       onKeyDown={(e) => {
         if (kids() && !e.altKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
           if ((e.key === 'ArrowRight') !== isExpanded(props.node!)) toggleNode(props.node!);
@@ -465,12 +468,7 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
         }
         // Alt+↑/↓ on a favorite: move it up/down among them (as for accounts).
         if (!props.fav || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
-        e.preventDefault();
-        const id = props.folder.id;
-        const list = (e.currentTarget as HTMLElement).closest('.favorites');
-        moveFavorite(props.folder, favoriteIndex(props.folder) + (e.key === 'ArrowUp' ? -1 : 1));
-        // A moved row loses focus: back on it, so the keys can be pressed again.
-        queueMicrotask(() => list?.querySelector<HTMLElement>(`.folder[data-folder-id="${id}"]`)?.focus());
+        moveFavByKey(e, key());
       }}
       onClick={() => {
         if (favSuppressClick) {
@@ -513,11 +511,56 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
   );
 }
 
+/** A saved search in Favorites: a tag's (its icon in the tag's color) or any other (a magnifier),
+ *  with its unread count as a folder has. One nothing matches is dimmed (it stays in its place).
+ *  Opens with its own query, scope and fields; reordered as folder favorites are. */
+function SavedSearchRow(props: { search: SavedSearch }) {
+  const key = () => searchKey(props.search);
+  const tag = () => tagOf(props.search.query);
+  const count = () => savedSearchCount(props.search.id);
+  const empty = () => count()?.total === 0;
+  const tip = () => {
+    const c = count();
+    const n = c ? `\n${c.total === 0 ? 'Nothing matches now' : `${fmtNum(c.total)} ${c.total === 1 ? 'message' : 'messages'}${c.unread ? `, ${fmtNum(c.unread)} unread` : ''}`}` : '';
+    return `${props.search.query}\n${savedSearchWhere(props.search)}${n}\nDrag (or ${platform === 'macos' ? '⌥' : 'Alt'}+↑/↓) to reorder`;
+  };
+  return (
+    <button
+      class="saved-search"
+      classList={{ selected: openSavedSearchId() === props.search.id, empty: empty(), dragging: favDrag()?.key === key(), settling: favSettling() }}
+      style={{ 'padding-left': '30px', ...favDragStyle(key()) }}
+      data-fav-key={key()}
+      onPointerDown={(e) => startFavDrag(e, key())}
+      onKeyDown={(e) => {
+        if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) moveFavByKey(e, key());
+      }}
+      onClick={() => {
+        if (favSuppressClick) {
+          favSuppressClick = false;
+          return;
+        }
+        setMainView('mail');
+        openSavedSearch(props.search);
+      }}
+      onContextMenu={(e) => savedSearchMenu(e, props.search, e.currentTarget)}
+      title={tip()}
+    >
+      <span class="folder-icon" style={tag() ? { color: tagInfo(tag()!).color } : undefined} classList={{ tagged: !!tag() }}>
+        <Show when={tag()} fallback={<SearchIcon />}>
+          <TagIcon />
+        </Show>
+      </span>
+      <span class="folder-name">{props.search.name}</span>
+      <Badge n={count()?.unread ?? 0} />
+    </button>
+  );
+}
+
 function TreeItem(props: { node: TreeNode }) {
   const n = () => props.node;
   const hasKids = () => n().children.length > 0;
   const selectable = () => n().folder?.selectable ?? false;
-  const selected = () => selectable() && selectedFolderId() === n().folder?.id;
+  const selected = () => selectable() && selectedFolderId() === n().folder?.id && !openSavedSearchId();
   const open = () => isExpanded(n());
   return (
     <>
@@ -578,7 +621,7 @@ function TreeItem(props: { node: TreeNode }) {
 
 /** A favorite being dragged to a new place among them (as accounts are, below). */
 interface FavDrag {
-  id: number;
+  key: string;
   from: number;
   to: number;
   dy: number;
@@ -589,12 +632,23 @@ const [favDrag, setFavDrag] = createSignal<FavDrag | null>(null);
 const [favSettling, setFavSettling] = createSignal(false);
 let favSuppressClick = false;
 
-/** Press on a favorite: a click opens it; moving 5px up or down drags it to a new place. */
-function startFavDrag(e: PointerEvent, f: Folder) {
-  if (e.button !== 0) return;
+/** Alt+↑/↓ on a favorite: move it up/down among them (as for accounts). */
+function moveFavByKey(e: KeyboardEvent, key: string | null) {
+  if (key == null) return;
+  e.preventDefault();
+  const list = (e.currentTarget as HTMLElement).closest('.favorites');
+  moveFavorite(key, favoriteIndex(key) + (e.key === 'ArrowUp' ? -1 : 1));
+  // A moved row loses focus: back on it, so the keys can be pressed again.
+  queueMicrotask(() => [...(list?.querySelectorAll<HTMLElement>('[data-fav-key]') ?? [])].find((r) => r.dataset.favKey === key)?.focus());
+}
+
+/** Press on a favorite (a folder or a saved search): a click opens it; moving 5px up or down
+ *  drags it to a new place. */
+function startFavDrag(e: PointerEvent, key: string | null) {
+  if (e.button !== 0 || key == null) return;
   const list = (e.currentTarget as HTMLElement).closest('.favorites');
   if (!list) return;
-  const rows = [...list.querySelectorAll<HTMLElement>(':scope > .folder')];
+  const rows = [...list.querySelectorAll<HTMLElement>(':scope > [data-fav-key]')];
   const from = rows.findIndex((r) => r === e.currentTarget);
   if (from < 0 || rows.length < 2) return;
   const mids = rows.map((r) => {
@@ -621,7 +675,7 @@ function startFavDrag(e: PointerEvent, f: Folder) {
       if (j < from && mid < m) to = Math.min(to, j);
       if (j > from && mid > m) to = Math.max(to, j);
     });
-    setFavDrag({ id: f.id, from, to, dy: d, h });
+    setFavDrag({ key, from, to, dy: d, h });
   };
   const onUp = () => {
     window.removeEventListener('pointermove', onMove);
@@ -633,7 +687,7 @@ function startFavDrag(e: PointerEvent, f: Folder) {
     batch(() => {
       setFavSettling(true);
       setFavDrag(null);
-      if (d && d.to !== d.from) moveFavorite(f, d.to);
+      if (d && d.to !== d.from) moveFavorite(key, d.to);
     });
     requestAnimationFrame(() => requestAnimationFrame(() => setFavSettling(false)));
   };
@@ -642,11 +696,11 @@ function startFavDrag(e: PointerEvent, f: Folder) {
 }
 
 /** Where a favorite's row is drawn during a drag (the dragged one follows the pointer). */
-function favDragStyle(f: Folder): Record<string, string> {
+function favDragStyle(key: string | null): Record<string, string> {
   const d = favDrag();
-  if (!d) return {};
-  if (d.id === f.id) return { transform: `translateY(${d.dy}px)` };
-  const i = favoriteIndex(f);
+  if (!d || key == null) return {};
+  if (d.key === key) return { transform: `translateY(${d.dy}px)` };
+  const i = favoriteIndex(key);
   if (d.from < d.to && i > d.from && i <= d.to) return { transform: `translateY(${-d.h}px)` };
   if (d.to < d.from && i >= d.to && i < d.from) return { transform: `translateY(${d.h}px)` };
   return { transform: 'translateY(0)' };
@@ -873,10 +927,12 @@ export function Sidebar(props: { flyout?: boolean }) {
           when={contacts()}
           fallback={
             <>
-              <Show when={favoriteFolders().length > 0}>
-                <section class="favorites" classList={{ pinned: pinFavorites() }} aria-label="Favorite folders">
+              <Show when={favorites().length > 0}>
+                <section class="favorites" classList={{ pinned: pinFavorites() }} aria-label="Favorites">
                   <div class="fav-head">Favorites</div>
-                  <For each={favoriteFolders()}>{(f) => <FolderRow folder={f} depth={0} role={!!f.role || isInboxPath(f)} fav />}</For>
+                  <For each={favorites()}>
+                    {(x) => (x.folder ? <FolderRow folder={x.folder} depth={0} role={!!x.folder.role || isInboxPath(x.folder)} fav /> : <SavedSearchRow search={x.search!} />)}
+                  </For>
                 </section>
               </Show>
               <For each={accounts() ?? []}>{(a, i) => <AccountSection account={a} index={i()} />}</For>

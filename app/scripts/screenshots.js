@@ -73,6 +73,30 @@ const SCENES = [
     },
   },
   {
+    // Saved searches in Favorites, beside a favorite folder: a tag's (open), two others.
+    name: 'saved-searches',
+    async run({ page, shot }) {
+      await page.evaluate(() => {
+        localStorage.setItem(
+          'ui.savedSearches',
+          JSON.stringify([
+            { id: 'a', name: 'Important', query: 'tag:"Important"', scope: 'accounts', fields: null },
+            { id: 'b', name: 'Roadmap with Sarah', query: 'from:sarah roadmap', scope: 'accounts', fields: null },
+            { id: 'c', name: 'Invoices', query: 'invoice', scope: 'accounts', fields: null },
+          ]),
+        );
+        localStorage.setItem('ui.favoriteFolders', JSON.stringify(['search:a', 'john.doe@example.com\u0000Receipts', 'search:b', 'search:c']));
+      });
+      await page.reload();
+      await page.waitForSelector('.favorites .saved-search .badge');
+      // The tag's one open: its mail from every account, ★ over the results.
+      await page.click('.favorites .saved-search >> nth=0');
+      await page.waitForTimeout(600);
+      await openRow(page, '.search-layer .row >> nth=0');
+      await shot(page);
+    },
+  },
+  {
     // Tags: the Tag menu on a tagged message.
     name: 'tags',
     async run({ page, shot }) {

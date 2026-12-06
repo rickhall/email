@@ -4,7 +4,7 @@ import { api, errorMessage, type Account, type Folder } from '../api';
 import { accountName, accounts, foldersByAccount, refreshFolders, selectedFolderId, selectFolder } from '../state';
 import { confirmDialog, promptDialog } from './Actions';
 import { revealFolder } from './Sidebar';
-import { favoriteFolders, favoriteIndex, isFavorite, moveFavorite, toggleFavorite } from '../lib/favorites';
+import { favKey, favoriteIndex, favorites, isFavorite, moveFavorite, removeSavedSearch, renameSavedSearch, savedSearchNamed, searchKey, toggleFavorite, type SavedSearch } from '../lib/favorites';
 import { fmtNum } from '../lib/format';
 import { hideToast, showToast } from './Toast';
 import { UNDO_WINDOW_MS } from '../lib/actions';
@@ -261,6 +261,44 @@ export async function deleteFolder(f: Folder): Promise<void> {
   }
 }
 
+/** Move up / down among the favorites (folders and saved searches), when there's more than one. */
+function favoriteMoves(key: string | null): MenuItem[] {
+  if (favorites().length < 2) return [];
+  const i = favoriteIndex(key);
+  return [
+    { label: 'Move up in favorites', disabled: i <= 0, run: () => moveFavorite(key, i - 1) },
+    { label: 'Move down in favorites', disabled: i >= favorites().length - 1, run: () => moveFavorite(key, i + 1) },
+  ];
+}
+
+/** A saved search's menu (Favorites, in the sidebar and the rail). */
+export function savedSearchMenu(e: MouseEvent, s: SavedSearch, about?: Element | null): void {
+  openContextMenu(
+    e,
+    [
+      {
+        label: 'Rename…',
+        run: () =>
+          promptDialog({
+            title: 'Rename saved search',
+            label: 'Name',
+            ok: 'Rename',
+            value: s.name,
+            submit: async (name) => {
+              if (!name.trim()) return 'A saved search needs a name.';
+              if (savedSearchNamed(name, s.id)) return `Another saved search is called “${name.trim()}”. Choose another name, or remove that one first.`;
+              renameSavedSearch(s.id, name);
+              return null;
+            },
+          }),
+      },
+      ...favoriteMoves(searchKey(s)),
+      { label: 'Remove from favorites', separatorBefore: true, run: () => removeSavedSearch(s.id) },
+    ],
+    about,
+  );
+}
+
 /** A folder's menu (sidebar, rail). Containers that can't be opened only have the folder
  *  items. */
 export function folderMenu(e: MouseEvent, f: Folder): void {
@@ -271,16 +309,7 @@ export function folderMenu(e: MouseEvent, f: Folder): void {
         label: isFavorite(f) ? 'Remove from favorites' : 'Add to favorites',
         run: () => toggleFavorite(f),
       },
-      ...(isFavorite(f) && favoriteFolders().length > 1
-        ? [
-            { label: 'Move up in favorites', disabled: favoriteIndex(f) <= 0, run: () => moveFavorite(f, favoriteIndex(f) - 1) },
-            {
-              label: 'Move down in favorites',
-              disabled: favoriteIndex(f) >= favoriteFolders().length - 1,
-              run: () => moveFavorite(f, favoriteIndex(f) + 1),
-            },
-          ]
-        : []),
+      ...(isFavorite(f) ? favoriteMoves(favKey(f)) : []),
       {
         label: 'Mark all as read',
         disabled: f.unread === 0,

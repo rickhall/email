@@ -1,15 +1,16 @@
 import { createMemo, For, Show } from 'solid-js';
 import { accountLogo } from '../lib/accountLogos';
-import { folderMenu } from './ContextMenu';
+import { folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import type { Account, Folder } from '../api';
 import { fmtNum } from '../lib/format';
 import { flyout, setFlyout, toggleSidebar } from '../lib/layout';
 import { DRAG } from '../lib/platform';
 import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle } from '../state';
-import { FoldersIcon, PeopleIcon, RoleIcon, SidebarIcon } from './Icons';
-import { pinFavorites } from '../lib/favorites';
-import { badgeFor, favoriteFolders, isAccountCollapsed, isInboxPath, roleFolders, SyncFooter, toggleAccount } from './Sidebar';
+import { FoldersIcon, PeopleIcon, RoleIcon, SearchIcon, SidebarIcon, TagIcon } from './Icons';
+import { favorites, openSavedSearch, openSavedSearchId, pinFavorites, savedSearchCount, savedSearchWhere, tagOf, type SavedSearch } from '../lib/favorites';
+import { tagInfo } from '../lib/tags';
+import { badgeFor, isAccountCollapsed, isInboxPath, roleFolders, SyncFooter, toggleAccount } from './Sidebar';
 import { msgDrag } from '../lib/messageDrag';
 
 const compact = (n: number) => (n > 99 ? '99+' : String(n));
@@ -27,7 +28,7 @@ function RailFolder(props: { f: Folder; acct?: string }) {
   return (
     <button
       class="rail-btn"
-      classList={{ selected: selectedFolderId() === props.f.id, 'drop-target': msgDrag()?.targetId === props.f.id }}
+      classList={{ selected: selectedFolderId() === props.f.id && !openSavedSearchId(), 'drop-target': msgDrag()?.targetId === props.f.id }}
       data-folder-id={props.f.id}
       data-account-id={props.f.accountId}
       title={tip()}
@@ -39,6 +40,42 @@ function RailFolder(props: { f: Folder; acct?: string }) {
       <RoleIcon role={props.f.role ?? (isInboxPath(props.f) ? 'inbox' : null)} size={17} />
       <Show when={n() > 0}>
         <span class="rail-badge">{compact(n())}</span>
+      </Show>
+    </button>
+  );
+}
+
+/** A saved search among the rail's favorites: its icon (a tag's in its color), its unread count. */
+function RailSearch(props: { s: SavedSearch }) {
+  const tag = () => tagOf(props.s.query);
+  const c = () => savedSearchCount(props.s.id);
+  const tip = () => {
+    const n = c();
+    const parts = [props.s.name];
+    if (n?.unread) parts.push(`${fmtNum(n.unread)} unread`);
+    if (n) parts.push(n.total === 0 ? 'nothing matches now' : `${fmtNum(n.total)} total`);
+    parts.push(savedSearchWhere(props.s));
+    return parts.join(' · ');
+  };
+  return (
+    <button
+      class="rail-btn rail-search"
+      classList={{ selected: openSavedSearchId() === props.s.id, empty: c()?.total === 0 }}
+      title={tip()}
+      aria-label={tip()}
+      onClick={() => {
+        setMainView('mail');
+        openSavedSearch(props.s);
+      }}
+      onContextMenu={(e) => savedSearchMenu(e, props.s, e.currentTarget)}
+    >
+      <Show when={tag()} fallback={<SearchIcon size={17} />}>
+        <span class="rail-tag" style={{ color: tagInfo(tag()!).color }}>
+          <TagIcon size={17} />
+        </span>
+      </Show>
+      <Show when={(c()?.unread ?? 0) > 0}>
+        <span class="rail-badge">{compact(c()!.unread)}</span>
       </Show>
     </button>
   );
@@ -120,11 +157,13 @@ export function Rail() {
         </button>
       </div>
       <div class="rail-scroll">
-        <Show when={favoriteFolders().length > 0}>
-          <div class="rail-favs" classList={{ pinned: pinFavorites() }} aria-label="Favorite folders">
-            <For each={favoriteFolders()}>
-              {(f) => {
-                const a = (accounts() ?? []).find((x) => x.id === f.accountId);
+        <Show when={favorites().length > 0}>
+          <div class="rail-favs" classList={{ pinned: pinFavorites() }} aria-label="Favorites">
+            <For each={favorites()}>
+              {(x) => {
+                if (x.search) return <RailSearch s={x.search} />;
+                const f = x.folder;
+                const a = (accounts() ?? []).find((y) => y.id === f.accountId);
                 return <RailFolder f={f} acct={a ? accountName(a) : undefined} />;
               }}
             </For>

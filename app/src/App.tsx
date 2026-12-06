@@ -9,8 +9,9 @@ import {
   onAccountAdded,
   searchActive,
   searchQuery,
-  searchScope,
-  searchFieldsArg,
+  searchScopeNow,
+  searchFieldsNow,
+  activeSearchView,
   selectedFolderId,
   threaded,
   setThreaded,
@@ -242,10 +243,11 @@ export function App() {
     if (!q || !f || !searchActive()) return null;
     const spec: SearchSpec = {
       // Every account only when there's more than one (with one, it's the same as all folders).
-      accountId: searchScope() === 'accounts' && (accounts()?.length ?? 0) > 1 ? null : f.accountId,
-      folderId: searchScope() === 'folder' ? f.id : null,
+      // A search folder's own account or folder; else the folder on screen's.
+      accountId: searchScopeNow() === 'accounts' && (accounts()?.length ?? 0) > 1 ? null : (activeSearchView()?.accountId ?? f.accountId),
+      folderId: searchScopeNow() === 'folder' ? (activeSearchView()?.folderId ?? f.id) : null,
       query: q,
-      fields: searchFieldsArg(),
+      fields: searchFieldsNow(),
       // View options › Show applies to the results too (the same choice as the folder's).
       filter: listFilter(),
       sort: listSort(),

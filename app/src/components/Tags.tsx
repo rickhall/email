@@ -3,7 +3,7 @@ import { Portal } from 'solid-js/web';
 import { api, errorMessage, type TagDef } from '../api';
 import { refreshTags, sortTags, tagInfo, tagList, tagTint } from '../lib/tags';
 import { confirmDialog, placeNear, useDismiss } from './Actions';
-import { setSearchQuery } from '../state';
+import { openTagView } from '../state';
 import { CheckIcon, CloseIcon } from './Icons';
 import { Modal } from './Modal';
 
@@ -37,7 +37,7 @@ export function tintStyle(tags: readonly string[]): Record<string, string> | und
   return { '--bar-l': bar.light, '--bar-d': bar.dark };
 }
 
-/** Reader chips: dot + name, × removes, click runs a tag search. One line, "+N" when crowded. */
+/** Reader chips: dot + name, × removes, click shows the tag's mail in every account. One line, "+N" when crowded. */
 export function TagChips(props: { tags: readonly string[]; onRemove: (k: string) => void; onOpen?: (k: string) => void }) {
   const sorted = createMemo(() => sortTags(props.tags));
   const MAX = 3;
@@ -47,7 +47,12 @@ export function TagChips(props: { tags: readonly string[]; onRemove: (k: string)
         <For each={sorted().slice(0, MAX)}>
           {(k) => (
             <span class="tag-chip" title={tagInfo(k).defined ? tagInfo(k).name : `${k} (not defined here)`}>
-              <button class="tag-chip-main" onClick={() => props.onOpen?.(k)} aria-label={`Search tag ${tagInfo(k).name}`}>
+              <button
+                class="tag-chip-main"
+                onClick={() => props.onOpen?.(k)}
+                aria-label={`Search tag ${tagInfo(k).name}`}
+                title={props.onOpen ? `Mail tagged ${tagInfo(k).name}, in every account` : undefined}
+              >
                 <span class="tag-dot" style={{ background: tagInfo(k).color }} />
                 <span class="tag-chip-name">{tagInfo(k).name}</span>
               </button>
@@ -67,10 +72,15 @@ export function TagChips(props: { tags: readonly string[]; onRemove: (k: string)
   );
 }
 
-/** Clicking a reader chip: search for that tag. */
+/** The search for a tag: `tag:"Work"` (its name; the keyword for one not defined here). */
+export function tagQuery(keyword: string): string {
+  return `tag:"${tagInfo(keyword).defined ? tagInfo(keyword).name : keyword}"`;
+}
+
+/** Clicking a reader chip: that tag's mail, in every account (whatever the search is set to,
+ *  which stays as chosen); ☆ there keeps it in Favorites. */
 export function searchTag(keyword: string): void {
-  const name = tagInfo(keyword).defined ? tagInfo(keyword).name : keyword;
-  setSearchQuery(`tag:"${name}"`);
+  openTagView(tagQuery(keyword));
 }
 
 // ------------------------------------------------------------- tag menu

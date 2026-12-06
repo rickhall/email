@@ -212,6 +212,7 @@ export const searchFieldsArg = (): SearchField[] | null =>
 /** Match plain words in `fields`. None: nothing is looked for until one is ticked again (and
  *  the app starts again with everything, as `loadFields` takes none for no choice). */
 export function setSearchFields(fields: SearchField[]): void {
+  setSearchView(null);
   const next = ALL_SEARCH_FIELDS.filter((f) => fields.includes(f));
   setSearchFieldsSig(next);
   savePref('ui.searchIn', next);
@@ -229,6 +230,9 @@ let preSearchSelection: MessageSummary | null = null;
 let pickedInSearch = false;
 
 export function setSearchQuery(q: string): void {
+  // A saved search's or a tag's own terms end once the query is changed: typing the same query
+  // again later is the search as chosen, not that one.
+  if (searchView() && searchView()!.query !== q) setSearchView(null);
   const was = searchActive();
   setSearchQuerySig(q);
   const now = searchActive();
@@ -250,9 +254,50 @@ export function setSearchQuery(q: string): void {
 }
 
 export function setSearchScope(s: SearchScope): void {
+  setSearchView(null);
   setSearchScopeSig(s);
   savePref('ui.searchScope', s);
 }
+
+/** A search opened on its own terms (a saved search in Favorites, a tag's chip): its query, where it looks and
+ *  what plain words it matches in, whatever the search's own choices (which stay as chosen).
+ *  Over for good once the query changes, a scope or a field is picked, or it's removed. `key` says which row opened
+ *  it (`tag:…`, `search:<id>`); `accountId` / `folderId` for a scope of one account or folder. */
+export interface SearchView {
+  key: string;
+  query: string;
+  scope: SearchScope;
+  accountId?: number;
+  folderId?: number;
+  /** null: every field; left out: the search's own choice */
+  fields?: SearchField[] | null;
+}
+const [searchView, setSearchView] = createSignal<SearchView | null>(null);
+export function openSearchView(v: SearchView): void {
+  setSearchQuery(v.query);
+  setSearchView(v);
+}
+/** It's gone (a saved search removed): if it's the one on screen, that's now the search as
+ *  chosen. */
+export function endSearchView(key: string): void {
+  if (searchView()?.key === key) setSearchView(null);
+}
+/** That search, while it's the one on screen. */
+export const activeSearchView = (): SearchView | null => {
+  const v = searchView();
+  return v && v.query === searchQuery() ? v : null;
+};
+/** A tag's mail: its search (`tag:"Work"`) in every account and folder. */
+export function openTagView(query: string): void {
+  openSearchView({ key: `tag:${query}`, query, scope: 'accounts' });
+}
+/** Where the search looks now: as a search opened on its own terms says, else as chosen. */
+export const searchScopeNow = (): SearchScope => activeSearchView()?.scope ?? searchScope();
+/** What plain words are matched in now (null: everything). */
+export const searchFieldsNow = (): SearchField[] | null => {
+  const v = activeSearchView();
+  return v && v.fields !== undefined ? v.fields : searchFieldsArg();
+};
 
 export function selectThread(t: ThreadSummary | null): void {
   if (t && t.id === selectedThreadId()) return;
@@ -469,6 +514,8 @@ function pushNotifySettings(): void {
 export function selectFolder(id: number): void {
   // Picking a folder is for its mail: away from the address book, if that's open.
   setMainView('mail');
+  // And away from a saved search's or a tag's mail (a search typed stays, for the folder).
+  if (activeSearchView()) setSearchQuery('');
   showFolder(id);
 }
 

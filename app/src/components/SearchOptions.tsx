@@ -5,8 +5,9 @@ import {
   ALL_SEARCH_FIELDS,
   folderById,
   SEARCH_FIELDS,
-  searchFields,
-  searchScope,
+  searchScopeNow,
+  searchFieldsNow,
+  activeSearchView,
   selectedFolderId,
   setSearchFields,
   setSearchScope,
@@ -15,6 +16,7 @@ import {
 } from '../state';
 import { platform } from '../lib/platform';
 import { placeNear, useDismiss } from './Actions';
+import type { SearchField } from '../api';
 import { CheckIcon, FunnelIcon } from './Icons';
 
 // The search options, in one menu behind an icon after the search field: where to look (All
@@ -28,15 +30,17 @@ const MENU_W = 230;
 const ALT = platform === 'macos' ? '⌥' : 'Alt';
 
 const multi = () => (accounts()?.length ?? 0) > 1;
-const scope = (): SearchScope => (searchScope() === 'accounts' && !multi() ? 'all' : searchScope());
-const folderName = () => folderById(selectedFolderId())?.displayName ?? 'This folder';
+const scope = (): SearchScope => (searchScopeNow() === 'accounts' && !multi() ? 'all' : searchScopeNow());
+const folderName = () => folderById(activeSearchView()?.folderId ?? selectedFolderId())?.displayName ?? 'This folder';
+/** The fields plain words are matched in now (a saved search's own, else as chosen). */
+const fieldsShown = (): SearchField[] => searchFieldsNow() ?? ALL_SEARCH_FIELDS;
 export const scopeLabel = () => (scope() === 'accounts' ? 'All accounts' : scope() === 'all' ? 'All folders' : folderName());
-const allFields = () => searchFields().length === ALL_SEARCH_FIELDS.length;
+const allFields = () => fieldsShown().length === ALL_SEARCH_FIELDS.length;
 /** What plain words are matched in: "Everything", the fields ticked ("Subject, Sender"), or
  *  with most of them ticked, those that aren't ("All but Text"); "Nothing". */
 export const fieldsLabel = (): string => {
-  const on = SEARCH_FIELDS.filter((f) => searchFields().includes(f.field)).map((f) => f.label);
-  const off = SEARCH_FIELDS.filter((f) => !searchFields().includes(f.field)).map((f) => f.label);
+  const on = SEARCH_FIELDS.filter((f) => fieldsShown().includes(f.field)).map((f) => f.label);
+  const off = SEARCH_FIELDS.filter((f) => !fieldsShown().includes(f.field)).map((f) => f.label);
   if (!off.length) return 'Everything';
   if (!on.length) return 'Nothing';
   return on.length > off.length ? `All but ${off.join(', ')}` : on.join(', ');
@@ -94,15 +98,17 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
       el?.querySelector<HTMLElement>('.vm-item')?.focus();
     }),
   );
-  const item = (role: 'menuitemradio' | 'menuitemcheckbox', on: () => boolean, label: string, title: string, pick: (e: MouseEvent) => void, mark: () => JSX.Element) => (
+  // `label` read inside, so a label that changes (the folder's) doesn't make a new item, which
+  // would lose the focus (and Esc then goes to the search field).
+  const item = (role: 'menuitemradio' | 'menuitemcheckbox', on: () => boolean, label: string | (() => string), title: string, pick: (e: MouseEvent) => void, mark: () => JSX.Element) => (
     <button role={role} aria-checked={on()} class="vm-item" title={title} onClick={pick}>
       <span class="vm-check" classList={{ on: on(), radio: role === 'menuitemradio' }} aria-hidden="true">
         <Show when={on()}>{mark()}</Show>
       </span>
-      <span class="vm-label">{label}</span>
+      <span class="vm-label">{typeof label === 'function' ? label() : label}</span>
     </button>
   );
-  const radio = (value: SearchScope, label: string, title: string) =>
+  const radio = (value: SearchScope, label: string | (() => string), title: string) =>
     item('menuitemradio', () => scope() === value, label, title, () => setSearchScope(value), () => <span class="vm-dot" />);
   const check = (on: () => boolean, label: string, title: string, pick: (e: MouseEvent) => void) =>
     item('menuitemcheckbox', on, label, title, pick, () => <CheckIcon size={11} />);
@@ -130,7 +136,7 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
         <div class="vm-section">Search in</div>
         <Show when={multi()}>{radio('accounts', 'All accounts', "Every account's mail")}</Show>
         {radio('all', 'All folders', "This account's folders")}
-        {radio('folder', folderName(), 'Only this folder')}
+        {radio('folder', folderName, 'Only this folder')}
         <div class="vm-sep" />
         <div class="vm-section">Match in</div>
         {check(allFields, 'Everything', 'Look for plain words everywhere (again: nowhere, to tick one or two)', () =>
@@ -139,7 +145,7 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
         <For each={SEARCH_FIELDS}>
           {(f) =>
             check(
-              () => searchFields().includes(f.field),
+              () => fieldsShown().includes(f.field),
               f.label,
               `Match plain words in ${f.label.toLowerCase()} · ${ALT}-click: only ${f.label.toLowerCase()}`,
               (e) => toggleSearchField(f.field, e.altKey),

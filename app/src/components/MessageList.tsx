@@ -73,6 +73,7 @@ function SnoozeMark(props: { until?: number | null }) {
   );
 }
 import { ViewMenuButton } from './ViewMenu';
+import { SaveSearchButton } from './SaveSearch';
 import { foldRequest } from '../lib/groupFolding';
 import { TagDots, tintStyle } from './Tags';
 import { AccountDot, climbToParent, FolderCrumbs, folderPathLabel } from './FolderSwitcher';
@@ -1258,6 +1259,7 @@ export function MessageList(props: {
                 />
               </h2>
             </div>
+            <SaveSearchButton />
             <ViewMenuButton />
           </header>
         )}
