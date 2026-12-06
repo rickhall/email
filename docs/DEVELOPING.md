@@ -29,7 +29,7 @@ The browser mock takes URL flags: `?empty` (onboarding), `?auth` (rejected passw
 
 `npm run screenshots [name]` serves the preview with `?demo`, pins the clock, time zone and window size, and saves each scene in `app/scripts/screenshots.js` to `docs/screenshots/` (unchanged UI, unchanged files). Add a scene there for a new feature, and reference its image in the README and on the website's Features page (`site/features.html`, which uses them as `screenshots/<name>.png`: the pages workflow copies `docs/screenshots/` into the site when it deploys).
 
-Data lives in `~/.local/share/dev.mailclient.desktop/` on Linux (`~/Library/Application Support/dev.mailclient.desktop/` on macOS, `%APPDATA%\dev.mailclient.desktop\` on Windows): `mail.db` (accounts, folders, headers, threads, search index) and `bodies.db` (raw messages). Window size is in `~/.config/dev.mailclient.desktop/window.json`.
+Data lives in `~/.local/share/dev.mailclient.desktop/` on Linux (`~/Library/Application Support/dev.mailclient.desktop/` on macOS, `%APPDATA%\dev.mailclient.desktop\` on Windows): `mail.db` (accounts, folders, headers, threads, search index) and `bodies.db` (raw messages). Window size is in `~/.config/dev.mailclient.desktop/window.json`, saved (`window_state.rs`) 600 ms after a window stops moving or resizing and when it closes, both on the main thread: the window's size and place asked from another thread wait for the main thread.
 
 ## Behaviour in detail
 

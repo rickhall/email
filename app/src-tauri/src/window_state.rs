@@ -175,15 +175,20 @@ pub fn track<R: Runtime>(window: &WebviewWindow<R>, initial: Option<WindowState>
         }
     };
     let settle = Arc::new(settle);
+    let win = window.clone();
 
     window.on_window_event(move |event| match event {
         WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
             let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
-            let (generation, settle) = (generation.clone(), settle.clone());
+            let (generation, settle, w) = (generation.clone(), settle.clone(), win.clone());
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(600)).await;
                 if generation.load(Ordering::SeqCst) == mine {
-                    settle();
+                    // On the main thread, as on close: settling asks the window its size and
+                    // place, which from another thread waits for the main thread, holding the
+                    // locks; a close then (settling on the main thread) waited for those locks,
+                    // and neither went on: the window froze and wouldn't close.
+                    let _ = w.run_on_main_thread(move || settle());
                 }
             });
         }
