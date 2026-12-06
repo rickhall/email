@@ -34,21 +34,23 @@ const multi = () => (accounts()?.length ?? 0) > 1;
 const scope = (): SearchScope => (searchScope() === 'accounts' && !multi() ? 'all' : searchScope());
 const folderName = () => folderById(selectedFolderId())?.displayName ?? 'This folder';
 export const scopeLabel = () => (scope() === 'accounts' ? 'All accounts' : scope() === 'all' ? 'All folders' : folderName());
-const allFields = () => searchFields().length === ALL_SEARCH_FIELDS.length;
+const allFields = () => ALL_SEARCH_FIELDS.every((f) => searchFields().includes(f));
+/** Match in › Headers is ticked. */
+const headersShown = () => searchHeaders();
 /** What plain words are matched in: "Everything", the fields ticked ("Subject, Sender"), or
  *  with most of them ticked, those that aren't ("All but Text"); "Nothing". */
 export const fieldsLabel = (): string => {
   const on = SEARCH_FIELDS.filter((f) => searchFields().includes(f.field)).map((f) => f.label);
   const off = SEARCH_FIELDS.filter((f) => !searchFields().includes(f.field)).map((f) => f.label);
   const fields = !off.length ? 'Everything' : !on.length ? '' : on.length > off.length ? `All but ${off.join(', ')}` : on.join(', ');
-  if (searchHeaders()) return fields ? `${fields}, Headers` : 'Headers';
+  if (headersShown()) return fields ? `${fields}, Headers` : 'Headers';
   return fields || 'Nothing';
 };
 /** The search field's placeholder: what a search will look through, before typing. */
 export const searchPlaceholder = () => `Search ${scope() === 'folder' ? folderName() : scopeLabel().toLowerCase()} · ${fieldsLabel().toLowerCase()}`;
 /** Match in isn't the usual (Everything, no headers): the funnel is accent-colored (the line
  *  over the results and the placeholder say how). */
-const narrowed = () => !allFields() || searchHeaders();
+const narrowed = () => !allFields() || headersShown();
 
 export function SearchOptions() {
   const [anchor, setAnchor] = createSignal<HTMLElement | null>(null);
@@ -60,7 +62,7 @@ export function SearchOptions() {
         aria-label="Search options"
         aria-haspopup="menu"
         aria-expanded={!!anchor()}
-        title={`Search options: ${scopeLabel()}${allFields() ? '' : ', some fields'}${searchHeaders() ? ', headers' : ''}`}
+        title={`Search options: ${scopeLabel()}${allFields() ? '' : ', some fields'}${headersShown() ? ', headers' : ''}`}
         onClick={(e) => setAnchor(anchor() ? null : e.currentTarget)}
       >
         <FunnelIcon />
@@ -153,14 +155,13 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
           }
         </For>
         {check(
-          searchHeaders,
+          headersShown,
           'Headers',
           `Also match plain words in every header, as X-Mailer or a calendar's · ${ALT}-click: only the headers`,
           (e) => {
-            if (e.altKey) {
-              setSearchFields([]);
-              setSearchHeaders(true);
-            } else setSearchHeaders(!searchHeaders());
+            const on = !headersShown();
+            if (e.altKey) setSearchFields([]);
+            setSearchHeaders(e.altKey || on);
           },
         )}
       </div>
