@@ -118,7 +118,8 @@ Mac), to archive, delete, tag or move them at once, each from the folder it's in
 folders, under a name of your own. It looks where it looked when you saved it (every account, one
 account, or one folder) and matches in the same fields, whatever the search is set to now, and shows
 how many of its messages are unread. A tag's search (click a tag on a message to see all its mail,
-in every account) shows with the tag's icon and color. Right-click one to rename, move or remove it.
+in every account) shows with the tag's icon and color, and a search for one sender, recipient or
+attachment with a person, an arrow or a paperclip. Right-click one to rename, move or remove it.
 
 ![Saved searches in Favorites, beside a favorite folder, one open with its results](docs/screenshots/saved-searches.png)
 

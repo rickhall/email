@@ -1,5 +1,5 @@
 import { batch, createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
-import { favKey, favoriteIndex, favorites, moveFavorite, openSavedSearch, openSavedSearchId, pinFavorites, savedSearchCount, savedSearchWhere, searchKey, tagOf, type SavedSearch } from '../lib/favorites';
+import { favKey, favoriteIndex, favorites, moveFavorite, openSavedSearch, openSavedSearchId, pinFavorites, savedSearchCount, savedSearchWhere, searchKey, searchKindOf, tagOf, type SavedSearch } from '../lib/favorites';
 import { accountMenu, folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
@@ -8,8 +8,9 @@ import { checkNow, checking, folderById, foldersByAccount, moveAccount, selected
 import { AccountDot } from './FolderSwitcher';
 import { cancelExport, exportLabel, exportNow } from '../lib/exports';
 import { fmtNum, loadPref, savePref } from '../lib/format';
-import { AlertIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SearchIcon, SidebarIcon, TagIcon } from './Icons';
+import { AlertIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
 import { tagInfo } from '../lib/tags';
+import { SavedSearchIcon } from './SaveSearch';
 import { ContactSources } from './ContactSources';
 import { PasswordDialog } from './PasswordPrompt';
 import { restartToUpdate, updateStatus } from '../lib/updates';
@@ -511,7 +512,8 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
   );
 }
 
-/** A saved search in Favorites: a tag's (its icon in the tag's color) or any other (a magnifier),
+/** A saved search in Favorites: a tag's (its icon in the tag's color) or any other (its icon
+ *  says what it's about: a sender, a recipient, an attachment, or a magnifier for the rest),
  *  with its unread count as a folder has. One nothing matches is dimmed (it stays in its place).
  *  Opens with its own query, scope and fields; reordered as folder favorites are. */
 function SavedSearchRow(props: { search: SavedSearch }) {
@@ -545,8 +547,8 @@ function SavedSearchRow(props: { search: SavedSearch }) {
       onContextMenu={(e) => savedSearchMenu(e, props.search, e.currentTarget)}
       title={tip()}
     >
-      <span class="folder-icon" style={tag() ? { color: tagInfo(tag()!).color } : undefined} classList={{ tagged: !!tag() }}>
-        <Show when={tag()} fallback={<SearchIcon />}>
+      <span class="folder-icon" style={tag() ? { color: tagInfo(tag()!).color } : undefined} classList={{ tagged: !!tag() }} data-kind={tag() ? 'tag' : (searchKindOf(props.search.query) ?? 'search')}>
+        <Show when={tag()} fallback={<SavedSearchIcon query={props.search.query} />}>
           <TagIcon />
         </Show>
       </span>

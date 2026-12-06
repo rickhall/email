@@ -1975,6 +1975,31 @@ describe('saved searches in Favorites', () => {
     }
   });
 
+  test("a saved search's icon says what it's about: a sender, a recipient, an attachment; else a magnifier", async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const kinds = [
+        ['from:jane', 'from'],
+        ['to:"John Doe"', 'to'],
+        ['cc:john', 'to'],
+        ['attachment:invoice', 'attachment'],
+        ['from:jane invoice', 'search'],
+        ['-from:jane', 'search'],
+        ['subject:invoice', 'search'],
+      ];
+      for (const [q] of kinds) {
+        await page.fill('.search-field input', q);
+        await page.waitForFunction(() => !document.querySelector('.save-search-btn')?.disabled);
+        await star(page, q);
+      }
+      const shown = await page.$$eval('.sidebar .favorites .saved-search', (rows) => rows.map((r) => [r.querySelector('.folder-name').textContent, r.querySelector('.folder-icon').dataset.kind, !!r.querySelector('.folder-icon svg')]));
+      assert.deepEqual(shown, kinds.map(([q, k]) => [q, k, true]));
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test("a tag's chip shows its mail in every account; ☆ keeps it under the tag's name and icon; nothing matching dims it, in its place", async () => {
     // The search set to this folder only: the chip's search looks everywhere all the same.
     const { page, errors, close } = await open({ threaded: false, init: () => localStorage.setItem('ui.searchScope', JSON.stringify('folder')) });

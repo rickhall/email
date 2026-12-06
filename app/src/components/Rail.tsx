@@ -7,9 +7,10 @@ import { fmtNum } from '../lib/format';
 import { flyout, setFlyout, toggleSidebar } from '../lib/layout';
 import { DRAG } from '../lib/platform';
 import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle } from '../state';
-import { FoldersIcon, PeopleIcon, RoleIcon, SearchIcon, SidebarIcon, TagIcon } from './Icons';
+import { FoldersIcon, PeopleIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
 import { favorites, openSavedSearch, openSavedSearchId, pinFavorites, savedSearchCount, savedSearchWhere, tagOf, type SavedSearch } from '../lib/favorites';
 import { tagInfo } from '../lib/tags';
+import { SavedSearchIcon } from './SaveSearch';
 import { badgeFor, isAccountCollapsed, isInboxPath, roleFolders, SyncFooter, toggleAccount } from './Sidebar';
 import { msgDrag } from '../lib/messageDrag';
 
@@ -69,7 +70,7 @@ function RailSearch(props: { s: SavedSearch }) {
       }}
       onContextMenu={(e) => savedSearchMenu(e, props.s, e.currentTarget)}
     >
-      <Show when={tag()} fallback={<SearchIcon size={17} />}>
+      <Show when={tag()} fallback={<SavedSearchIcon query={props.s.query} size={17} />}>
         <span class="rail-tag" style={{ color: tagInfo(tag()!).color }}>
           <TagIcon size={17} />
         </span>

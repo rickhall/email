@@ -82,7 +82,7 @@ const SCENES = [
           JSON.stringify([
             { id: 'a', name: 'Important', query: 'tag:"Important"', scope: 'accounts', fields: null },
             { id: 'b', name: 'Roadmap with Sarah', query: 'from:sarah roadmap', scope: 'accounts', fields: null },
-            { id: 'c', name: 'Invoices', query: 'invoice', scope: 'accounts', fields: null },
+            { id: 'c', name: 'Invoices', query: 'attachment:invoice', scope: 'accounts', fields: null },
           ]),
         );
         localStorage.setItem('ui.favoriteFolders', JSON.stringify(['search:a', 'john.doe@example.com\u0000Receipts', 'search:b', 'search:c']));

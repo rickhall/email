@@ -1,8 +1,8 @@
-import { Show } from 'solid-js';
-import { addSavedSearch, removeSavedSearch, replaceSavedSearch, savedSearchNamed, savedSearchOnScreen, suggestedName } from '../lib/favorites';
+import { Match, Show, Switch } from 'solid-js';
+import { addSavedSearch, removeSavedSearch, replaceSavedSearch, savedSearchNamed, savedSearchOnScreen, searchKindOf, suggestedName } from '../lib/favorites';
 import { searchQuery } from '../state';
 import { confirmDialog, promptDialog } from './Actions';
-import { StarFilledIcon, StarIcon } from './Icons';
+import { PaperclipIcon, PersonIcon, SearchIcon, SentIcon, StarFilledIcon, StarIcon } from './Icons';
 
 // The one place a search goes into Favorites: the ☆ in the search results' header, beside View
 // options. ☆ asks for a name (a tag's name for a tag's search, else the query) and keeps the
@@ -55,5 +55,24 @@ export function SaveSearchButton() {
         <StarFilledIcon />
       </Show>
     </button>
+  );
+}
+
+/** A saved search's icon, other than a tag's: a person for one sender (`from:`), the sent arrow
+ *  for one recipient (`to:`), a paperclip for one attachment's name; else the magnifier. */
+export function SavedSearchIcon(props: { query: string; size?: number }) {
+  const kind = () => searchKindOf(props.query);
+  return (
+    <Switch fallback={<SearchIcon size={props.size} />}>
+      <Match when={kind() === 'from'}>
+        <PersonIcon size={props.size} />
+      </Match>
+      <Match when={kind() === 'to'}>
+        <SentIcon size={props.size} />
+      </Match>
+      <Match when={kind() === 'attachment'}>
+        <PaperclipIcon size={props.size} />
+      </Match>
+    </Switch>
   );
 }

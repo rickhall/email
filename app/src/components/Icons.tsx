@@ -132,6 +132,12 @@ export const MailIcon = (p: P) => (
     <path d="m2.5 4.5 5.5 4 5.5-4" />
   </Svg>
 );
+export const PersonIcon = (p: P) => (
+  <Svg {...p}>
+    <circle cx="8" cy="5.25" r="2.75" />
+    <path d="M3 13.75c.45-2.6 2.4-4.25 5-4.25s4.55 1.65 5 4.25" />
+  </Svg>
+);
 export const PeopleIcon = (p: P) => (
   <Svg {...p}>
     <circle cx="6" cy="5.5" r="2.5" />

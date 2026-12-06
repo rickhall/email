@@ -195,6 +195,26 @@ export function tagOf(query: string): string | null {
   return tagList().find((x) => x.name.toLowerCase() === name || x.keyword === name)?.keyword ?? null;
 }
 
+/** What a saved search is plainly about, for its icon: one `from:`, `to:` or `attachment:` term
+ *  (or its other spellings: `cc:`, `file:`…) and nothing else. Anything else is just a search. */
+export function searchKindOf(query: string): 'from' | 'to' | 'attachment' | null {
+  const m = /^([a-z]+):(?:"[^"]+"|\S+)$/i.exec(query.trim());
+  switch (m?.[1]?.toLowerCase()) {
+    case 'from':
+      return 'from';
+    case 'to':
+    case 'cc':
+      return 'to';
+    case 'attachment':
+    case 'attachments':
+    case 'file':
+    case 'files':
+      return 'attachment';
+    default:
+      return null;
+  }
+}
+
 /** A name for the search on screen: its tag's name for a tag's search, else the query. */
 export function suggestedName(): string {
   const q = searchQuery().trim();
