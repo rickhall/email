@@ -4,11 +4,16 @@ import { accountMenu, folderMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Account, type Folder, type FolderRole, type SyncStatus } from '../api';
-import { checkNow, checking, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle } from '../state';
+import { checkNow, checking, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, openTagView, tagViewQuery } from '../state';
+import { tagQuery } from './Tags';
+import { sidebarTags, tagList } from '../lib/tags';
+
+/** The tags some mail has (defined first, in their order; then ones from elsewhere). */
+const usedTags = () => tagList().filter((t) => t.used);
 import { AccountDot } from './FolderSwitcher';
 import { cancelExport, exportLabel, exportNow } from '../lib/exports';
 import { fmtNum, loadPref, savePref } from '../lib/format';
-import { AlertIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SidebarIcon } from './Icons';
+import { AlertIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
 import { ContactSources } from './ContactSources';
 import { PasswordDialog } from './PasswordPrompt';
 import { restartToUpdate, updateStatus } from '../lib/updates';
@@ -877,6 +882,27 @@ export function Sidebar(props: { flyout?: boolean }) {
                 <section class="favorites" classList={{ pinned: pinFavorites() }} aria-label="Favorite folders">
                   <div class="fav-head">Favorites</div>
                   <For each={favoriteFolders()}>{(f) => <FolderRow folder={f} depth={0} role={!!f.role || isInboxPath(f)} fav />}</For>
+                </section>
+              </Show>
+              <Show when={sidebarTags() && usedTags().length > 0}>
+                <section class="sidebar-tags" aria-label="Tags">
+                  <div class="fav-head">Tags</div>
+                  <For each={usedTags()}>
+                    {(t) => (
+                      <button
+                        class="tag-view"
+                        classList={{ selected: tagViewQuery() === tagQuery(t.keyword) }}
+                        style={{ 'padding-left': '30px' }}
+                        title={`Mail tagged ${t.name}, in every account`}
+                        onClick={() => openTagView(tagQuery(t.keyword))}
+                      >
+                        <span class="folder-icon" style={{ color: t.color }}>
+                          <TagIcon />
+                        </span>
+                        <span class="folder-name">{t.name}</span>
+                      </button>
+                    )}
+                  </For>
                 </section>
               </Show>
               <For each={accounts() ?? []}>{(a, i) => <AccountSection account={a} index={i()} />}</For>

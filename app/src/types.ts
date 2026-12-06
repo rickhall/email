@@ -505,6 +505,8 @@ export interface TagDef {
   color: string;
   position: number;
   defined: boolean;
+  /** Some message has it (the sidebar lists only these). */
+  used: boolean;
 }
 
 /** A message to send, as the composer has it (see compose in lib/compose.ts). */

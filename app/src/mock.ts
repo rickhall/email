@@ -1691,7 +1691,7 @@ export function createMockBackend(): Backend {
   }
 
   // ---- tags (Thunderbird-compatible keywords; definitions are local)
-  const tagDefs: TagDef[] = [
+  const tagDefs: Omit<TagDef, 'used'>[] = [
     { keyword: '$label1', name: 'Important', color: '#FF0000', position: 0, defined: true },
     { keyword: '$label2', name: 'Work', color: '#FF9900', position: 1, defined: true },
     { keyword: '$label3', name: 'Personal', color: '#009900', position: 2, defined: true },
@@ -1705,11 +1705,11 @@ export function createMockBackend(): Backend {
   function listTags(): TagDef[] {
     const seen = new Set<string>();
     for (const m of byId.values()) for (const k of m.tags) seen.add(k);
-    const out = [...tagDefs].sort((a, b) => a.position - b.position).map((d) => ({ ...d }));
+    const out = [...tagDefs].sort((a, b) => a.position - b.position).map((d) => ({ ...d, used: seen.has(d.keyword) }));
     let p = out.length;
     for (const k of [...seen].sort()) {
       if (tagDefs.some((d) => d.keyword === k)) continue;
-      out.push({ keyword: k, name: k, color: '#8E8E93', position: p++, defined: false });
+      out.push({ keyword: k, name: k, color: '#8E8E93', position: p++, defined: false, used: true });
     }
     return out;
   }

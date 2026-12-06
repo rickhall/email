@@ -250,9 +250,23 @@ export function setSearchQuery(q: string): void {
 }
 
 export function setSearchScope(s: SearchScope): void {
+  setTagView(null);
   setSearchScopeSig(s);
   savePref('ui.searchScope', s);
 }
+
+/** A tag's mail, opened from the sidebar's Tags: its search (`tag:"Work"`) in every account and
+ *  folder, whatever the search's own scope (which stays as chosen). Over once the query changes
+ *  or a scope is picked. */
+const [tagView, setTagView] = createSignal<string | null>(null);
+export function openTagView(query: string): void {
+  setSearchQuery(query);
+  setTagView(query);
+}
+/** The tag search the sidebar opened, while it's the search on screen. */
+export const tagViewQuery = (): string | null => (tagView() !== null && tagView() === searchQuery() ? tagView() : null);
+/** Where the search looks now: every account for a tag opened from the sidebar, else as chosen. */
+export const searchScopeNow = (): SearchScope => (tagViewQuery() !== null ? 'accounts' : searchScope());
 
 export function selectThread(t: ThreadSummary | null): void {
   if (t && t.id === selectedThreadId()) return;
@@ -469,6 +483,8 @@ function pushNotifySettings(): void {
 export function selectFolder(id: number): void {
   // Picking a folder is for its mail: away from the address book, if that's open.
   setMainView('mail');
+  // And away from a tag's mail opened from the sidebar (a search typed stays, for the folder).
+  if (tagViewQuery() !== null) setSearchQuery('');
   showFolder(id);
 }
 

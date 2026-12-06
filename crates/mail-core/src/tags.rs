@@ -20,6 +20,8 @@ pub struct TagDef {
     pub position: i64,
     /// False for keywords seen on messages but never defined here (shown with a generated colour).
     pub defined: bool,
+    /// Some message here has it (the sidebar lists only these).
+    pub used: bool,
 }
 
 /// Thunderbird's default tags (same keywords, names and colours).
