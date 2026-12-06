@@ -1962,6 +1962,10 @@ describe('search folders', () => {
       await page.waitForFunction(() => document.querySelector('.search-field input')?.value === 'invoice');
       await waitCount(everywhere);
       assert.equal(await page.evaluate(() => localStorage.getItem('ui.searchScope')), '"folder"');
+      // A folder clicked: the search folder is left, the search field emptied.
+      await page.locator('.sidebar .folder.selected').click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === '');
+      assert.equal(await page.locator('.search-folders .search-folder.selected').count(), 0);
       // Kept after a reload.
       await page.reload();
       await page.waitForSelector('.folder-layer .row');

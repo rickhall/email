@@ -511,8 +511,9 @@ function pushNotifySettings(): void {
 export function selectFolder(id: number): void {
   // Picking a folder is for its mail: away from the address book, if that's open.
   setMainView('mail');
-  // And away from a tag's mail opened from the sidebar (a search typed stays, for the folder).
-  if (tagViewQuery() !== null) setSearchQuery('');
+  // And away from a tag's or a search folder's mail opened from the sidebar (a search typed
+  // stays, for the folder).
+  if (activeSearchView()) setSearchQuery('');
   showFolder(id);
 }
 
