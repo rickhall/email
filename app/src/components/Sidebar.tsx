@@ -5,8 +5,11 @@ import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Account, type Folder, type FolderRole, type SyncStatus } from '../api';
 import { checkNow, checking, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, openTagView, tagViewQuery } from '../state';
-import { definedTags, tagQuery } from './Tags';
-import { sidebarTags } from '../lib/tags';
+import { tagQuery } from './Tags';
+import { sidebarTags, tagList } from '../lib/tags';
+
+/** The tags some mail has (defined first, in their order; then ones from elsewhere). */
+const usedTags = () => tagList().filter((t) => t.used);
 import { AccountDot } from './FolderSwitcher';
 import { cancelExport, exportLabel, exportNow } from '../lib/exports';
 import { fmtNum, loadPref, savePref } from '../lib/format';
@@ -881,10 +884,10 @@ export function Sidebar(props: { flyout?: boolean }) {
                   <For each={favoriteFolders()}>{(f) => <FolderRow folder={f} depth={0} role={!!f.role || isInboxPath(f)} fav />}</For>
                 </section>
               </Show>
-              <Show when={sidebarTags() && definedTags().length > 0}>
+              <Show when={sidebarTags() && usedTags().length > 0}>
                 <section class="sidebar-tags" aria-label="Tags">
                   <div class="fav-head">Tags</div>
-                  <For each={definedTags()}>
+                  <For each={usedTags()}>
                     {(t) => (
                       <button
                         class="tag-view"

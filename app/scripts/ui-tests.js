@@ -1915,6 +1915,37 @@ describe('tags in the sidebar', () => {
 });
 
 describe('tags in the sidebar, on or off', () => {
+  test('a tag no mail has is left out, until a message gets it; and goes again when it loses it', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.locator('.sidebar-tags .tag-view').first().waitFor();
+      const inSidebar = () => page.locator('.sidebar-tags .tag-view', { hasText: 'Quarterly' }).count();
+      // A new tag (the 6th: key 6), on no mail yet.
+      await page.locator('.folder-layer .row').first().click();
+      await page.locator('.reader h1').first().waitFor();
+      await page.waitForTimeout(300);
+      await page.keyboard.press('l');
+      await page.locator('.vm-item', { hasText: 'Manage tags' }).click();
+      await page.locator('.manage-tags .tag-new .tag-name').fill('Quarterly');
+      await page.locator('.manage-tags .tag-new .tag-btn').click();
+      await page.locator('.manage-tags .tag-rows input[value="Quarterly"], .manage-tags .tag-rows :text("Quarterly")').first().waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.manage-tags').waitFor({ state: 'detached' });
+      await page.waitForTimeout(300);
+      assert.equal(await inSidebar(), 0, 'not listed while no mail has it');
+      // Tagged: listed (once the change settles).
+      await page.locator('.folder-layer .row').first().click();
+      await page.keyboard.press('6');
+      await page.locator('.sidebar-tags .tag-view', { hasText: 'Quarterly' }).waitFor();
+      // Untagged: gone again.
+      await page.keyboard.press('6');
+      await page.locator('.sidebar-tags .tag-view', { hasText: 'Quarterly' }).waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('Settings › General turns the sidebar’s Tags off and on, kept after a reload', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {

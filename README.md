@@ -116,8 +116,8 @@ Mac), to archive, delete, tag or move them at once, each from the folder it's in
 
 **Tags** work like Thunderbird's and sync with it: press `1`–`9` to tag, and see them as
 coloured dots in the list. On Outlook and Microsoft 365 accounts they're Outlook categories,
-so Outlook shows them too. The sidebar lists your tags under Favorites: click one to see
-all its mail, in every account (Settings › General turns the list off).
+so Outlook shows them too. The sidebar lists the tags your mail has under Favorites: click one
+to see all its mail, in every account (Settings › General turns the list off).
 
 ![The Tag menu on a tagged conversation](docs/screenshots/tags.png)
 
