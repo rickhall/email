@@ -45,6 +45,7 @@ const EXAMPLES: [string, string][] = [
   ['subject:invoice', 'subject only'],
   ['body:refund', 'the message\'s text only'],
   ['attachment:invoice', 'attachments only'],
+  ['header:eventCreated', 'headers only (a calendar invitation\'s)'],
   ['tag:work', 'tagged Work'],
   ['tag:"to do"', 'tag with spaces'],
 ];

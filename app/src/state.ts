@@ -194,8 +194,11 @@ const fieldsOf = (v: unknown): SearchField[] | null => {
   return fields.length ? fields : null;
 };
 function loadFields(): SearchField[] {
-  const v = fieldsOf(loadPref<unknown>('ui.searchIn', null));
+  const saved = loadPref<unknown>('ui.searchIn', null);
+  const v = fieldsOf(saved);
   if (v) return v;
+  // None but Headers: the headers alone.
+  if (Array.isArray(saved) && loadPref<boolean>('ui.searchHeaders', false) === true) return [];
   // Chosen with the chips (before the drop-down list): as it was, but every field there was
   // then on means everything (the attachments too).
   const old = fieldsOf(loadPref<unknown>('ui.searchFields', null));
@@ -203,11 +206,20 @@ function loadFields(): SearchField[] {
   return old;
 }
 const [searchFields, setSearchFieldsSig] = createSignal<SearchField[]>(loadFields());
-export { searchQuery, searchScope, searchFields };
+/** Match in › Headers: plain words are looked for in every header too (names and values, as
+ *  X-Mailer or a calendar's), apart from "Everything", as most headers are servers and addresses. */
+const [searchHeaders, setSearchHeadersSig] = createSignal(loadPref<boolean>('ui.searchHeaders', false) === true);
+export { searchQuery, searchScope, searchFields, searchHeaders };
 
-/** Fields for search_messages: null when all are on. */
-export const searchFieldsArg = (): SearchField[] | null =>
-  searchFields().length === ALL_SEARCH_FIELDS.length ? null : searchFields();
+/** Fields for search_messages: null when all are on (and not the headers). */
+export const searchFieldsArg = (): SearchField[] | null => {
+  if (!searchHeaders()) return searchFields().length === ALL_SEARCH_FIELDS.length ? null : searchFields();
+  return [...searchFields(), 'headers'];
+};
+export function setSearchHeaders(on: boolean): void {
+  setSearchHeadersSig(on);
+  savePref('ui.searchHeaders', on);
+}
 
 /** Match plain words in `fields`. None: nothing is looked for until one is ticked again (and
  *  the app starts again with everything, as `loadFields` takes none for no choice). */

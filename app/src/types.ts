@@ -391,7 +391,8 @@ export interface ListGroup {
 }
 
 /** Fields plain (unprefixed) quick-search terms look in; null/empty = all three. */
-export type SearchField = 'sender' | 'recipients' | 'subject' | 'body' | 'attachments';
+/** `headers`: every header's name and value; looked in only when asked for (not by null). */
+export type SearchField = 'sender' | 'recipients' | 'subject' | 'body' | 'attachments' | 'headers';
 
 /** One conversation as it appears in a folder. */
 export interface ThreadSummary {

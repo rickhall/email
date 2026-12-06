@@ -1,9 +1,10 @@
 //! Quick-search query parsing: user syntax -> SQLite FTS5 MATCH expressions, per term, for
-//! the header index (msg_fts) and the text of the messages (body_fts).
+//! the header index (msg_fts), the text of the messages (body_fts), the text in attachments
+//! (file_fts) and the whole header block (head_fts).
 //!
 //! Syntax: words are ANDed and prefix-matched across sender, recipients, subject and the
-//! message's text; `"quoted phrases"`; `from:`, `to:`, `subject:`, `body:` restrict a term to
-//! one field; `-term` excludes. Anything FTS5 would treat as an operator is quoted, so
+//! message's text; `"quoted phrases"`; `from:`, `to:`, `subject:`, `body:`, `attachment:`,
+//! `header:` restrict a term to one field; `-term` excludes. Anything FTS5 would treat as an operator is quoted, so
 //! arbitrary input is safe.
 
 #[derive(Debug, PartialEq)]
@@ -20,6 +21,7 @@ fn field_column(name: &str) -> Option<&'static str> {
         "subject" | "subj" => "subject",
         "body" | "text" => "body",
         "attachment" | "attachments" | "file" | "files" => "attachments",
+        "header" | "headers" => "headers",
         _ => return None,
     })
 }
@@ -102,29 +104,34 @@ pub fn split_tags(query: &str) -> (String, Vec<String>) {
 }
 
 /// Fields a plain (unprefixed) term may match.
-pub const ALL_FIELDS: &[&str] = &["sender", "recipients", "subject", "body", "attachments"];
+pub const ALL_FIELDS: &[&str] = &["sender", "recipients", "subject", "body", "attachments", "headers"];
+/// Those it matches when no fields are given: not the headers, where most words are
+/// (servers' names, addresses), unless asked for.
+const DEFAULT_FIELDS: &[&str] = &["sender", "recipients", "subject", "body", "attachments"];
 /// The ones in the header index (msg_fts); `body` is body_fts and `attachments` file_fts,
 /// tables of their own.
 const HEAD_FIELDS: &[&str] = &["sender", "recipients", "subject"];
 
 /// One term of a query as FTS5 expressions, one per index: `head` for msg_fts (sender,
 /// recipients, subject), `body` for body_fts and `files` for file_fts (the text in
-/// attachments); None where it isn't looked for. A message matches a term when any matches; it matches the query when it matches every positive
+/// attachments), `headers` for head_fts (every header); None where it isn't looked for. A message matches a term when any matches; it matches the query when it matches every positive
 /// term and no negated one.
 #[derive(Debug, PartialEq)]
 pub struct TermMatch {
     pub head: Option<String>,
     pub body: Option<String>,
     pub files: Option<String>,
+    pub headers: Option<String>,
     pub negated: bool,
 }
 
 fn term_match(t: &Term, plain: &[&str]) -> TermMatch {
     let p = format!("\"{}\"*", t.text.replace('"', "\"\""));
-    let (head, body, files) = match t.field {
-        Some("body") => (None, Some(p), None),
-        Some("attachments") => (None, None, Some(p)),
-        Some(col) => (Some(format!("{col} : {p}")), None, None),
+    let (head, body, files, headers) = match t.field {
+        Some("body") => (None, Some(p), None, None),
+        Some("attachments") => (None, None, Some(p), None),
+        Some("headers") => (None, None, None, Some(p)),
+        Some(col) => (Some(format!("{col} : {p}")), None, None, None),
         None => {
             let cols: Vec<&str> = HEAD_FIELDS.iter().copied().filter(|f| plain.contains(f)).collect();
             let head = match cols.len() {
@@ -132,18 +139,20 @@ fn term_match(t: &Term, plain: &[&str]) -> TermMatch {
                 n if n < HEAD_FIELDS.len() => Some(format!("{{{}}} : {p}", cols.join(" "))),
                 _ => Some(p.clone()),
             };
-            (head, plain.contains(&"body").then(|| p.clone()), plain.contains(&"attachments").then_some(p))
+            let body = plain.contains(&"body").then(|| p.clone());
+            let files = plain.contains(&"attachments").then(|| p.clone());
+            (head, body, files, plain.contains(&"headers").then_some(p))
         }
     };
-    TermMatch { head, body, files, negated: t.negated }
+    TermMatch { head, body, files, headers, negated: t.negated }
 }
 
 /// A query's terms, or None if it has no searchable (positive) ones. `fields` limits plain
-/// terms to those fields (unknown names ignored; empty = all).
+/// terms to those fields (unknown names ignored; empty = all but the headers).
 pub fn terms(query: &str, fields: &[&str]) -> Option<Vec<TermMatch>> {
     let mut plain: Vec<&str> = ALL_FIELDS.iter().copied().filter(|f| fields.contains(f)).collect();
     if plain.is_empty() {
-        plain = ALL_FIELDS.to_vec();
+        plain = DEFAULT_FIELDS.to_vec();
     }
     let terms: Vec<TermMatch> = parse(query).iter().map(|t| term_match(t, &plain)).collect();
     terms.iter().any(|t| !t.negated).then_some(terms)
@@ -157,7 +166,7 @@ mod tests {
     fn terms_in(q: &str, fields: &[&str]) -> Option<Vec<(Option<String>, Option<String>, bool)>> {
         super::terms(q, fields).map(|ts| {
             ts.into_iter()
-                .map(|TermMatch { head, body, files, negated }| {
+                .map(|TermMatch { head, body, files, negated, .. }| {
                     // The text in attachments is looked through wherever the message's text is,
                     // unless only one of the two was asked for.
                     let only_files = files.is_some() && body.is_none();
@@ -218,5 +227,22 @@ mod tests {
         assert_eq!((t[0].head.is_none(), t[0].body.is_none(), t[0].files.as_deref()), (true, true, Some(r#""wombat"*"#)));
         // Explicit prefixes win over the field limit.
         assert_eq!(f("to:bob ada", &["subject"]), [head(r#"recipients : "bob"*"#), head(r#"{subject} : "ada"*"#)]);
+    }
+
+    #[test]
+    fn headers_only_when_asked() {
+        // Not by default (every message's headers name servers and addresses)...
+        let t = super::terms("eventCreated", &[]).unwrap();
+        assert_eq!(t[0].headers, None);
+        // ...but ticked, alone or with others, or with `header:`.
+        let t = super::terms("eventCreated", &["headers"]).unwrap();
+        assert_eq!((t[0].head.is_none(), t[0].body.is_none(), t[0].files.is_none(), t[0].headers.as_deref()), (true, true, true, Some(r#""eventCreated"*"#)));
+        let t = super::terms("ada", &["sender", "headers"]).unwrap();
+        assert_eq!((t[0].head.as_deref(), t[0].headers.is_some()), (Some(r#"{sender} : "ada"*"#), true));
+        let t = super::terms("header:eventCreated", &["subject"]).unwrap();
+        assert_eq!((t[0].head.is_none(), t[0].headers.as_deref()), (true, Some(r#""eventCreated"*"#)));
+        // A header's name and value together: a phrase.
+        let t = super::terms("headers:X-Mailer:Acme", &[]).unwrap();
+        assert_eq!(t[0].headers.as_deref(), Some(r#""X-Mailer:Acme"*"#));
     }
 }

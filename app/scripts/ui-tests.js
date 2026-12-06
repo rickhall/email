@@ -1770,9 +1770,9 @@ describe('search', () => {
       assert.equal(await page.locator('.search-layer .row').count(), 0, 'without the text: not found');
       assert.deepEqual(await ticked(), ['Subject', 'Sender', 'Recipients']);
       assert.equal(await narrowed(), true, 'the icon says the search is narrowed');
-      // Everything: all of them ticked; again, none (to tick one or two); nothing's looked for.
+      // Everything: all of them ticked, the headers too; again, none (to tick one or two); nothing's looked for.
       await item('Everything').click();
-      assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments']);
+      assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments', 'Headers']);
       await item('Everything').click();
       await page.waitForTimeout(400);
       assert.deepEqual(await ticked(), [], 'none');
@@ -1797,8 +1797,66 @@ describe('search', () => {
       await page.fill('.search-field input', 'package');
       await searchOptions(page);
       assert.deepEqual(await ticked(), ['Text']);
+      // Everything ticks the headers too; unticked, as they were to begin with.
       await item('Everything').click();
+      await item('Headers').click();
       assert.equal(await narrowed(), false);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Match in › Headers finds mail by a header (a calendar invitation), only when ticked', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const search = async (q) => {
+        await page.fill('.search-field input', q);
+        await page.waitForTimeout(150);
+        await page.waitForFunction(() => !document.querySelector('.search-layer .search-pending.on'), null, { timeout: 5000 });
+        return page.locator('.search-layer .row .row-subject').allTextContents();
+      };
+      // The invitations' calendar header ("X-Calendar-Event: eventCreated"): not looked in by default.
+      assert.deepEqual(await search('eventCreated'), [], 'not in the headers unless asked');
+      const icon = page.getByRole('button', { name: 'Search options' });
+      assert.equal((await icon.getAttribute('class')).includes('narrowed'), false);
+      const menu = await searchOptions(page);
+      const item = (label) => menu.locator('[role="menuitemcheckbox"]', { hasText: new RegExp(`^${label}$`) });
+      const ticked = () => menu.locator('[role="menuitemcheckbox"][aria-checked="true"]').allTextContents();
+      // Off, and apart from Everything.
+      assert.equal(await item('Headers').getAttribute('aria-checked'), 'false');
+      await item('Headers').click();
+      assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments', 'Headers']);
+      await page.waitForTimeout(400);
+      // Only the invitations (the demo's "Lunch tomorrow?" mails), and some.
+      const invitations = (found) => found.length > 0 && found.every((s) => /^Lunch tomorrow/.test(s));
+      const found = await page.locator('.search-layer .row .row-subject').allTextContents();
+      assert.ok(invitations(found), `found by the header, only the invitations: ${found.join(' | ')}`);
+      assert.equal((await icon.getAttribute('class')).includes('narrowed'), true, 'the icon says the search is changed');
+      assert.equal((await page.locator('.search-scope').textContent()).trim().endsWith('Match in: Everything, Headers'), true);
+      // ⌥/Alt-click: the headers only. A word in every message's text isn't found there.
+      await item('Headers').click({ modifiers: ['Alt'] });
+      assert.deepEqual(await ticked(), ['Headers']);
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
+      assert.ok(invitations(await search('eventCreated')), 'the headers alone: the invitations');
+      assert.deepEqual(await search('package'), [], 'not the text');
+      // Kept after a reload; header: looks there whatever is ticked.
+      await page.reload();
+      await page.waitForSelector('.folder-layer .row');
+      await searchOptions(page);
+      assert.deepEqual(await ticked(), ['Headers']);
+      // Everything ticks and unticks the headers with the rest.
+      await item('Everything').click();
+      assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments', 'Headers']);
+      await item('Everything').click();
+      assert.deepEqual(await ticked(), [], 'Headers off with the rest');
+      await item('Everything').click();
+      await item('Headers').click();
+      assert.deepEqual(await ticked(), ['Everything', 'Subject', 'Sender', 'Recipients', 'Text', 'Attachments']);
+      await page.keyboard.press('Escape');
+      assert.deepEqual(await search('eventCreated'), []);
+      assert.ok(invitations(await search('header:eventCreated')), 'header: finds them');
       assert.deepEqual(errors, []);
     } finally {
       await close();

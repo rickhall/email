@@ -21,6 +21,7 @@ import {
 import { highlightParts, highlightRegex, parseQuery } from '../lib/query';
 import {
   accounts,
+  ALL_SEARCH_FIELDS,
   listSort,
   mainView,
   rememberedSelection,
@@ -259,7 +260,7 @@ function RowContent(props: {
   );
 }
 
-const FIELD_LABEL: Record<SearchField, string> = { sender: 'Sender', recipients: 'Recipients', subject: 'Subject', body: 'Text', attachments: 'Attachments' };
+const FIELD_LABEL: Record<SearchField, string> = { sender: 'Sender', recipients: 'Recipients', subject: 'Subject', body: 'Text', attachments: 'Attachments', headers: 'Headers' };
 
 /** The groups collapsed in each list (see `foldKey` in MessageList), while the app runs. */
 const foldedGroups = new Map<string, Set<string>>();
@@ -1365,7 +1366,9 @@ export function MessageList(props: {
                 <div class="list-empty-sub search-hint">
                   <Show when={applied()?.fields}>
                     <div class="search-hint-fields">
-                      Only searching {applied()!.fields!.map((f) => FIELD_LABEL[f].toLowerCase()).join(' and ')}.
+                      {ALL_SEARCH_FIELDS.every((f) => applied()!.fields!.includes(f))
+                        ? 'Searching everything and the headers.'
+                        : `Only searching ${applied()!.fields!.map((f) => FIELD_LABEL[f].toLowerCase()).join(' and ')}.`}
                     </div>
                   </Show>
                   <Show when={filterOn(applied()?.filter ?? NO_FILTER)}>

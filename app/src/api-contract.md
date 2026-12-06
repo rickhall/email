@@ -79,7 +79,7 @@ interface ThreadSummary {
   tags: string[];           // tags on any selected message of the conversation
 }
 
-type SearchField = 'sender' | 'recipients' | 'subject' | 'body' | 'attachments';
+type SearchField = 'sender' | 'recipients' | 'subject' | 'body' | 'attachments' | 'headers';
 
 interface ThreadView {
   messages: MessageSummary[];
@@ -144,7 +144,7 @@ interface SyncStatus {
 | `get_message` | `{ id, allowRemote }` | `MessageDetail \| null` — null means not downloaded yet; core queues it at top priority and emits `message-ready` |
 | `list_threads` | `{ folderId, offset, limit, scope, includeTrash }` | `{ total: number, threads: ThreadSummary[] }` newest first — threaded counterpart of `list_messages`. A conversation is listed if any of its messages is in `folderId`; summary fields (count, participants, unread, flagged, attachments, snippet, latestMessageId) cover only the messages `scope`/`includeTrash` select. |
 | `get_thread` | `{ threadId, folderId, scope, includeTrash }` | `ThreadView` — the conversation's messages selected by `scope`/`includeTrash`, oldest first, plus counts of hidden ones. A message's `folderId` is `folderId` when it's in that folder, else its most specific other folder (labels before All Mail) |
-| `search_messages` | `{ accountId, folderId, query, offset, limit, fields, filter?, sort? }` | `{ total, messages: MessageSummary[] }` in `sort`'s order (default `received`: newest first; by a key, newest first within it). `folderId: null` = whole account; `accountId: null` = every account (`search_index_of` the same). Each result's `folderId` is the most specific folder it's in (Inbox/label over All Mail). `fields: SearchField[] \| null` limits plain (unprefixed) terms to those fields; null or empty = all (`sender`, `recipients`, `subject`, `body`, `attachments`). `filter?: ListFilter \| null`: View options › Show, as `list_messages` (with `keep`, ids of results opened since); `search_index_of` takes `filter` and `sort` too. Query syntax below. |
+| `search_messages` | `{ accountId, folderId, query, offset, limit, fields, filter?, sort? }` | `{ total, messages: MessageSummary[] }` in `sort`'s order (default `received`: newest first; by a key, newest first within it). `folderId: null` = whole account; `accountId: null` = every account (`search_index_of` the same). Each result's `folderId` is the most specific folder it's in (Inbox/label over All Mail). `fields: SearchField[] \| null` limits plain (unprefixed) terms to those fields; null or empty = all but `headers` (`sender`, `recipients`, `subject`, `body`, `attachments`); `headers` (every header's name and value) only when listed. `filter?: ListFilter \| null`: View options › Show, as `list_messages` (with `keep`, ids of results opened since); `search_index_of` takes `filter` and `sort` too. Query syntax below. |
 | `search_groups` | `{ accountId, folderId, query, fields, filter?, sort?, bounds }` | `{ label: string \| null, count: number }[]` — a search's groups, as `list_groups` gives a folder's, in its pages' order: by date, the count in each period `bounds` marks; by sender or recipient one per person (labelled from their newest result); by size per range |
 | `search_ids` | `{ accountId, folderId, query, fields, filter, sort, offset, limit }` | `number[]`: the results' ids from `offset` (at most `limit`), in the order `search_messages` pages them (picking a range, or all, of the results) |
 | `result_folders` | `{ ids, folderId }` | `[messageId, folderId][]`: the folder each result shows in (`folderId` if the search is of one folder, else as `search_messages` reports it); a message in no folder anymore is left out. Acting on several results goes folder by folder |
@@ -219,7 +219,7 @@ Matches sender (name + address), recipients (To/Cc names + addresses), subject a
 
 - `word` — any of the fields, the message's text and attachments included (`body`: its text, HTML as text, and its attachments' names; `attachments`: their names and, with `attachment_search` on, the text in its downloaded PDF and plain-text attachments; both for messages whose body is downloaded, indexed in the background)
 - `"exact phrase"` — phrase (last word still prefix-matched)
-- `from:x`, `to:x`, `subject:x`, `body:x`, `attachment:x` — restrict a term to one field (`from:"Ada L"` works); these override `fields`
+- `from:x`, `to:x`, `subject:x`, `body:x`, `attachment:x`, `header:x` — restrict a term to one field (`from:"Ada L"` works); these override `fields`. `header:` looks in every header's name and value (`header:X-Mailer:Acme`: that header with that value, as a phrase), for messages whose body is downloaded
 - `-word` — exclude
 - `tag:work`, `tag:"to do"`, `tag:$label2` — messages with that tag (by tag name or keyword); may be used alone
 
