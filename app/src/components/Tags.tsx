@@ -67,10 +67,14 @@ export function TagChips(props: { tags: readonly string[]; onRemove: (k: string)
   );
 }
 
+/** The search for a tag: `tag:"Work"` (its name; the keyword for one not defined here). */
+export function tagQuery(keyword: string): string {
+  return `tag:"${tagInfo(keyword).defined ? tagInfo(keyword).name : keyword}"`;
+}
+
 /** Clicking a reader chip: search for that tag. */
 export function searchTag(keyword: string): void {
-  const name = tagInfo(keyword).defined ? tagInfo(keyword).name : keyword;
-  setSearchQuery(`tag:"${name}"`);
+  setSearchQuery(tagQuery(keyword));
 }
 
 // ------------------------------------------------------------- tag menu

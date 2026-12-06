@@ -104,8 +104,9 @@ type Action =
 
 /** Tag definition. Tags are IMAP keywords on messages (Thunderbird-compatible: $label1..$label5
  *  are Important/Work/Personal/To Do/Later); names/colours are local. `defined: false` = a keyword
- *  seen on messages without a definition (name = keyword, generated colour). */
-interface TagDef { keyword: string; name: string; color: string; position: number; defined: boolean }
+ *  seen on messages without a definition (name = keyword, generated colour). `used`: some message
+ *  has it. */
+interface TagDef { keyword: string; name: string; color: string; position: number; defined: boolean; used: boolean }
 
 type SyncPhase = 'idle' | 'connecting' | 'folders' | 'headers' | 'bodies' | 'error'
                | 'auth'     // credentials rejected: sync paused until update_password

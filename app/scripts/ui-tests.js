@@ -1870,6 +1870,188 @@ describe('search', () => {
   });
 });
 
+describe('tags in the sidebar', () => {
+  test("a tag under Tags shows its mail from every account, whatever the search's scope; typing hands the scope back", async () => {
+    // The search set to this folder only.
+    const { page, errors, close } = await open({ threaded: false, init: () => localStorage.setItem('ui.searchScope', JSON.stringify('folder')) });
+    try {
+      const tags = page.locator('.sidebar-tags .tag-view');
+      assert.ok((await tags.count()) >= 5, 'the defined tags are listed');
+      const results = async () => {
+        await page.waitForFunction(() => /\d+ results?$/.test(document.querySelector('.search-count span')?.textContent?.trim() ?? ''));
+        return Number((await page.locator('.search-count span').first().textContent()).replace(/[^\d]/g, ''));
+      };
+      // Typed: in this folder only.
+      await page.fill('.search-field input', 'tag:"Important"');
+      await page.waitForSelector('.search-layer .row');
+      const here = await results();
+      await page.fill('.search-field input', '');
+      // From the sidebar: every account.
+      const important = tags.filter({ hasText: 'Important' });
+      await important.click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === 'tag:"Important"');
+      await page.waitForFunction((n) => {
+        const t = document.querySelector('.search-count span')?.textContent?.trim() ?? '';
+        return /\d+ results?$/.test(t) && Number(t.replace(/[^\d]/g, '')) > n;
+      }, here);
+      const everywhere = await results();
+      assert.ok(everywhere > here, `${everywhere} in every account, ${here} in the folder`);
+      assert.match(await page.locator('.search-field input').getAttribute('placeholder'), /all accounts/i, 'it says where it looks');
+      await page.waitForFunction(() => document.querySelector('.sidebar-tags .tag-view.selected')?.textContent?.includes('Important'));
+      // Every row has the tag.
+      const n = Math.min(10, await page.locator('.search-layer .row').count());
+      for (let i = 0; i < n; i++) assert.ok((await page.locator('.search-layer .row').nth(i).locator('.tag-dot').count()) > 0, `row ${i} is tagged`);
+      // Typing more: the search's own scope again, and the tag isn't marked.
+      await page.locator('.search-field input').press('End');
+      await page.keyboard.type(' ');
+      await page.waitForFunction(() => !document.querySelector('.sidebar-tags .tag-view.selected'));
+      await page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) === n, here);
+      assert.equal(await page.evaluate(() => localStorage.getItem('ui.searchScope')), '"folder"', 'the chosen scope is kept');
+      // A folder clicked: the tag's mail is left for it, the search field emptied (even the
+      // folder that was selected all along).
+      await important.click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === 'tag:"Important"');
+      await page.locator('.sidebar .folder.selected').click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === '');
+      await page.locator('.search-layer').waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('search folders', () => {
+  test('a search saved as a search folder opens with where it looked, whatever the search is set to; renamed, moved, removed, kept', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const count = async () => {
+        await page.waitForFunction(() => /\d+ results?$/.test(document.querySelector('.search-count span')?.textContent?.trim() ?? ''));
+        return Number((await page.locator('.search-count span').first().textContent()).replace(/[^\d]/g, ''));
+      };
+      const waitCount = (n) => page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) === n, n);
+      const save = async (q, name) => {
+        await page.fill('.search-field input', q);
+        await page.waitForSelector('.search-layer .row');
+        const menu = await searchOptions(page);
+        await menu.locator('.search-save').click();
+        const dialog = page.locator('.prompt');
+        assert.equal(await dialog.locator('input').inputValue(), q, 'named after the query to start with');
+        await dialog.locator('input').fill(name);
+        await dialog.getByRole('button', { name: 'Save' }).click();
+        await dialog.waitFor({ state: 'detached' });
+      };
+      const rows = page.locator('.search-folders .search-folder');
+      assert.equal(await page.locator('.search-folders').count(), 0, 'none until one is saved');
+      // Every account: saved.
+      await page.fill('.search-field input', 'invoice');
+      await (await searchOptions(page)).getByRole('menuitemradio', { name: 'All accounts' }).click();
+      await page.keyboard.press('Escape');
+      const everywhere = await count();
+      await save('invoice', 'Invoices');
+      await hasText(rows.first(), 'Invoices', 'listed under its name');
+      await page.waitForFunction(() => document.querySelector('.search-folders .search-folder.selected')?.textContent?.includes('Invoices'));
+      // The search set to this folder: fewer.
+      await (await searchOptions(page)).getByRole('menuitemradio', { name: 'Inbox' }).click();
+      await page.keyboard.press('Escape');
+      await page.waitForFunction((n) => Number((document.querySelector('.search-count span')?.textContent ?? '').replace(/[^\d]/g, '')) < n, everywhere);
+      assert.equal(await page.locator('.search-folders .search-folder.selected').count(), 0, 'not its search any more');
+      await page.fill('.search-field input', '');
+      // Opened: every account again, the search's own scope left as it is.
+      await rows.first().click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === 'invoice');
+      await waitCount(everywhere);
+      assert.equal(await page.evaluate(() => localStorage.getItem('ui.searchScope')), '"folder"');
+      // A folder clicked: the search folder is left, the search field emptied.
+      await page.locator('.sidebar .folder.selected').click();
+      await page.waitForFunction(() => document.querySelector('.search-field input')?.value === '');
+      assert.equal(await page.locator('.search-folders .search-folder.selected').count(), 0);
+      // Kept after a reload.
+      await page.reload();
+      await page.waitForSelector('.folder-layer .row');
+      await hasText(rows.first(), 'Invoices', 'still there');
+      // Renamed.
+      await rows.first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Rename' }).click();
+      await page.locator('.prompt input').fill('Bills');
+      await page.locator('.prompt').getByRole('button', { name: 'Rename' }).click();
+      await hasText(rows.first(), 'Bills', 'renamed');
+      // A second one, moved up above the first.
+      await save('receipt', 'Receipts');
+      assert.deepEqual(await rows.allTextContents(), ['Bills', 'Receipts']);
+      await rows.nth(1).click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Move up' }).click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.search-folders .search-folder')].map((e) => e.textContent).join() === 'Receipts,Bills');
+      // Removed.
+      await rows.first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Remove search folder' }).click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.search-folders .search-folder')].map((e) => e.textContent).join() === 'Bills');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('tags in the sidebar, on or off', () => {
+  test('a tag no mail has is left out, until a message gets it; and goes again when it loses it', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.locator('.sidebar-tags .tag-view').first().waitFor();
+      const inSidebar = () => page.locator('.sidebar-tags .tag-view', { hasText: 'Quarterly' }).count();
+      // A new tag (the 6th: key 6), on no mail yet.
+      await page.locator('.folder-layer .row').first().click();
+      await page.locator('.reader h1').first().waitFor();
+      await page.waitForTimeout(300);
+      await page.keyboard.press('l');
+      await page.locator('.vm-item', { hasText: 'Manage tags' }).click();
+      await page.locator('.manage-tags .tag-new .tag-name').fill('Quarterly');
+      await page.locator('.manage-tags .tag-new .tag-btn').click();
+      await page.locator('.manage-tags .tag-rows input[value="Quarterly"], .manage-tags .tag-rows :text("Quarterly")').first().waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.manage-tags').waitFor({ state: 'detached' });
+      await page.waitForTimeout(300);
+      assert.equal(await inSidebar(), 0, 'not listed while no mail has it');
+      // Tagged: listed (once the change settles).
+      await page.locator('.folder-layer .row').first().click();
+      await page.keyboard.press('6');
+      await page.locator('.sidebar-tags .tag-view', { hasText: 'Quarterly' }).waitFor();
+      // Untagged: gone again.
+      await page.keyboard.press('6');
+      await page.locator('.sidebar-tags .tag-view', { hasText: 'Quarterly' }).waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Settings › General turns the sidebar’s Tags off and on, kept after a reload', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.locator('.sidebar-tags .tag-view').first().waitFor();
+      const toggle = async (on) => {
+        await page.keyboard.press('ControlOrMeta+,');
+        await page.locator('.st-nav-item', { hasText: 'General' }).click();
+        const box = page.locator('.st-check', { hasText: 'Show them in the sidebar' }).locator('input');
+        if (on) await box.check();
+        else await box.uncheck();
+        await page.keyboard.press('Escape');
+      };
+      await toggle(false);
+      await page.locator('.sidebar-tags').waitFor({ state: 'detached' });
+      await page.reload();
+      await page.waitForSelector('.folder-layer .row');
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('.sidebar-tags').count(), 0, 'still off after a reload');
+      await toggle(true);
+      await page.locator('.sidebar-tags .tag-view').first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('settings layout', () => {
   test('Keyboard: the search narrows the shortcuts by name, section or key; Esc empties it', async () => {
     const { page, errors, close } = await open({ threaded: false });

@@ -1,16 +1,21 @@
 import { createRoot, createSignal } from 'solid-js';
 import { api, errorMessage, events, type TagDef } from '../api';
+import { localSetting, onUnlessOff } from './settings';
 
 // Tag definitions (keyword → name/colour). Keywords not known yet render with their keyword
 // and a neutral colour until the next refresh.
 
 const [tagList, setTagList] = createSignal<TagDef[]>([]);
+
+/** The sidebar's Tags, under Favorites: each tag's mail in every account (Settings › General ›
+ *  Appearance); on unless turned off. */
+export const [sidebarTags, setSidebarTags] = localSetting('ui.sidebarTags', onUnlessOff);
 export { tagList };
 
 const NEUTRAL = '#8E8E93';
 
 export function tagInfo(keyword: string): TagDef {
-  return tagList().find((t) => t.keyword === keyword) ?? { keyword, name: keyword, color: NEUTRAL, position: 9999, defined: false };
+  return tagList().find((t) => t.keyword === keyword) ?? { keyword, name: keyword, color: NEUTRAL, position: 9999, defined: false, used: false };
 }
 
 /** Keywords ordered by their definition position (Thunderbird: the first one tints the row). */
@@ -34,6 +39,13 @@ export function refreshTags(): Promise<void> {
 createRoot(() => {
   void refreshTags();
   void events.onFoldersChanged(() => void refreshTags());
+  // Tagged or untagged, arrived or deleted: which tags have mail may have changed (the sidebar
+  // lists those). Once things settle, not for each change.
+  let later: ReturnType<typeof setTimeout> | undefined;
+  void events.onMessagesChanged(() => {
+    clearTimeout(later);
+    later = setTimeout(() => void refreshTags(), 1000);
+  });
 });
 
 // ------------------------------------------------------------- readable tints

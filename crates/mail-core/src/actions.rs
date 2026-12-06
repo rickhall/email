@@ -1676,7 +1676,11 @@ mod tests {
         // Definitions: Thunderbird's five, plus the undefined custom keyword.
         let defs = env.store.tags().unwrap();
         assert_eq!(defs.iter().filter(|d| d.defined).count(), 5);
-        assert!(defs.iter().any(|d| d.keyword == "projectx" && !d.defined));
+        assert!(defs.iter().any(|d| d.keyword == "projectx" && !d.defined && d.used));
+        // Which have mail: Work (on it) yes, Later (on nothing) no.
+        let used = |k: &str| defs.iter().find(|d| d.keyword == k).unwrap().used;
+        assert!(used("$label2"));
+        assert!(!used("$label5"));
 
         // Tag as To Do: one STORE on the All Mail copy, sent immediately.
         let before = env.store.snapshot(&[msg]).unwrap();

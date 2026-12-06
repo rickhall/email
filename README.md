@@ -114,9 +114,17 @@ Mac), to archive, delete, tag or move them at once, each from the folder it's in
 
 ![Search results for "from:sarah roadmap"](docs/screenshots/search.png)
 
+**Search folders:** save a search you run often (Search options › Save as search folder…)
+and it's in the sidebar, under its own name. It looks where it looked when you saved it (every
+account, one account, or one folder) and matches in the same fields, whatever the search is set
+to now. Right-click one to rename, move or remove it.
+
+![Search folders in the sidebar, one open with its results](docs/screenshots/search-folders.png)
+
 **Tags** work like Thunderbird's and sync with it: press `1`–`9` to tag, and see them as
 coloured dots in the list. On Outlook and Microsoft 365 accounts they're Outlook categories,
-so Outlook shows them too.
+so Outlook shows them too. The sidebar lists the tags your mail has under Favorites: click one
+to see all its mail, in every account (Settings › General turns the list off).
 
 ![The Tag menu on a tagged conversation](docs/screenshots/tags.png)
 

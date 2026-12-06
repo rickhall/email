@@ -4490,7 +4490,7 @@ impl Store {
         let mut out: Vec<crate::tags::TagDef> = {
             let mut stmt = db.prepare_cached("SELECT keyword, name, color, position FROM tags ORDER BY position, name")?;
             stmt.query_map([], |r| {
-                Ok(crate::tags::TagDef { keyword: r.get(0)?, name: r.get(1)?, color: r.get(2)?, position: r.get(3)?, defined: true })
+                Ok(crate::tags::TagDef { keyword: r.get(0)?, name: r.get(1)?, color: r.get(2)?, position: r.get(3)?, defined: true, used: false })
             })?
             .collect::<rusqlite::Result<_>>()?
         };
@@ -4499,7 +4499,9 @@ impl Store {
         let mut extra: Vec<String> = Vec::new();
         for c in combos {
             for k in crate::tags::visible(&c) {
-                if !out.iter().any(|t| t.keyword == k) && !extra.contains(&k) {
+                if let Some(t) = out.iter_mut().find(|t| t.keyword == k) {
+                    t.used = true;
+                } else if !extra.contains(&k) {
                     extra.push(k);
                 }
             }
@@ -4513,6 +4515,7 @@ impl Store {
                 keyword: k,
                 position: base + i as i64,
                 defined: false,
+                used: true,
             });
         }
         Ok(out)
