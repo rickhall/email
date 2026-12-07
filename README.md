@@ -105,7 +105,7 @@ message count shows everything. In Sent and Drafts each message shows who it wen
 attachments (their names, and if you turn it on the text in PDFs and plain-text files on
 your computer), in every
 account, every folder or just the current one, matching in all of them or only some ("Match in"),
-and if you tick Headers, in every header too (to find calendar invitations by their
+and if you tick Headers, in the headers too (to find calendar invitations by their
 calendar's header, or mail sent with a certain program):
 both in the options next to the search field. The results sort and filter (unread, starred, with
 attachments) with View options, as a folder does. It understands

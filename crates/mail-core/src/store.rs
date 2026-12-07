@@ -378,13 +378,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS file_fts_del AFTER DELETE ON messages BEGIN
     DELETE FROM file_fts WHERE rowid = OLD.id;
 END;
--- The whole header block of messages whose body is here (every header's name and value, as
--- X-Mailer or a calendar's headers), for search's Headers field. Filled in the background
--- (`Store::index_headers`) from the stored message, as body_fts is.
+-- The header block of messages whose body is here (each header's name and value, as X-Mailer
+-- or a calendar's headers; not signatures, the servers' trail or anti-spam reports:
+-- `header_text`), for search's Headers field. Filled in the background (`Store::index_headers`)
+-- from the stored message, as body_fts is. No prefix indexes: they'd double its size, and FTS5
+-- matches prefixes without them, more slowly, for an index searched only when asked.
 CREATE VIRTUAL TABLE IF NOT EXISTS head_fts USING fts5(
     headers,
     content='', contentless_delete=1,
-    tokenize='unicode61 remove_diacritics 2', prefix='2 3');
+    tokenize='unicode61 remove_diacritics 2');
 CREATE TRIGGER IF NOT EXISTS head_fts_del AFTER DELETE ON messages BEGIN
     DELETE FROM head_fts WHERE rowid = OLD.id;
 END;
@@ -530,14 +532,39 @@ fn table_exists(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1")?.exists([name])?)
 }
 
+/// Headers left out of the header index: signatures (base64, thousands of words no one looks
+/// for), the servers' trail and their checks, and Microsoft's anti-spam and Exchange reports.
+/// Together they're most of an index of every header, for nothing anyone searches.
+const UNINDEXED_HEADERS: &[&str] = &[
+    "dkim-signature",
+    "x-google-dkim-signature",
+    "domainkey-signature",
+    "arc-seal",
+    "arc-message-signature",
+    "arc-authentication-results",
+    "received",
+    "x-received",
+    "authentication-results",
+];
+/// Headers starting with these are left out too (see `UNINDEXED_HEADERS`).
+const UNINDEXED_HEADER_PREFIXES: &[&str] = &["x-ms-exchange-", "x-microsoft-antispam", "x-forefront-antispam-report"];
+
 /// The header block of a raw message (up to the first empty line) as text, folded lines
-/// joined: what search's Headers field looks through.
+/// joined, one header a line: what search's Headers field looks through, without the headers
+/// `UNINDEXED_HEADERS` names.
 fn header_text(raw: &[u8]) -> String {
     let crlf = raw.windows(4).position(|w| w == b"\r\n\r\n");
     let lf = raw.windows(2).position(|w| w == b"\n\n");
     let end = crlf.into_iter().chain(lf).min().unwrap_or(raw.len());
     let text = String::from_utf8_lossy(&raw[..end]);
-    text.replace("\r\n", "\n").replace("\n ", " ").replace("\n\t", " ")
+    let text = text.replace("\r\n", "\n").replace("\n ", " ").replace("\n\t", " ");
+    text.lines()
+        .filter(|line| {
+            let name = line.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+            !UNINDEXED_HEADERS.contains(&name.as_str()) && !UNINDEXED_HEADER_PREFIXES.iter().any(|p| name.starts_with(p))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 const BODY_SCHEMA: &str = r#"
@@ -6271,7 +6298,13 @@ mod tests {
         // An invitation: a calendar's header, folded over two lines. The text mentions it too
         // (after the blank line), which isn't a header.
         store
-            .store_body(id("Lunch"), b"Subject: Lunch\r\nX-Calendar-Event: eventCreated;\r\n\tcalendar=work\r\nContent-Type: text/plain\r\n\r\nSee you there.\r\n", None, false, None)
+            .store_body(
+                id("Lunch"),
+                b"Received: from relay.example.net\r\n\tby mx.example.com\r\nDKIM-Signature: v=1; d=example.com;\r\n\tb=Zq7XbAse64Sig\r\nSubject: Lunch\r\nX-Calendar-Event: eventCreated;\r\n\tcalendar=work\r\nX-MS-Exchange-Organization-SCL: 1\r\nAuthentication-Results: mx.example.com; spf=pass\r\nContent-Type: text/plain\r\n\r\nSee you there.\r\n",
+                None,
+                false,
+                None,
+            )
             .unwrap();
         store.store_body(id("Notes"), b"Subject: Notes\nX-Mailer: Acme Mail\n\nNo eventCreated header here, only in the text.\n", None, false, None).unwrap();
         // Not indexed yet: nothing.
@@ -6284,6 +6317,11 @@ mod tests {
         assert_eq!(hits("header:calendar=work", &[]), ["Lunch"], "a folded line's rest");
         assert_eq!(hits("header:X-Mailer:Acme", &[]), ["Notes"], "a header's name and value");
         assert_eq!(hits("header:see", &[]), Vec::<String>::new(), "not the text");
+        assert_eq!(hits("header:eventcrea", &[]), ["Lunch"], "a word's start, without prefix indexes");
+        // Signatures, the servers' trail, their checks and Exchange's reports aren't indexed.
+        for q in ["header:Zq7XbAse64Sig", "header:relay", "header:spf", "header:X-MS-Exchange-Organization-SCL"] {
+            assert!(hits(q, &[]).is_empty(), "{q}");
+        }
         // Plain words: not in the headers unless asked for.
         while store.index_bodies(100).unwrap() > 0 {}
         assert_eq!(hits("eventCreated", &[]), ["Notes"], "the text, not the headers");

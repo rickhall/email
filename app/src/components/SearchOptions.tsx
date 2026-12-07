@@ -23,8 +23,8 @@ import { CheckIcon, FunnelIcon } from './Icons';
 // The search options, in one menu behind an icon after the search field: where to look (All
 // accounts, All folders, the current folder), what plain words are matched in (Match in: any
 // of them together; it stays open while ticking, ⌥/Alt-click ticks only that one, Everything
-// ticks them all or unticks them all, Headers with them; Headers, off to begin with, adds every
-// header's name and value, as X-Mailer or a calendar's: ⌥/Alt-click looks only there). The funnel is accent-colored while Match in narrows
+// ticks the usual five or unticks them; Headers, a box of its own, off to begin with, adds the
+// headers' names and values, as X-Mailer or a calendar's: ⌥/Alt-click looks only there). The funnel is accent-colored while Match in narrows
 // the search. (Unread, starred and with attachments only are View options › Show,
 // which the results' header has as a folder's does.)
 
@@ -146,12 +146,10 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
         {radio('folder', folderName, 'Only this folder')}
         <div class="vm-sep" />
         <div class="vm-section">Match in</div>
-        {check(allFields, 'Everything', 'Look for plain words everywhere, the headers too (again: nowhere, to tick one or two)', () => {
-          // The headers with the rest: on with them, off with them.
-          const on = !allFields();
-          setSearchFields(on ? ALL_SEARCH_FIELDS : []);
-          setSearchHeaders(on);
-        })}
+        {/* The usual five: Headers is asked for on its own (it stays as it is). */}
+        {check(allFields, 'Everything', 'Look for plain words in all of these but the headers (again: in none, to tick one or two)', () =>
+          setSearchFields(allFields() ? [] : ALL_SEARCH_FIELDS),
+        )}
         <For each={SEARCH_FIELDS}>
           {(f) =>
             check(
@@ -168,7 +166,7 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
         {check(
           headersShown,
           'Headers',
-          `Also match plain words in every header, as X-Mailer or a calendar's · ${ALT}-click: only the headers`,
+          `Also match plain words in the headers, as X-Mailer or a calendar's (not signatures or servers' trail) · ${ALT}-click: only the headers`,
           (e) => {
             const on = !headersShown();
             setSearchFields(e.altKey ? [] : fieldsBesideHeaders());
