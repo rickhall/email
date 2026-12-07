@@ -30,6 +30,7 @@ import { addressMenu } from './AddressMenu';
 import { isDraftMessage, openDraftSummary } from '../lib/compose';
 import { commandFor } from '../lib/shortcuts';
 import { isTextInput } from './ShortcutsSheet';
+import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
 
 // ------------------------------------------------------------- auto-height frame
 
@@ -193,6 +194,10 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
             <AttachmentChips messageId={id} list={detail()!.attachments} />
           </div>
         </Show>
+      </Show>
+      {/* Settings mailed to yourself (#94), as in the single message's reader. */}
+      <Show when={detail()?.attachments.some((a) => a.name.toLowerCase() === SETTINGS_ATTACHMENT)}>
+        <SettingsBanner messageId={id} class="cm-banner" />
       </Show>
       <Show when={body.shown()?.d.hasRemoteContent && !body.shown()?.remote}>
         <div class="remote-banner cm-banner">

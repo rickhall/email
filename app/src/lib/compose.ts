@@ -228,6 +228,28 @@ export function forwardAsAttachments(accountId: number, messages: { id: number; 
   });
 }
 
+/** A new message from `accountId` to its own address with `files` attached (Send settings to
+ *  myself…, `lib/settingsFile.ts`). */
+export async function newMessageToSelf(accountId: number, subject: string, html: string, files: FileInfo[]): Promise<void> {
+  const acc = (await api.listAccounts()).find((a) => a.id === accountId);
+  if (!acc) return;
+  await openDraftWindow({
+    mode: 'new',
+    accountId,
+    to: [{ name: acc.displayName, addr: acc.email }],
+    cc: [],
+    bcc: [],
+    showCc: false,
+    subject,
+    html,
+    replyingTo: null,
+    forwarding: null,
+    quoteHtml: null,
+    fwdAttachments: [],
+    files,
+  });
+}
+
 /** New messages for the mailto: links other programs sent (e.g. a browser's "Email link"). */
 export async function takeMailtoLinks(): Promise<void> {
   const accountId = defaultAccount();

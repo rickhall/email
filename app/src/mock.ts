@@ -716,6 +716,10 @@ export function createMockBackend(): Backend {
   const attachmentTimers = new Map<number, ReturnType<typeof setInterval>>();
   /** message id -> quoted-reply sample used as its body */
   const quoteSampleFor = new Map<number, QuoteSample>();
+  // `?settingsmail`: settings mailed to yourself (#94): one from John (importable), one from Jane
+  // (refused: not his own message).
+  const settingsSamples = { mine: -1, theirs: -1 };
+  const SETTINGS_UI: Record<string, unknown> = { 'ui.theme': 'dark', 'ui.keyPreset': 'thunderbird' };
   /** Last search result set; any messages-changed invalidates it. */
   let searchCache: { key: string; results: MessageSummary[] } | null = null;
   /** threadId -> every message of the conversation (any folder) */
@@ -1331,7 +1335,8 @@ export function createMockBackend(): Backend {
       const inbox = [...folders.values()].find((f) => f.accountId === g.id && f.role === 'inbox');
       const list = inbox ? folderMsgs.get(inbox.id) ?? [] : [];
       const free = list.filter((m, i) => i >= 6 && !threads.has(threadOf(m)) && meta.get(m.id)?.kind === 'person');
-      (demo ? (new URLSearchParams(location.search).has('picture') ? [PICTURE_SAMPLE, FULL_WIDTH_SAMPLE] : []) : QUOTE_SAMPLES).forEach((qs, i) => {
+      const samples = demo ? (new URLSearchParams(location.search).has('picture') ? [PICTURE_SAMPLE, FULL_WIDTH_SAMPLE] : []) : QUOTE_SAMPLES;
+      samples.forEach((qs, i) => {
         const m = free[i];
         if (!m) return;
         quoteSampleFor.set(m.id, qs);
@@ -1345,6 +1350,26 @@ export function createMockBackend(): Backend {
         // Bring them right under the newest mail so they're easy to find.
         m.date = (list[1]?.date ?? m.date) - (i + 1) * 90;
       });
+      if (new URLSearchParams(location.search).has('settingsmail')) {
+        const rest = free.slice(samples.length);
+        ([['mine', { name: 'John Doe', addr: 'john.doe@example.com' }], ['theirs', { name: 'Jane Doe', addr: 'jane.doe@example.com' }]] as const).forEach(
+          ([which, who], i) => {
+            const m = rest[i];
+            const md = m && meta.get(m.id);
+            if (!m || !md) return;
+            settingsSamples[which] = m.id;
+            m.fromName = who.name;
+            m.fromAddr = who.addr;
+            m.subject = 'Email settings';
+            m.snippet = 'These are my Email settings: my accounts (without their passwords), signatures, tags, picture rules and options.';
+            m.hasAttachments = true;
+            md.attachments = [{ name: 'email-settings.json', mime: 'application/json', size: 2_310, index: 0, downloaded: true, openable: true }];
+            downloaded.add(m.id);
+            m.hasBody = true;
+            m.date = (list[0]?.date ?? m.date) - (i + 1) * 30;
+          },
+        );
+      }
       list.sort((x, y) => y.date - x.date);
       // A few tagged messages near the top so tags are visible right away.
       const tagSamples: string[][] = [['$label2', 'projectx'], ['$label1'], ['$label4', '$label1', '$label3', '$label5', 'projectx']];
@@ -2356,6 +2381,55 @@ export function createMockBackend(): Backend {
     async set_domain_rules({ on }) {
       await sleep(3);
       domainRules = on;
+    },
+    async settings_file() {
+      await sleep(40);
+      return '/home/john/.local/share/dev.mailclient.desktop/settings/1/email-settings.json';
+    },
+    async settings_offer({ id, ui }) {
+      await sleep(120);
+      if (id === settingsSamples.theirs) {
+        return {
+          preview: null,
+          refused:
+            'Import these from the copy in your Sent folder: nothing shows this message is from you, and anyone can send a settings file.',
+        };
+      }
+      if (id !== settingsSamples.mine) return null;
+      const g = accounts.find((a) => a.email === 'john.doe@example.com');
+      const added = accounts.some((a) => a.email === 'john.doe@example.net');
+      return {
+        preview: {
+          made: Date.UTC(2026, 11, 7, 15),
+          app: '0.1.0',
+          add: added ? [] : [{ email: 'john.doe@example.net', signIn: 'Microsoft sign-in', servers: null }],
+          changes: g && g.nickname !== 'Home' ? [{ email: g.email, changes: [{ what: 'Nickname', here: g.nickname ?? '(none)', file: 'Home' }] }] : [],
+          appChanges: [],
+          uiChanges: Object.keys(SETTINGS_UI).filter((k) => JSON.stringify(ui[k]) !== JSON.stringify(SETTINGS_UI[k])),
+          additions: [],
+          ownGoogleClient: false,
+        },
+        refused: null,
+      };
+    },
+    async settings_import({ id, keepAccounts, keepApp, ui }) {
+      await sleep(300);
+      if (id !== settingsSamples.mine) throw 'This message has no settings to import.';
+      const added: number[] = [];
+      if (!accounts.some((a) => a.email === 'john.doe@example.net')) {
+        const acc = createAccount('john.doe@example.net', 'John Doe', 'outlook', SMALL_FOLDERS);
+        acc.auth = 'microsoft';
+        setStatus(acc.id, 'auth', null, 0, 0, 'No saved sign-in for this account.');
+        added.push(acc.id);
+        emit('folders-changed', { accountId: acc.id });
+      }
+      const g = accounts.find((a) => a.email === 'john.doe@example.com');
+      if (g && !keepAccounts) {
+        g.nickname = 'Home';
+        emit('folders-changed', { accountId: g.id });
+      }
+      const take = Object.fromEntries(Object.entries(SETTINGS_UI).filter(([k]) => !keepApp || !(k in ui)));
+      return { added, ui: take };
     },
     async http_pictures() {
       await sleep(3);

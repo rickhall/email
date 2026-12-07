@@ -17,6 +17,7 @@ pub mod model;
 pub mod partial;
 pub mod pdf_helper;
 pub mod search;
+pub mod settings_file;
 pub mod signatures;
 pub mod smtp;
 pub mod sort;
@@ -2765,12 +2766,104 @@ impl Core {
     fn from_believed(&self, id: i64, auth_server: Option<&str>, vouched: bool) -> Result<bool> {
         let Some(account_id) = self.store.message_account(id)? else { return Ok(false) };
         let Some(account) = self.store.accounts()?.into_iter().find(|a| a.id == account_id) else { return Ok(false) };
+        Ok(!Self::server_checks_senders(&account, auth_server) || vouched)
+    }
+
+    /// Whether `account`'s server checks who mail is from (`from_believed`).
+    fn server_checks_senders(account: &Account, auth_server: Option<&str>) -> bool {
         let own = |host: &str| icons::registrable_domain(&format!("x@{host}"));
-        let checks = matches!(account.provider, Provider::Gmail | Provider::Outlook)
+        matches!(account.provider, Provider::Gmail | Provider::Outlook)
             || auth_server.is_some_and(|s| {
                 [Some(account.imap_host.as_str()), account.smtp_host.as_deref()].into_iter().flatten().any(|h| own(h).as_deref() == Some(s))
-            });
-        Ok(!checks || vouched)
+            })
+    }
+
+    // ---- settings in a message the user sends themselves (`settings_file`, #94) ------------
+
+    /// Write the settings, with the window's own options `ui`, to a file to attach: its path.
+    /// In a folder of its own per export, in the data folder, so a draft keeps it.
+    pub fn settings_file(&self, ui: serde_json::Map<String, serde_json::Value>) -> Result<String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        let file = settings_file::export(&self.store, ui, self.own_google_client().is_some(), now)?;
+        let dir = self.store.dir().join("settings").join(now.to_string());
+        std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+        let path = dir.join(settings_file::FILE_NAME);
+        std::fs::write(&path, serde_json::to_vec_pretty(&file)?).with_context(|| format!("writing {}", path.display()))?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Message `id`'s settings, if it carries them, and what importing them here would do (the
+    /// window's options as they are: `ui_now`); or why they can't be imported.
+    pub async fn settings_offer(&self, id: i64, ui_now: serde_json::Map<String, serde_json::Value>) -> Result<Option<SettingsOffer>> {
+        Ok(match self.settings_in(id).await {
+            Ok(None) => None,
+            Ok(Some(file)) => Some(SettingsOffer { preview: Some(settings_file::preview(&self.store, &file, &ui_now)?), refused: None }),
+            Err(e) => Some(SettingsOffer { preview: None, refused: Some(format!("{e:#}")) }),
+        })
+    }
+
+    /// Import message `id`'s settings (`settings_file::apply`), read and checked again here.
+    /// Accounts added start at once, each waiting for its sign-in.
+    pub async fn settings_import(
+        &self,
+        id: i64,
+        keep_accounts: bool,
+        keep_app: bool,
+        ui_now: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<settings_file::Applied> {
+        let file = self.settings_in(id).await?.ok_or_else(|| anyhow!("This message has no settings to import."))?;
+        let applied = {
+            let _turn = self.accounts_change.lock().unwrap();
+            settings_file::apply(&self.store, &file, keep_accounts, keep_app, &ui_now)?
+        };
+        for &account_id in &applied.added {
+            let account = self.account(account_id)?;
+            if let Err(e) = self.start_account(account.clone()) {
+                tracing::info!(account = account.email, "imported; waiting for its sign-in: {e:#}");
+                self.needs_password.lock().unwrap().insert(account_id);
+            }
+        }
+        for account in self.store.accounts()? {
+            let _ = self.events.send(CoreEvent::FoldersChanged { account_id: account.id });
+        }
+        Ok(applied)
+    }
+
+    /// The settings file message `id` carries (an attachment named `email-settings.json`), if
+    /// any; an error if it can't be imported, saying why.
+    async fn settings_in(&self, id: i64) -> Result<Option<settings_file::SettingsFile>> {
+        let detail = self.get_message(id)?.ok_or_else(|| anyhow!("This message isn't downloaded yet."))?;
+        let Some(att) = detail.attachments.iter().find(|a| a.name.eq_ignore_ascii_case(settings_file::FILE_NAME)) else { return Ok(None) };
+        if !self.settings_from_user(id)? {
+            bail!(
+                "Import these from the copy in your Sent folder: nothing shows this message is from you, and anyone \
+                 can send a settings file."
+            );
+        }
+        let (_, _, bytes) = self.attachment(id, att.index).await?;
+        settings_file::parse(&bytes).map(Some)
+    }
+
+    /// Whether message `id` is the user's own: in one of its account's Sent folders (only they
+    /// put mail there), or from one of their addresses as their server confirms
+    /// (`server_checks_senders` and `mime::sender_vouched`; taken as written, it proves nothing).
+    fn settings_from_user(&self, id: i64) -> Result<bool> {
+        let Some(account_id) = self.store.message_account(id)? else { return Ok(false) };
+        let folders = self.store.folders(account_id)?;
+        let in_sent = self.store.message_folder_ids(id)?.iter().any(|f| folders.iter().any(|x| x.id == *f && x.role == Some(FolderRole::Sent)));
+        if in_sent {
+            return Ok(true);
+        }
+        let Some(from) = self.store.message_from_addr(id)? else { return Ok(false) };
+        let own = self.store.accounts()?.iter().any(|a| a.email.eq_ignore_ascii_case(&from))
+            || self.store.identities()?.iter().any(|i| i.email.eq_ignore_ascii_case(&from));
+        if !own {
+            return Ok(false);
+        }
+        let Some(raw) = self.store.body(id)? else { return Ok(false) };
+        let Some(msg) = mail_parser::MessageParser::default().parse(&raw) else { return Ok(false) };
+        let account = self.account(account_id)?;
+        Ok(Self::server_checks_senders(&account, mime::auth_server(&msg).as_deref()) && mime::sender_vouched(&msg, &from))
     }
 
     /// Always load remote images in mail from everyone at this message's sender's domain;
@@ -2955,6 +3048,15 @@ async fn folder_reply(rx: tokio::sync::oneshot::Receiver<Result<sync::FolderDone
 pub struct PendingActions {
     pub account_id: i64,
     pub commands: u32,
+}
+
+/// A message's settings (`Core::settings_offer`): what importing them would do, or why they
+/// can't be imported.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsOffer {
+    pub preview: Option<settings_file::Preview>,
+    pub refused: Option<String>,
 }
 
 /// What `Core::delete_folder` did.
@@ -3243,6 +3345,89 @@ mod remote_rule_tests {
         assert!(core.http_pictures().unwrap());
         core.set_http_pictures(false).unwrap();
         assert!(!core.http_pictures().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod settings_offer_tests {
+    use super::*;
+    use crate::store::{HeaderRecord, ListedFolder};
+
+    /// A message carrying `file` as `email-settings.json`, from `from`, in `folder` of
+    /// `account`, with `headers` above From: its id.
+    fn deliver(core: &Core, account: i64, folder: i64, uid: u32, from: &str, headers: &str, file: &[u8]) -> i64 {
+        let rec = HeaderRecord { uid, subject: "Email settings".into(), from_addr: from.into(), date: 1_800_000_000, ..Default::default() };
+        core.store.upsert_headers(account, folder, &[rec], &std::collections::HashMap::new()).unwrap();
+        let id = core.store.message_ids_for_uids(folder, &[uid]).unwrap()[0];
+        let raw = format!(
+            "{headers}From: John Doe <{from}>\r\nTo: {from}\r\nSubject: Email settings\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nMy settings.\r\n\
+             --b\r\nContent-Type: application/json\r\nContent-Disposition: attachment; filename=email-settings.json\r\n\r\n{}\r\n--b--\r\n",
+            String::from_utf8_lossy(file)
+        );
+        core.store.store_body(id, raw.as_bytes(), None, false, None).unwrap();
+        id
+    }
+
+    fn folders(core: &Core, account: i64) -> (i64, i64) {
+        let list = [
+            ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true },
+            ListedFolder { raw_name: "Sent".into(), path: vec!["Sent".into()], role: Some(FolderRole::Sent), selectable: true },
+        ];
+        core.store.sync_folder_list(account, &list).unwrap();
+        let f = core.store.folders(account).unwrap();
+        let id = |role| f.iter().find(|x| x.role == Some(role)).unwrap().id;
+        (id(FolderRole::Inbox), id(FolderRole::Sent))
+    }
+
+    /// Only the user's own message offers its settings: in Sent, or from their address as a
+    /// server that checks confirms. Imported, an account waits for its sign-in.
+    #[tokio::test]
+    async fn settings_import_only_from_the_users_own_message() {
+        let dir = std::env::temp_dir().join(format!("mail-core-settings-offer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        // The settings of another install: this account and a Microsoft one.
+        let made = dir.join("made");
+        let other = Store::open(&made).unwrap();
+        other.insert_account("jd@example.org", "J. Doe", Provider::Imap, "mail.example.org", 993).unwrap();
+        let m = other.insert_account("john@example.net", "John Doe", Provider::Outlook, "outlook.office365.com", 993).unwrap();
+        other.set_account_auth(m.id, AuthKind::Microsoft).unwrap();
+        other.set_account_nickname(m.id, Some("Work")).unwrap();
+        let file = serde_json::to_vec(&settings_file::export(&other, serde_json::Map::new(), false, 1).unwrap()).unwrap();
+
+        // Here: the account on John's own server, which doesn't check senders, and a Gmail one.
+        let own = core.store.insert_account("jd@example.org", "J. Doe", Provider::Imap, "mail.example.org", 993).unwrap();
+        let (inbox, sent) = folders(&core, own.id);
+        let gmail = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+        let (g_inbox, _) = folders(&core, gmail.id);
+        let pass = "Authentication-Results: mx.google.com; dmarc=pass header.from=example.com\r\n";
+
+        let in_inbox = deliver(&core, own.id, inbox, 1, "jd@example.org", "", &file);
+        let in_sent = deliver(&core, own.id, sent, 2, "jd@example.org", "", &file);
+        let vouched = deliver(&core, gmail.id, g_inbox, 1, "john.doe@example.com", pass, &file);
+        let not_vouched = deliver(&core, gmail.id, g_inbox, 2, "john.doe@example.com", "", &file);
+        let someone = deliver(&core, own.id, inbox, 3, "jane.doe@example.org", "", &file);
+        let ui = serde_json::Map::new;
+
+        for id in [in_inbox, not_vouched, someone] {
+            let offer = core.settings_offer(id, ui()).await.unwrap().expect("it has settings");
+            assert!(offer.preview.is_none(), "{id}");
+            assert!(offer.refused.unwrap().contains("Sent folder"), "{id}");
+            assert!(core.settings_import(id, true, true, ui()).await.is_err(), "{id}");
+        }
+        for id in [in_sent, vouched] {
+            let p = core.settings_offer(id, ui()).await.unwrap().unwrap().preview.expect("offered");
+            assert_eq!(p.add.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["john@example.net"], "{id}");
+        }
+
+        let done = core.settings_import(in_sent, true, true, ui()).await.unwrap();
+        assert_eq!(done.added.len(), 1);
+        let added = core.store.accounts().unwrap().into_iter().find(|a| a.email == "john@example.net").unwrap();
+        assert_eq!((added.auth, added.nickname.as_deref()), (AuthKind::Microsoft, Some("Work")));
+        let status = core.sync_status().into_iter().find(|s| s.account_id == added.id).expect("its status");
+        assert_eq!((status.phase, status.message.as_deref()), (SyncPhase::Auth, Some("No saved sign-in for this account.")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

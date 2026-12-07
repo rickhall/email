@@ -1030,6 +1030,11 @@ impl std::fmt::Display for NewerDatabase {
 impl std::error::Error for NewerDatabase {}
 
 impl Store {
+    /// The data folder it's in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn open(dir: &Path) -> Result<Store> {
         std::fs::create_dir_all(dir)?;
         // Mail, the log and the rest are the user's alone: the folder opens to no one else on a

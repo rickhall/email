@@ -3655,6 +3655,67 @@ describe("the webview's own menu", () => {
   });
 });
 
+describe('settings mailed to yourself', () => {
+  const settingsRow = (page, who) => page.locator('.folder-layer .row', { hasText: 'Email settings' }).filter({ hasText: who });
+
+  test('Send settings to myself… opens a message to your own address with them attached', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      const popup = context.waitForEvent('page');
+      await page.locator('.st-send-settings').click();
+      const w = await popup;
+      w.on('pageerror', (e) => errors.push(e.message));
+      await w.locator('.cmp-att-name', { hasText: 'email-settings.json' }).waitFor();
+      assert.match(await w.locator('.cmp-to').textContent(), /John Doe|john\.doe@example\.com/, 'to yourself');
+      assert.equal(await w.locator('#cmp-subject').inputValue(), 'Email settings');
+      assert.equal(await page.locator('.st-send-settings-error').textContent(), '', 'no error');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a message of yours offers them: what changes, Keep or Use, and the account added waits for its sign-in', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&settingsmail' });
+    try {
+      await settingsRow(page, 'John Doe').first().click();
+      const banner = page.locator('.settings-banner');
+      await banner.locator('button', { hasText: 'Import these settings…' }).click();
+      const dialog = page.locator('.settings-import');
+      await dialog.waitFor();
+      const text = await dialog.textContent();
+      assert.match(text, /john\.doe@example\.net · Microsoft sign-in/, 'the account to add, and how it signs in');
+      assert.match(text, /Nickname: \(none\) → Home/, 'what would change in one here');
+      assert.match(text, /Theme/, 'and the options that differ');
+      assert.match(text, /Nothing here is removed/);
+      // Use the file's for the accounts here; keep this computer's options.
+      await dialog.locator('.si-choice').first().locator('label', { hasText: 'Use these' }).click();
+      await dialog.locator('.form-actions button', { hasText: 'Import' }).click();
+      await page.locator('.toast', { hasText: 'Sign in to the account added' }).waitFor();
+      await page.locator('.sidebar .account', { hasText: 'john.doe@example.net' }).waitFor();
+      await page.locator('.sidebar .account', { hasText: 'Home' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('one from someone else says why it can\'t be imported (in a conversation too)', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&settingsmail' });
+    try {
+      await settingsRow(page, 'Jane Doe').first().click();
+      const banner = page.locator('.settings-banner');
+      await hasTextWithin(banner.locator('.settings-banner-note'), "Import these from the copy in your Sent folder: nothing shows this message is from you, and anyone can send a settings file.", 4000, 'why not');
+      assert.equal(await banner.locator('button').count(), 0, 'no import');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('folder switcher', () => {
   test('its counts are the sidebar\'s: Drafts how many, none for Trash and Spam', async () => {
     const { page, errors, close } = await open({ threaded: false });

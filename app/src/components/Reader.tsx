@@ -19,6 +19,7 @@ import { pendingSnooze } from './Snooze';
 import { searchTag, TagChips } from './Tags';
 import { runAction } from '../lib/actions';
 import { ForwardIcon, ImageIcon, MailIcon, PaperclipIcon, ReplyIcon } from './Icons';
+import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
 import { DRAG } from '../lib/platform';
 import { peekHandlers } from './LinkPeek';
 import { bodyMenu } from './BodyMenu';
@@ -588,6 +589,10 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                   }}
                 />
               </div>
+            </Show>
+            {/* Settings mailed to yourself (#94): known with the message's attachments. */}
+            <Show when={h().attachments.some((a) => a.name.toLowerCase() === SETTINGS_ATTACHMENT) ? readerMessageId() : null} keyed>
+              {(id) => <SettingsBanner messageId={id} />}
             </Show>
             <div class="reader-body">
               <Switch>

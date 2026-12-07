@@ -179,6 +179,33 @@ async fn set_http_pictures(core: State<'_, Arc<Core>>, on: bool) -> Res<()> {
     core.set_http_pictures(on).map_err(err)
 }
 
+/// The settings, with the window's options `ui`, in a file to attach: its path (#94).
+#[tauri::command]
+async fn settings_file(core: State<'_, Arc<Core>>, ui: serde_json::Map<String, serde_json::Value>) -> Res<String> {
+    core.settings_file(ui).map_err(err)
+}
+
+/// Message `id`'s settings: what importing them would do, or why they can't be.
+#[tauri::command]
+async fn settings_offer(
+    core: State<'_, Arc<Core>>,
+    id: i64,
+    ui: serde_json::Map<String, serde_json::Value>,
+) -> Res<Option<mail_core::SettingsOffer>> {
+    core.settings_offer(id, ui).await.map_err(err)
+}
+
+#[tauri::command]
+async fn settings_import(
+    core: State<'_, Arc<Core>>,
+    id: i64,
+    keep_accounts: bool,
+    keep_app: bool,
+    ui: serde_json::Map<String, serde_json::Value>,
+) -> Res<mail_core::settings_file::Applied> {
+    core.settings_import(id, keep_accounts, keep_app, ui).await.map_err(err)
+}
+
 #[tauri::command]
 async fn remote_senders(core: State<'_, Arc<Core>>) -> Res<Vec<String>> {
     core.remote_senders().map_err(err)
@@ -2118,6 +2145,9 @@ pub fn run() {
             delete_identity,
             http_pictures,
             set_http_pictures,
+            settings_file,
+            settings_offer,
+            settings_import,
             set_remote_sender,
             get_thread,
             update_password,

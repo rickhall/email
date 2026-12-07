@@ -7822,3 +7822,60 @@ body.dragging-message iframe {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Settings mailed to yourself (#94): the bar above such a message and the import's preview. */
+.settings-banner > span:first-child {
+  flex: none;
+  white-space: nowrap;
+}
+.settings-banner-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-import h3 {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.settings-import h3:first-child {
+  margin-top: 0;
+}
+.si-list {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.si-servers,
+.si-change {
+  color: var(--text-2);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.si-note {
+  color: var(--text-2);
+}
+.si-choice {
+  display: flex;
+  gap: 18px;
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.si-choice label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.st-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.st-stack .st-status {
+  flex: none;
+  align-self: stretch;
+}
