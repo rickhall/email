@@ -2983,6 +2983,19 @@ impl Store {
         Ok(())
     }
 
+    /// The account's IMAP server. Another host is another mailbox, whatever its UIDVALIDITY
+    /// says: every folder is synced again from the start.
+    pub fn set_imap_server(&self, account_id: i64, host: &str, port: u16) -> Result<()> {
+        let old: String = self.rdb().query_row("SELECT imap_host FROM accounts WHERE id=?1", [account_id], |r| r.get(0))?;
+        self.db().execute("UPDATE accounts SET imap_host=?2, imap_port=?3 WHERE id=?1", params![account_id, host, port])?;
+        if !old.eq_ignore_ascii_case(host) {
+            for f in self.folders(account_id)? {
+                self.reset_folder(f.id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The account's own SMTP server; `None` falls back to the default for its IMAP server.
     pub fn set_smtp_server(&self, account_id: i64, server: Option<(&str, u16)>) -> Result<()> {
         self.db().execute(
@@ -3188,6 +3201,12 @@ impl Store {
     /// Leave `addr` out of the address suggestions from now on.
     pub fn forget_address(&self, addr: &str) -> Result<()> {
         self.db().execute("INSERT OR IGNORE INTO forgotten_addresses (addr) VALUES (?1)", [addr.trim().to_ascii_lowercase()])?;
+        Ok(())
+    }
+
+    /// Suggest `addr` again.
+    pub fn unforget_address(&self, addr: &str) -> Result<()> {
+        self.db().execute("DELETE FROM forgotten_addresses WHERE addr=?1", [addr.trim().to_ascii_lowercase()])?;
         Ok(())
     }
 

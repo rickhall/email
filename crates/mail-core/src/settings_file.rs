@@ -128,49 +128,31 @@ pub struct TagSettings {
     pub color: String,
 }
 
-/// What importing a file would do, for the user to confirm.
+/// What importing a file would do, for the user to tick: each account, new here or to
+/// overwrite, and the settings as a whole. Ticked, the file's replace what's here.
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub made: i64,
     pub app: String,
-    /// Accounts to add, each to sign in to.
-    pub add: Vec<NewAccount>,
-    /// Accounts already here whose settings differ: what "Use these" would change.
-    pub changes: Vec<AccountChanges>,
-    /// App-wide settings that differ: what "Use these" would change.
-    pub app_changes: Vec<Change>,
-    /// The window's options (their keys) that differ; it names them.
-    pub ui_changes: Vec<String>,
-    /// Added either way (nothing here is replaced or removed): "2 signatures", "5 picture rules"…
-    pub additions: Vec<String>,
+    pub accounts: Vec<PreviewAccount>,
     pub own_google_client: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct NewAccount {
+pub struct PreviewAccount {
     pub email: String,
+    /// Not here yet: added, to sign in to. Else its settings are overwritten.
+    pub new: bool,
     /// "Password", "Microsoft sign-in", "Google sign-in".
     pub sign_in: String,
-    /// "imap.example.com:993, smtp.example.com:465": shown in full, as a file from someone
-    /// else could point an account at their server.
+    /// "imap.example.com:993, smtp.example.com:465", for a new one: shown in full, as a file
+    /// from someone else could point an account at their server.
     pub servers: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountChanges {
-    pub email: String,
-    pub changes: Vec<Change>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Change {
-    pub what: String,
-    pub here: String,
-    pub file: String,
+    /// For one here, what overwriting it means beyond its settings: "Its mail is downloaded
+    /// again from mail.example.net:993", "It signs in with Microsoft: asks for it again".
+    pub notes: Vec<String>,
 }
 
 /// What an import did.
@@ -308,10 +290,6 @@ fn local_account<'a>(accounts: &'a [Account], email: &str) -> Option<&'a Account
     accounts.iter().find(|a| a.email.eq_ignore_ascii_case(email))
 }
 
-fn shown(v: &Option<String>) -> String {
-    v.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "(none)".into())
-}
-
 fn servers_shown(s: &Servers) -> String {
     let mut out = format!("{}:{}", s.imap_host, s.imap_port);
     if let Some(h) = &s.smtp_host {
@@ -320,107 +298,138 @@ fn servers_shown(s: &Servers) -> String {
     out
 }
 
-/// What importing `file` here would do, with the window's options as they are (`ui_now`).
-pub fn preview(store: &Store, file: &SettingsFile, ui_now: &Map<String, Value>) -> Result<Preview> {
-    let here = export(store, ui_now.clone(), false, 0)?;
+/// What importing `file` here would do.
+pub fn preview(store: &Store, file: &SettingsFile) -> Result<Preview> {
     let accounts = store.accounts()?;
-    let mut p = Preview { made: file.made, app: file.app.clone(), own_google_client: file.own_google_client, ..Default::default() };
-    for a in &file.accounts {
-        let Some(local) = local_account(&accounts, &a.email) else {
-            p.add.push(NewAccount { email: a.email.clone(), sign_in: sign_in_label(&a.provider, &a.sign_in), servers: a.servers.as_ref().map(servers_shown) });
-            continue;
-        };
-        let Some(mine) = here.accounts.iter().find(|h| h.email.eq_ignore_ascii_case(&local.email)) else { continue };
-        let mut changes = Vec::new();
-        let mut differ = |what: &str, here: String, file: String| {
-            if here != file {
-                changes.push(Change { what: what.into(), here, file });
-            }
-        };
-        differ("Sender name", mine.sender_name.clone(), a.sender_name.clone());
-        differ("Nickname", shown(&mine.nickname), shown(&a.nickname));
-        differ("Marker letter", shown(&mine.mark_letter), shown(&a.mark_letter));
-        differ("Marker color", shown(&mine.mark_color), shown(&a.mark_color));
-        differ("Offline", on_off(mine.offline), on_off(a.offline));
-        differ("Signature for new messages", shown(&mine.new_signature), shown(&a.new_signature));
-        differ("Signature for replies", shown(&mine.reply_signature), shown(&a.reply_signature));
-        let added: Vec<&str> = a
-            .send_as
+    Ok(Preview {
+        made: file.made,
+        app: file.app.clone(),
+        accounts: file
+            .accounts
             .iter()
-            .filter(|s| !mine.send_as.iter().any(|m| m.email.eq_ignore_ascii_case(&s.email)))
-            .map(|s| s.email.as_str())
-            .collect();
-        if !added.is_empty() {
-            p.additions.push(format!("Send-as addresses for {}: {}", a.email, added.join(", ")));
-        }
-        if !changes.is_empty() {
-            p.changes.push(AccountChanges { email: a.email.clone(), changes });
-        }
+            .map(|a| {
+                let here = local_account(&accounts, &a.email);
+                let mut notes = Vec::new();
+                if let Some(l) = here {
+                    if let Some(sv) = &a.servers {
+                        let now = Servers { imap_host: l.imap_host.clone(), imap_port: l.imap_port, smtp_host: l.smtp_host.clone(), smtp_port: l.smtp_port };
+                        if !sv.imap_host.eq_ignore_ascii_case(&l.imap_host) {
+                            notes.push(format!("Its mail is downloaded again, from {}", servers_shown(sv)));
+                        } else if servers_shown(sv) != servers_shown(&now) {
+                            notes.push(format!("Servers: {}", servers_shown(sv)));
+                        }
+                    }
+                    if auth_name(l.auth) != a.sign_in {
+                        notes.push(format!("It signs in another way ({}): asks for it again", sign_in_label(&a.provider, &a.sign_in)));
+                    }
+                }
+                PreviewAccount {
+                    email: a.email.clone(),
+                    new: here.is_none(),
+                    sign_in: sign_in_label(&a.provider, &a.sign_in),
+                    servers: if here.is_none() { a.servers.as_ref().map(servers_shown) } else { None },
+                    notes,
+                }
+            })
+            .collect(),
+        own_google_client: file.own_google_client,
+    })
+}
+
+/// What a file holds, for the message that carries it to say (a copy filed away says which
+/// settings it has).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub accounts: Vec<String>,
+    pub signatures: usize,
+    pub tags: usize,
+    pub picture_rules: usize,
+}
+
+pub fn summary(file: &SettingsFile) -> Summary {
+    Summary {
+        accounts: file.accounts.iter().map(|a| a.email.clone()).collect(),
+        signatures: file.signatures.len(),
+        tags: file.tags.len(),
+        picture_rules: file.picture_rules.len(),
     }
-    // Signatures: by name; one missing here is added either way, one that differs is a change.
-    let new_sigs = file.signatures.iter().filter(|s| !here.signatures.iter().any(|h| h.name == s.name)).count();
-    if new_sigs > 0 {
-        p.additions.push(count(new_sigs, "signature"));
+}
+
+/// How an account in the file connects: its servers and how it signs in.
+struct Connection {
+    provider: Provider,
+    auth: AuthKind,
+    host: String,
+    port: u16,
+    smtp: Option<(String, u16)>,
+}
+
+impl Connection {
+    /// Whether account `l`, here, connects otherwise.
+    fn differs(&self, l: &Account) -> bool {
+        let smtp_here = l.smtp_host.clone().map(|h| (h, l.smtp_port.unwrap_or(465)));
+        !l.imap_host.eq_ignore_ascii_case(&self.host) || l.imap_port != self.port || l.auth != self.auth || smtp_here != self.smtp
     }
-    for s in &file.signatures {
-        if here.signatures.iter().any(|h| h.name == s.name && h.html != s.html) {
-            p.app_changes.push(Change { what: format!("Signature \"{}\"", s.name), here: "as it is here".into(), file: "as in the file".into() });
-        }
-    }
-    let new_tags = file.tags.iter().filter(|t| !here.tags.iter().any(|h| h.keyword == t.keyword)).count();
-    if new_tags > 0 {
-        p.additions.push(count(new_tags, "tag"));
-    }
-    for t in &file.tags {
-        if let Some(h) = here.tags.iter().find(|h| h.keyword == t.keyword && (h.name != t.name || h.color != t.color)) {
-            p.app_changes.push(Change { what: format!("Tag {}", h.name), here: format!("{} {}", h.name, h.color), file: format!("{} {}", t.name, t.color) });
-        }
-    }
-    let new_rules = file.picture_rules.iter().filter(|r| !here.picture_rules.contains(r)).count();
-    if new_rules > 0 {
-        p.additions.push(count(new_rules, "picture rule"));
-    }
-    let new_forgotten = file.forgotten_addresses.iter().filter(|r| !here.forgotten_addresses.contains(r)).count();
-    if new_forgotten > 0 {
-        p.additions.push(count(new_forgotten, "forgotten address"));
-    }
-    for (key, label) in [("domain_rules", "Rules for everyone at a domain"), ("http_pictures", "Pictures over plain http"), ("attachment_search", "Search inside attachments")] {
-        if let (Some(&f), Some(&h)) = (file.choices.get(key), here.choices.get(key)) {
-            if f != h {
-                p.app_changes.push(Change { what: label.into(), here: on_off(h), file: on_off(f) });
+}
+
+fn connection(a: &AccountSettings) -> Result<Connection> {
+    let provider = Provider::parse(&a.provider);
+    let auth = parse_auth(&a.sign_in)?;
+    let (host, port) = match (provider, &a.servers) {
+        (Provider::Gmail, _) => ("imap.gmail.com".to_string(), 993),
+        (Provider::Outlook, _) => ("outlook.office365.com".to_string(), 993),
+        (Provider::Imap, Some(s)) => (s.imap_host.clone(), s.imap_port),
+        (Provider::Imap, None) => bail!("The account {} in this settings file has no mail server.", a.email),
+    };
+    let smtp = match (provider, auth, &a.servers) {
+        (Provider::Outlook, AuthKind::Microsoft, _) => Some(crate::oauth::microsoft_smtp(&a.email)).map(|(h, p)| (h.to_string(), p)),
+        (Provider::Imap, _, Some(Servers { smtp_host: Some(h), smtp_port, .. })) => Some((h.clone(), smtp_port.unwrap_or(465))),
+        _ => None,
+    };
+    Ok(Connection { provider, auth, host, port, smtp })
+}
+
+/// The accounts here, of those in `ticked`, that `apply` would point at other servers or sign in
+/// otherwise: their sync stops first and starts again after.
+pub fn reconnecting(store: &Store, file: &SettingsFile, ticked: &[String]) -> Result<Vec<i64>> {
+    let accounts = store.accounts()?;
+    let mut out = Vec::new();
+    for a in file.accounts.iter().filter(|a| ticked.iter().any(|e| e.eq_ignore_ascii_case(&a.email))) {
+        if let Some(l) = local_account(&accounts, &a.email) {
+            if connection(a)?.differs(l) {
+                out.push(l.id);
             }
         }
     }
-    p.ui_changes = file.ui.iter().filter(|(k, v)| ui_now.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
-    Ok(p)
+    Ok(out)
 }
 
-fn on_off(b: bool) -> String {
-    if b { "On" } else { "Off" }.into()
-}
-
-fn count(n: usize, what: &str) -> String {
-    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
-}
-
-/// Take `file` in. Nothing is removed. Accounts not here are added; those here keep their
-/// settings with `keep_accounts`, else take the file's (send-as addresses missing here are
-/// added either way). Likewise app-wide with `keep_app`: signatures, tags, picture rules and
-/// forgotten addresses missing here are added either way; with it, nothing here changes.
-pub fn apply(store: &Store, file: &SettingsFile, keep_accounts: bool, keep_app: bool, ui_now: &Map<String, Value>) -> Result<Applied> {
+/// Take `file` in, as ticked in the preview. Each account in `ticked` (by address) is added, or
+/// overwritten: everything the file has for it replaces what's here, servers, how it signs in and
+/// send-as addresses included (its sign-in itself and its mail stay, the mail synced again from
+/// the start if its server is another). With `settings`, the rest (signatures, tags, picture
+/// rules, the Privacy choices and forgotten addresses, the window's options) becomes the file's,
+/// what isn't in it removed. What isn't ticked stays as it is.
+pub fn apply(store: &Store, file: &SettingsFile, ticked: &[String], settings: bool) -> Result<Applied> {
     let mut applied = Applied::default();
 
     // Signatures first: accounts and send-as addresses name them.
-    let local = store.signatures()?;
-    for s in &file.signatures {
-        match local.signatures.iter().find(|l| l.name == s.name) {
-            None => {
-                store.save_signature(None, &s.name, &s.html)?;
+    if settings {
+        let local = store.signatures()?;
+        for s in &file.signatures {
+            match local.signatures.iter().find(|l| l.name == s.name) {
+                None => {
+                    store.save_signature(None, &s.name, &s.html)?;
+                }
+                Some(l) if l.html != s.html => {
+                    store.save_signature(Some(l.id), &s.name, &s.html)?;
+                }
+                Some(_) => {}
             }
-            Some(l) if !keep_app && l.html != s.html => {
-                store.save_signature(Some(l.id), &s.name, &s.html)?;
-            }
-            Some(_) => {}
+        }
+        for l in local.signatures.iter().filter(|l| !file.signatures.iter().any(|s| s.name == l.name)) {
+            store.delete_signature(l.id)?;
         }
     }
     let sigs = store.signatures()?.signatures;
@@ -432,20 +441,27 @@ pub fn apply(store: &Store, file: &SettingsFile, keep_accounts: bool, keep_app: 
         Some(_) => sig_id(name),
     };
 
-    let tags = store.tags()?;
-    for t in &file.tags {
-        let here = tags.iter().find(|h| h.keyword == t.keyword && h.defined);
-        if here.is_none() || !keep_app {
+    if settings {
+        for t in &file.tags {
             store.set_tag(Some(&t.keyword), &t.name, &t.color)?;
         }
-    }
-    for r in &file.picture_rules {
-        store.set_remote_sender(r, true)?;
-    }
-    for a in &file.forgotten_addresses {
-        store.forget_address(a)?;
-    }
-    if !keep_app {
+        for t in store.tags()?.into_iter().filter(|t| t.defined && !file.tags.iter().any(|f| f.keyword == t.keyword)) {
+            store.delete_tag(&t.keyword)?;
+        }
+        let rules = store.remote_senders()?;
+        for r in &file.picture_rules {
+            store.set_remote_sender(r, true)?;
+        }
+        for r in rules.iter().filter(|r| !file.picture_rules.iter().any(|f| f.eq_ignore_ascii_case(r))) {
+            store.set_remote_sender(r, false)?;
+        }
+        let forgotten = store.forgotten_addresses()?;
+        for a in &file.forgotten_addresses {
+            store.forget_address(a)?;
+        }
+        for a in forgotten.iter().filter(|a| !file.forgotten_addresses.iter().any(|f| f.eq_ignore_ascii_case(a))) {
+            store.unforget_address(a)?;
+        }
         for (key, default) in CHOICES {
             if let Some(&on) = file.choices.get(key) {
                 if store.choice(key, default)? != on {
@@ -457,45 +473,46 @@ pub fn apply(store: &Store, file: &SettingsFile, keep_accounts: bool, keep_app: 
                 }
             }
         }
+        applied.ui = file.ui.clone();
     }
 
     let accounts = store.accounts()?;
     let identities = store.identities()?;
     for a in &file.accounts {
-        let (id, fresh) = match local_account(&accounts, &a.email) {
-            Some(l) => (l.id, false),
-            None => {
-                let provider = Provider::parse(&a.provider);
-                let auth = parse_auth(&a.sign_in)?;
-                let (host, port) = match (provider, &a.servers) {
-                    (Provider::Gmail, _) => ("imap.gmail.com".to_string(), 993),
-                    (Provider::Outlook, _) => ("outlook.office365.com".to_string(), 993),
-                    (Provider::Imap, Some(s)) => (s.imap_host.clone(), s.imap_port),
-                    (Provider::Imap, None) => bail!("The account {} in this settings file has no mail server.", a.email),
-                };
-                let added = store.insert_account(&a.email, &a.sender_name, provider, &host, port)?;
-                store.set_account_auth(added.id, auth)?;
-                match (provider, auth, &a.servers) {
-                    (Provider::Outlook, AuthKind::Microsoft, _) => store.set_smtp_server(added.id, Some(crate::oauth::microsoft_smtp(&a.email)))?,
-                    (Provider::Imap, _, Some(Servers { smtp_host: Some(h), smtp_port, .. })) => store.set_smtp_server(added.id, Some((h.as_str(), smtp_port.unwrap_or(465))))?,
-                    _ => {}
+        if !ticked.iter().any(|e| e.eq_ignore_ascii_case(&a.email)) {
+            continue;
+        }
+        let c = connection(a)?;
+        let smtp = c.smtp.as_ref().map(|(h, p)| (h.as_str(), *p));
+        let id = match local_account(&accounts, &a.email) {
+            // Overwritten: its servers and how it signs in too (`reconnecting`).
+            Some(l) => {
+                if c.differs(l) {
+                    store.set_imap_server(l.id, &c.host, c.port)?;
+                    store.set_account_auth(l.id, c.auth)?;
+                    store.set_smtp_server(l.id, smtp)?;
                 }
+                l.id
+            }
+            None => {
+                let added = store.insert_account(&a.email, &a.sender_name, c.provider, &c.host, c.port)?;
+                store.set_account_auth(added.id, c.auth)?;
+                store.set_smtp_server(added.id, smtp)?;
                 applied.added.push(added.id);
-                (added.id, true)
+                added.id
             }
         };
-        if fresh || !keep_accounts {
-            store.set_display_name(id, &a.sender_name)?;
-            store.set_account_nickname(id, a.nickname.as_deref())?;
-            store.set_account_mark(id, a.mark_letter.as_deref(), a.mark_color.as_deref())?;
-            store.set_keep_attachments(id, a.offline)?;
-            store.set_signature_defaults(id, sig_id(&a.new_signature), sig_id(&a.reply_signature))?;
+        store.set_display_name(id, &a.sender_name)?;
+        store.set_account_nickname(id, a.nickname.as_deref())?;
+        store.set_account_mark(id, a.mark_letter.as_deref(), a.mark_color.as_deref())?;
+        store.set_keep_attachments(id, a.offline)?;
+        store.set_signature_defaults(id, sig_id(&a.new_signature), sig_id(&a.reply_signature))?;
+        // Its send-as addresses: the file's, and only those.
+        for i in identities.iter().filter(|i| i.account_id == id && !a.send_as.iter().any(|s| s.email.eq_ignore_ascii_case(&i.email))) {
+            store.delete_identity(i.id)?;
         }
         for s in &a.send_as {
             let here = identities.iter().find(|i| i.account_id == id && i.email.eq_ignore_ascii_case(&s.email));
-            if here.is_some() && keep_accounts && !fresh {
-                continue;
-            }
             store.save_identity(&crate::identities::Identity {
                 id: here.map(|i| i.id).unwrap_or(0),
                 account_id: id,
@@ -507,19 +524,13 @@ pub fn apply(store: &Store, file: &SettingsFile, keep_accounts: bool, keep_app: 
             })?;
         }
     }
-
-    applied.ui = file
-        .ui
-        .iter()
-        .filter(|(k, _)| !keep_app || !ui_now.contains_key(*k))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
     Ok(applied)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::ListedFolder;
     use serde_json::json;
 
     /// A store of its own in the temp folder (each call a new one).
@@ -529,6 +540,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mail-core-settings-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Store::open(&dir).unwrap(), dir)
+    }
+
+    /// Every account in `file`, all ticked as the preview starts.
+    fn all(file: &SettingsFile) -> Vec<String> {
+        file.accounts.iter().map(|a| a.email.clone()).collect()
     }
 
     /// John's setup: a Gmail account, a Microsoft one and one on his own server, a signature,
@@ -593,20 +609,17 @@ mod tests {
         let (s, _d) = johns();
         let file = round_trip(&export(&s, ui(), false, 1).unwrap());
         let (fresh, _d2) = store();
-        let p = preview(&fresh, &file, &Map::new()).unwrap();
-        assert_eq!(p.add.iter().map(|a| (a.email.as_str(), a.sign_in.as_str())).collect::<Vec<_>>(), [
-            ("john.doe@example.com", "Google sign-in"),
-            ("john@example.net", "Microsoft sign-in"),
-            ("jd@example.org", "Password"),
+        let p = preview(&fresh, &file).unwrap();
+        assert_eq!(p.accounts.iter().map(|a| (a.email.as_str(), a.new, a.sign_in.as_str())).collect::<Vec<_>>(), [
+            ("john.doe@example.com", true, "Google sign-in"),
+            ("john@example.net", true, "Microsoft sign-in"),
+            ("jd@example.org", true, "Password"),
         ]);
-        assert_eq!(p.add[2].servers.as_deref(), Some("mail.example.org:993, mail.example.org:587"));
-        assert!(p.changes.is_empty());
-        // The defaults here are choices too: the file's differ.
-        assert_eq!(p.app_changes, [Change { what: "Rules for everyone at a domain".into(), here: "Off".into(), file: "On".into() }]);
+        assert_eq!(p.accounts[2].servers.as_deref(), Some("mail.example.org:993, mail.example.org:587"));
 
-        let done = apply(&fresh, &file, true, false, &Map::new()).unwrap();
+        let done = apply(&fresh, &file, &all(&file), true).unwrap();
         assert_eq!(done.added.len(), 3);
-        assert_eq!(done.ui, ui(), "the window's options, none set there yet");
+        assert_eq!(done.ui, ui());
         let accounts = fresh.accounts().unwrap();
         let g = accounts.iter().find(|a| a.email == "john.doe@example.com").unwrap();
         assert_eq!((g.imap_host.as_str(), g.auth, g.nickname.as_deref(), g.mark_letter.as_deref()), ("imap.gmail.com", AuthKind::Google, Some("Home"), Some("H")));
@@ -615,53 +628,146 @@ mod tests {
         let o = accounts.iter().find(|a| a.email == "jd@example.org").unwrap();
         assert_eq!((o.imap_host.as_str(), o.smtp_port), ("mail.example.org", Some(587)));
         assert!(fresh.keeps_attachments(o.id).unwrap());
-        // The same again here: nothing left to add or change.
+        // Set up the same: the file it makes is the one it took in.
         let again = export(&fresh, ui(), false, 1).unwrap();
-        let p = preview(&fresh, &again, &ui()).unwrap();
-        assert_eq!(p, Preview { made: 1, app: again.app.clone(), ..Default::default() });
-        assert_eq!(fresh.identities().unwrap()[0].new_signature_id, Some(0), "send as: no signature, as there");
-        assert!(fresh.domain_rules().unwrap());
-        assert_eq!(fresh.remote_senders().unwrap(), ["news@example.com"]);
+        assert_eq!(again, file);
+        // And the preview there: every account to overwrite, no servers shown.
+        let p = preview(&fresh, &again).unwrap();
+        assert!(p.accounts.iter().all(|a| !a.new && a.servers.is_none()), "{p:?}");
     }
 
     #[test]
-    fn keep_what_is_here_or_use_the_files_and_nothing_is_removed() {
+    fn ticked_becomes_the_files_and_unticked_stays_as_it_is() {
         let (s, _d) = johns();
         let file = export(&s, ui(), false, 1).unwrap();
-        // This install: the Gmail account with another nickname, its own signature text and
-        // an account the file doesn't have.
-        let (here, _d2) = store();
-        let g = here.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
-        here.set_account_auth(g.id, AuthKind::Google).unwrap();
-        here.set_account_nickname(g.id, Some("Personal")).unwrap();
-        here.save_signature(None, "Work", "<p>Old</p>").unwrap();
-        here.insert_account("jane.doe@example.com", "Jane Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
-        let mine = json!({ "ui.theme": "light" }).as_object().unwrap().clone();
-
-        let p = preview(&here, &file, &mine).unwrap();
-        let gmail = p.changes.iter().find(|c| c.email == "john.doe@example.com").unwrap();
-        assert!(gmail.changes.contains(&Change { what: "Nickname".into(), here: "Personal".into(), file: "Home".into() }), "{gmail:?}");
-        assert_eq!(p.app_changes.iter().map(|c| c.what.as_str()).collect::<Vec<_>>(), ["Signature \"Work\"", "Rules for everyone at a domain"]);
-        assert_eq!(p.ui_changes, ["ui.keyPreset", "ui.theme"]);
-
-        // Keep what's here: the nickname, the signature and the theme stay; what's missing comes.
-        let done = apply(&here, &file, true, true, &mine).unwrap();
-        assert_eq!(done.ui, json!({ "ui.keyPreset": "thunderbird" }).as_object().unwrap().clone());
+        // This install: the Gmail account with another nickname and a send-as address of its
+        // own, the signature with other text and one more, a tag, a picture rule and a forgotten
+        // address the file doesn't have, and an account it doesn't have.
+        let setup = || {
+            let (here, d) = store();
+            let g = here.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+            here.set_account_auth(g.id, AuthKind::Google).unwrap();
+            here.set_account_nickname(g.id, Some("Personal")).unwrap();
+            here.save_identity(&crate::identities::Identity {
+                id: 0,
+                account_id: g.id,
+                email: "jd@example.com".into(),
+                name: "J".into(),
+                new_signature_id: None,
+                reply_signature_id: None,
+                is_default: false,
+            })
+            .unwrap();
+            here.save_signature(None, "Work", "<p>Old</p>").unwrap();
+            here.save_signature(None, "Short", "<p>J</p>").unwrap();
+            here.set_tag(None, "Later", "#007aff").unwrap();
+            here.set_remote_sender("@example.net", true).unwrap();
+            here.forget_address("old@example.com").unwrap();
+            here.insert_account("jane.doe@example.com", "Jane Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+            (here, d)
+        };
         let nick = |st: &Store| st.accounts().unwrap().into_iter().find(|a| a.email == "john.doe@example.com").unwrap().nickname;
+        let sends_as = |st: &Store| st.identities().unwrap().into_iter().map(|i| i.email).collect::<Vec<_>>();
+        let sig_names = |st: &Store| st.signatures().unwrap().signatures.into_iter().map(|s| s.name).collect::<Vec<_>>();
+
+        // Nothing ticked: nothing changes.
+        let (here, _d2) = setup();
+        let p = preview(&here, &file).unwrap();
+        assert_eq!(p.accounts.iter().map(|a| a.new).collect::<Vec<_>>(), [false, true, true]);
+        assert!(p.accounts[0].notes.is_empty(), "the same servers and sign-in: {p:?}");
+        let tags_before = here.tags().unwrap();
+        let done = apply(&here, &file, &[], false).unwrap();
+        assert_eq!(done, Applied::default());
         assert_eq!(nick(&here).as_deref(), Some("Personal"));
-        assert_eq!(here.signatures().unwrap().signatures[0].html, "<p>Old</p>");
-        assert_eq!(here.identities().unwrap().len(), 1, "its send-as address, missing here, added");
+        assert_eq!(sends_as(&here), ["jd@example.com"]);
+        assert_eq!(sig_names(&here), ["Work", "Short"]);
+        assert_eq!(here.tags().unwrap(), tags_before);
+        assert_eq!(here.remote_senders().unwrap(), ["@example.net"]);
+        assert_eq!(here.forgotten_addresses().unwrap(), ["old@example.com"]);
+        assert_eq!(here.accounts().unwrap().len(), 2);
         assert!(!here.domain_rules().unwrap());
-        // Use these: the file's.
-        let done = apply(&here, &file, false, false, &mine).unwrap();
+
+        // The settings, not the accounts: the file's, what it hasn't removed; the account as it was.
+        let done = apply(&here, &file, &[], true).unwrap();
         assert_eq!(done.ui, ui());
-        assert_eq!(nick(&here).as_deref(), Some("Home"));
-        assert_eq!(here.signatures().unwrap().signatures.len(), 1, "replaced by name, not added again");
+        assert_eq!(nick(&here).as_deref(), Some("Personal"));
+        assert_eq!(sig_names(&here), ["Work"]);
         assert_eq!(here.signatures().unwrap().signatures[0].html, "<p>John Doe, Example Co.</p>");
+        let tag_names = |st: &Store| st.tags().unwrap().into_iter().filter(|t| t.defined).map(|t| t.name).collect::<Vec<_>>();
+        assert_eq!(tag_names(&here), tag_names(&s));
+        assert_eq!(here.remote_senders().unwrap(), ["news@example.com"]);
+        assert!(here.forgotten_addresses().unwrap().is_empty());
         assert!(here.domain_rules().unwrap());
-        // Nothing removed: Jane's account is still here.
+
+        // Everything: the account overwritten, its send-as addresses the file's; Jane's account stays.
+        let (here, _d3) = setup();
+        apply(&here, &file, &all(&file), true).unwrap();
+        assert_eq!(nick(&here).as_deref(), Some("Home"));
+        assert_eq!(sends_as(&here), ["john.doe+lists@example.com"]);
         assert!(here.accounts().unwrap().iter().any(|a| a.email == "jane.doe@example.com"));
         assert_eq!(here.accounts().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn an_account_overwritten_takes_the_files_servers_and_sign_in_its_mail_synced_again_only_from_another_host() {
+        let (s, _d) = johns();
+        let file = export(&s, Map::new(), false, 1).unwrap();
+        let (here, _d2) = store();
+        // The same host without its outgoing server; another host; another way to sign in.
+        let o = here.insert_account("jd@example.org", "J. Doe", Provider::Imap, "mail.example.org", 993).unwrap();
+        let m = here.insert_account("john@example.net", "John Doe", Provider::Outlook, "outlook.office365.com", 993).unwrap();
+        let g = here.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+        here.set_account_auth(g.id, AuthKind::Google).unwrap();
+        let inbox = |st: &Store, id| {
+            let lf = ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(crate::model::FolderRole::Inbox), selectable: true };
+            st.sync_folder_list(id, &[lf]).unwrap();
+            let f = st.folders(id).unwrap()[0].id;
+            st.set_folder_sync_state(f, &crate::store::FolderSyncState { uidvalidity: 7, top_uid: 40, ..Default::default() }).unwrap();
+            f
+        };
+        let o_inbox = inbox(&here, o.id);
+
+        let p = preview(&here, &file).unwrap();
+        let notes = |email: &str| p.accounts.iter().find(|a| a.email == email).unwrap().notes.clone();
+        assert_eq!(notes("jd@example.org"), ["Servers: mail.example.org:993, mail.example.org:587"]);
+        assert_eq!(notes("john@example.net"), ["It signs in another way (Microsoft sign-in): asks for it again"]);
+        assert!(notes("john.doe@example.com").is_empty());
+        let mut changing = reconnecting(&here, &file, &all(&file)).unwrap();
+        changing.sort();
+        assert_eq!(changing, [o.id, m.id]);
+        assert_eq!(reconnecting(&here, &file, &[]).unwrap(), Vec::<i64>::new(), "unticked: as it is");
+
+        apply(&here, &file, &all(&file), false).unwrap();
+        let acc = |id| here.accounts().unwrap().into_iter().find(|a| a.id == id).unwrap();
+        assert_eq!((acc(o.id).smtp_host.as_deref(), acc(o.id).smtp_port), (Some("mail.example.org"), Some(587)));
+        assert_eq!(here.folder_sync_state(o_inbox).unwrap().uidvalidity, 7, "the same host: its mail stays synced");
+        assert_eq!((acc(m.id).auth, acc(m.id).smtp_host.as_deref()), (AuthKind::Microsoft, Some("smtp.office365.com")));
+
+        // Another host: every folder synced again.
+        here.set_imap_server(o.id, "old.example.org", 993).unwrap();
+        let o_inbox = inbox(&here, o.id);
+        let p = preview(&here, &file).unwrap();
+        assert_eq!(p.accounts.iter().find(|a| a.email == "jd@example.org").unwrap().notes, ["Its mail is downloaded again, from mail.example.org:993, mail.example.org:587"]);
+        apply(&here, &file, &["jd@example.org".into()], false).unwrap();
+        assert_eq!(acc(o.id).imap_host, "mail.example.org");
+        assert_eq!(here.folder_sync_state(o_inbox).unwrap().uidvalidity, 0);
+    }
+
+    #[test]
+    fn an_account_unticked_in_the_preview_isnt_added_and_the_summary_names_them_all() {
+        let (s, _d) = johns();
+        let file = export(&s, Map::new(), false, 1).unwrap();
+        let sum = summary(&file);
+        assert_eq!(sum.accounts, ["john.doe@example.com", "john@example.net", "jd@example.org"]);
+        // (The tags: the standard ones every install has, and John's.)
+        let tags = s.tags().unwrap().into_iter().filter(|t| t.defined).count();
+        assert_eq!((sum.signatures, sum.tags, sum.picture_rules), (1, tags, 1));
+        let (fresh, _d2) = store();
+        let ticked = ["JOHN.DOE@example.com".to_string(), "jd@example.org".to_string()];
+        let done = apply(&fresh, &file, &ticked, true).unwrap();
+        assert_eq!(done.added.len(), 2);
+        let here: Vec<String> = fresh.accounts().unwrap().into_iter().map(|a| a.email).collect();
+        assert!(!here.contains(&"john@example.net".to_string()), "{here:?}");
     }
 
     #[test]

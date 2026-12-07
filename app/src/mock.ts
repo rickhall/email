@@ -2384,9 +2384,12 @@ export function createMockBackend(): Backend {
     },
     async settings_file() {
       await sleep(40);
-      return '/home/john/.local/share/dev.mailclient.desktop/settings/1/email-settings.json';
+      return {
+        path: '/home/john/.local/share/dev.mailclient.desktop/settings/1/email-settings.json',
+        summary: { accounts: accounts.filter((a) => a.sharedOf == null).map((a) => a.email), signatures: 1, tags: 6, pictureRules: 2 },
+      };
     },
-    async settings_offer({ id, ui }) {
+    async settings_offer({ id }) {
       await sleep(120);
       if (id === settingsSamples.theirs) {
         return {
@@ -2396,27 +2399,25 @@ export function createMockBackend(): Backend {
         };
       }
       if (id !== settingsSamples.mine) return null;
-      const g = accounts.find((a) => a.email === 'john.doe@example.com');
-      const added = accounts.some((a) => a.email === 'john.doe@example.net');
+      const here = (email: string) => accounts.some((a) => a.email === email);
       return {
         preview: {
           made: Date.UTC(2026, 11, 7, 15),
           app: '0.1.0',
-          add: added ? [] : [{ email: 'john.doe@example.net', signIn: 'Microsoft sign-in', servers: null }],
-          changes: g && g.nickname !== 'Home' ? [{ email: g.email, changes: [{ what: 'Nickname', here: g.nickname ?? '(none)', file: 'Home' }] }] : [],
-          appChanges: [],
-          uiChanges: Object.keys(SETTINGS_UI).filter((k) => JSON.stringify(ui[k]) !== JSON.stringify(SETTINGS_UI[k])),
-          additions: [],
+          accounts: [
+            { email: 'john.doe@example.com', new: !here('john.doe@example.com'), signIn: 'Google sign-in', servers: null, notes: [] },
+            { email: 'john.doe@example.net', new: !here('john.doe@example.net'), signIn: 'Microsoft sign-in', servers: null, notes: [] },
+          ],
           ownGoogleClient: false,
         },
         refused: null,
       };
     },
-    async settings_import({ id, keepAccounts, keepApp, ui }) {
+    async settings_import({ id, accounts: ticked, settings }) {
       await sleep(300);
       if (id !== settingsSamples.mine) throw 'This message has no settings to import.';
       const added: number[] = [];
-      if (!accounts.some((a) => a.email === 'john.doe@example.net')) {
+      if (!accounts.some((a) => a.email === 'john.doe@example.net') && ticked.includes('john.doe@example.net')) {
         const acc = createAccount('john.doe@example.net', 'John Doe', 'outlook', SMALL_FOLDERS);
         acc.auth = 'microsoft';
         setStatus(acc.id, 'auth', null, 0, 0, 'No saved sign-in for this account.');
@@ -2424,12 +2425,11 @@ export function createMockBackend(): Backend {
         emit('folders-changed', { accountId: acc.id });
       }
       const g = accounts.find((a) => a.email === 'john.doe@example.com');
-      if (g && !keepAccounts) {
+      if (g && ticked.includes('john.doe@example.com')) {
         g.nickname = 'Home';
         emit('folders-changed', { accountId: g.id });
       }
-      const take = Object.fromEntries(Object.entries(SETTINGS_UI).filter(([k]) => !keepApp || !(k in ui)));
-      return { added, ui: take };
+      return { added, ui: settings ? { ...SETTINGS_UI } : {} };
     },
     async http_pictures() {
       await sleep(3);

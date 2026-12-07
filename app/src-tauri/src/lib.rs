@@ -179,9 +179,9 @@ async fn set_http_pictures(core: State<'_, Arc<Core>>, on: bool) -> Res<()> {
     core.set_http_pictures(on).map_err(err)
 }
 
-/// The settings, with the window's options `ui`, in a file to attach: its path (#94).
+/// The settings, with the window's options `ui`, in a file to attach: its path and what it holds (#94).
 #[tauri::command]
-async fn settings_file(core: State<'_, Arc<Core>>, ui: serde_json::Map<String, serde_json::Value>) -> Res<String> {
+async fn settings_file(core: State<'_, Arc<Core>>, ui: serde_json::Map<String, serde_json::Value>) -> Res<mail_core::SettingsSaved> {
     core.settings_file(ui).map_err(err)
 }
 
@@ -190,20 +190,18 @@ async fn settings_file(core: State<'_, Arc<Core>>, ui: serde_json::Map<String, s
 async fn settings_offer(
     core: State<'_, Arc<Core>>,
     id: i64,
-    ui: serde_json::Map<String, serde_json::Value>,
 ) -> Res<Option<mail_core::SettingsOffer>> {
-    core.settings_offer(id, ui).await.map_err(err)
+    core.settings_offer(id).await.map_err(err)
 }
 
 #[tauri::command]
 async fn settings_import(
     core: State<'_, Arc<Core>>,
     id: i64,
-    keep_accounts: bool,
-    keep_app: bool,
-    ui: serde_json::Map<String, serde_json::Value>,
+    accounts: Vec<String>,
+    settings: bool,
 ) -> Res<mail_core::settings_file::Applied> {
-    core.settings_import(id, keep_accounts, keep_app, ui).await.map_err(err)
+    core.settings_import(id, accounts, settings).await.map_err(err)
 }
 
 #[tauri::command]

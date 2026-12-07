@@ -33,6 +33,7 @@ import type {
   SearchField,
   Signatures,
   SettingsApplied,
+  SettingsSaved,
   SettingsOffer,
   Identity,
   SenderPage,
@@ -396,12 +397,13 @@ export const api = {
   /** Whether "Always load…" can cover everyone at a domain (Settings › General › Privacy). */
   domainRules: (): Promise<boolean> => call('domain_rules', undefined),
   setDomainRules: (on: boolean): Promise<void> => call('set_domain_rules', { on }),
-  /** Whether a picture that only loads over plain http may be fetched that way. */
   /** The settings, with the window's options, in a file to attach: its path (#94). */
-  settingsFile: (ui: Record<string, unknown>): Promise<string> => call('settings_file', { ui }),
-  settingsOffer: (id: number, ui: Record<string, unknown>): Promise<SettingsOffer | null> => call('settings_offer', { id, ui }),
-  settingsImport: (id: number, keepAccounts: boolean, keepApp: boolean, ui: Record<string, unknown>): Promise<SettingsApplied> =>
-    call('settings_import', { id, keepAccounts, keepApp, ui }),
+  settingsFile: (ui: Record<string, unknown>): Promise<SettingsSaved> => call('settings_file', { ui }),
+  settingsOffer: (id: number): Promise<SettingsOffer | null> => call('settings_offer', { id }),
+  /** `accounts`: those ticked in the preview, added or overwritten; `settings`: the rest too. */
+  settingsImport: (id: number, accounts: string[], settings: boolean): Promise<SettingsApplied> =>
+    call('settings_import', { id, accounts, settings }),
+  /** Whether a picture that only loads over plain http may be fetched that way. */
   httpPictures: (): Promise<boolean> => call('http_pictures', undefined),
   setHttpPictures: (on: boolean): Promise<void> => call('set_http_pictures', { on }),
   /** Whether search reads the text in attachments (PDFs, plain-text files). */

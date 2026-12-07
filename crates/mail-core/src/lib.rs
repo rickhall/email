@@ -2780,24 +2780,25 @@ impl Core {
 
     // ---- settings in a message the user sends themselves (`settings_file`, #94) ------------
 
-    /// Write the settings, with the window's own options `ui`, to a file to attach: its path.
-    /// In a folder of its own per export, in the data folder, so a draft keeps it.
-    pub fn settings_file(&self, ui: serde_json::Map<String, serde_json::Value>) -> Result<String> {
+    /// Write the settings, with the window's own options `ui`, to a file to attach: its path,
+    /// and what it holds (for the message to say). In a folder of its own per export, in the
+    /// data folder, so a draft keeps it.
+    pub fn settings_file(&self, ui: serde_json::Map<String, serde_json::Value>) -> Result<SettingsSaved> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
         let file = settings_file::export(&self.store, ui, self.own_google_client().is_some(), now)?;
         let dir = self.store.dir().join("settings").join(now.to_string());
         std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
         let path = dir.join(settings_file::FILE_NAME);
         std::fs::write(&path, serde_json::to_vec_pretty(&file)?).with_context(|| format!("writing {}", path.display()))?;
-        Ok(path.to_string_lossy().into_owned())
+        Ok(SettingsSaved { path: path.to_string_lossy().into_owned(), summary: settings_file::summary(&file) })
     }
 
-    /// Message `id`'s settings, if it carries them, and what importing them here would do (the
-    /// window's options as they are: `ui_now`); or why they can't be imported.
-    pub async fn settings_offer(&self, id: i64, ui_now: serde_json::Map<String, serde_json::Value>) -> Result<Option<SettingsOffer>> {
+    /// Message `id`'s settings, if it carries them, and what importing them here would do; or
+    /// why they can't be imported.
+    pub async fn settings_offer(&self, id: i64) -> Result<Option<SettingsOffer>> {
         Ok(match self.settings_in(id).await {
             Ok(None) => None,
-            Ok(Some(file)) => Some(SettingsOffer { preview: Some(settings_file::preview(&self.store, &file, &ui_now)?), refused: None }),
+            Ok(Some(file)) => Some(SettingsOffer { preview: Some(settings_file::preview(&self.store, &file)?), refused: None }),
             Err(e) => Some(SettingsOffer { preview: None, refused: Some(format!("{e:#}")) }),
         })
     }
@@ -2807,16 +2808,24 @@ impl Core {
     pub async fn settings_import(
         &self,
         id: i64,
-        keep_accounts: bool,
-        keep_app: bool,
-        ui_now: serde_json::Map<String, serde_json::Value>,
+        accounts: Vec<String>,
+        settings: bool,
     ) -> Result<settings_file::Applied> {
         let file = self.settings_in(id).await?.ok_or_else(|| anyhow!("This message has no settings to import."))?;
-        let applied = {
+        let (applied, again) = {
             let _turn = self.accounts_change.lock().unwrap();
-            settings_file::apply(&self.store, &file, keep_accounts, keep_app, &ui_now)?
+            // An account pointed at other servers, or signing in otherwise: its sync stops
+            // first, so nothing it's doing lands after its folders are reset.
+            let again = settings_file::reconnecting(&self.store, &file, &accounts)?;
+            for id in &again {
+                if let Some(old) = self.running.lock().unwrap().remove(id) {
+                    old.stop();
+                }
+                self.needs_password.lock().unwrap().remove(id);
+            }
+            (settings_file::apply(&self.store, &file, &accounts, settings)?, again)
         };
-        for &account_id in &applied.added {
+        for &account_id in applied.added.iter().chain(&again) {
             let account = self.account(account_id)?;
             if let Err(e) = self.start_account(account.clone()) {
                 tracing::info!(account = account.email, "imported; waiting for its sign-in: {e:#}");
@@ -3048,6 +3057,14 @@ async fn folder_reply(rx: tokio::sync::oneshot::Receiver<Result<sync::FolderDone
 pub struct PendingActions {
     pub account_id: i64,
     pub commands: u32,
+}
+
+/// Settings written to attach (`Core::settings_file`): where, and what they hold.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsSaved {
+    pub path: String,
+    pub summary: settings_file::Summary,
 }
 
 /// A message's settings (`Core::settings_offer`): what importing them would do, or why they
@@ -3409,20 +3426,19 @@ mod settings_offer_tests {
         let vouched = deliver(&core, gmail.id, g_inbox, 1, "john.doe@example.com", pass, &file);
         let not_vouched = deliver(&core, gmail.id, g_inbox, 2, "john.doe@example.com", "", &file);
         let someone = deliver(&core, own.id, inbox, 3, "jane.doe@example.org", "", &file);
-        let ui = serde_json::Map::new;
-
         for id in [in_inbox, not_vouched, someone] {
-            let offer = core.settings_offer(id, ui()).await.unwrap().expect("it has settings");
+            let offer = core.settings_offer(id).await.unwrap().expect("it has settings");
             assert!(offer.preview.is_none(), "{id}");
             assert!(offer.refused.unwrap().contains("Sent folder"), "{id}");
-            assert!(core.settings_import(id, true, true, ui()).await.is_err(), "{id}");
+            assert!(core.settings_import(id, vec![], true).await.is_err(), "{id}");
         }
         for id in [in_sent, vouched] {
-            let p = core.settings_offer(id, ui()).await.unwrap().unwrap().preview.expect("offered");
-            assert_eq!(p.add.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["john@example.net"], "{id}");
+            let p = core.settings_offer(id).await.unwrap().unwrap().preview.expect("offered");
+            let new: Vec<_> = p.accounts.iter().filter(|a| a.new).map(|a| a.email.as_str()).collect();
+            assert_eq!(new, ["john@example.net"], "{id}");
         }
 
-        let done = core.settings_import(in_sent, true, true, ui()).await.unwrap();
+        let done = core.settings_import(in_sent, vec!["john@example.net".into()], false).await.unwrap();
         assert_eq!(done.added.len(), 1);
         let added = core.store.accounts().unwrap().into_iter().find(|a| a.email == "john@example.net").unwrap();
         assert_eq!((added.auth, added.nickname.as_deref()), (AuthKind::Microsoft, Some("Work")));

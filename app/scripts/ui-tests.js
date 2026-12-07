@@ -3670,6 +3670,10 @@ describe('settings mailed to yourself', () => {
       await w.locator('.cmp-att-name', { hasText: 'email-settings.json' }).waitFor();
       assert.match(await w.locator('.cmp-to').textContent(), /John Doe|john\.doe@example\.com/, 'to yourself');
       assert.equal(await w.locator('#cmp-subject').inputValue(), 'Email settings');
+      // It says what it holds, so a copy filed away does.
+      const body = await w.locator('.cmp-editor .ProseMirror').textContent();
+      assert.match(body, /The 2 accounts:.*john\.doe@example\.com.*john@example\.org/s, 'its accounts');
+      assert.match(body, /And 1 signature, 6 tags and 2 picture rules/);
       assert.equal(await page.locator('.st-send-settings-error').textContent(), '', 'no error');
       assert.deepEqual(errors, []);
     } finally {
@@ -3677,7 +3681,7 @@ describe('settings mailed to yourself', () => {
     }
   });
 
-  test('a message of yours offers them: what changes, Keep or Use, and the account added waits for its sign-in', async () => {
+  test('a message of yours offers them, all ticked: accounts new or to overwrite, and the added one waits for its sign-in', async () => {
     const { page, errors, close } = await open({ threaded: false, query: '&settingsmail' });
     try {
       await settingsRow(page, 'John Doe').first().click();
@@ -3685,17 +3689,42 @@ describe('settings mailed to yourself', () => {
       await banner.locator('button', { hasText: 'Import these settings…' }).click();
       const dialog = page.locator('.settings-import');
       await dialog.waitFor();
-      const text = await dialog.textContent();
-      assert.match(text, /john\.doe@example\.net · Microsoft sign-in/, 'the account to add, and how it signs in');
-      assert.match(text, /Nickname: \(none\) → Home/, 'what would change in one here');
-      assert.match(text, /Theme/, 'and the options that differ');
-      assert.match(text, /Nothing here is removed/);
-      // Use the file's for the accounts here; keep this computer's options.
-      await dialog.locator('.si-choice').first().locator('label', { hasText: 'Use these' }).click();
+      const account = (email) => dialog.locator('.si-account', { hasText: email });
+      assert.equal(await account('john.doe@example.net').locator('.si-tag').textContent(), 'New');
+      assert.equal(await account('john.doe@example.com').locator('.si-tag').textContent(), 'Overwrite');
+      const settings = dialog.locator('.si-account', { hasText: 'Signatures, tags' });
+      const boxes = dialog.locator('.si-account input');
+      assert.equal(await boxes.count(), 3, 'two accounts, the settings');
+      for (const b of await boxes.all()) assert.ok(await b.isChecked(), 'all ticked to start');
+      // Keep this computer's options (the window would start again with the file's).
+      await settings.locator('input').uncheck();
       await dialog.locator('.form-actions button', { hasText: 'Import' }).click();
       await page.locator('.toast', { hasText: 'Sign in to the account added' }).waitFor();
       await page.locator('.sidebar .account', { hasText: 'john.doe@example.net' }).waitFor();
       await page.locator('.sidebar .account', { hasText: 'Home' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('accounts unticked in the preview are left out or as they are', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&settingsmail' });
+    try {
+      await settingsRow(page, 'John Doe').first().click();
+      await page.locator('.settings-banner button', { hasText: 'Import these settings…' }).click();
+      const dialog = page.locator('.settings-import');
+      const box = (text) => dialog.locator('.si-account', { hasText: text }).locator('input');
+      await box('john.doe@example.net').uncheck();
+      await box('john.doe@example.com').uncheck();
+      await box('Signatures, tags').uncheck();
+      const importBtn = dialog.locator('.form-actions button', { hasText: 'Import' });
+      assert.ok(await importBtn.isDisabled(), 'all unticked: nothing to import');
+      await box('john.doe@example.com').check();
+      await importBtn.click();
+      await page.locator('.toast', { hasText: 'Settings imported.' }).waitFor();
+      await page.locator('.sidebar .account', { hasText: 'Home' }).waitFor();
+      assert.equal(await page.locator('.sidebar .account', { hasText: 'john.doe@example.net' }).count(), 0, 'not added');
       assert.deepEqual(errors, []);
     } finally {
       await close();

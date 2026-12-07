@@ -1,6 +1,6 @@
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createResource, createSignal, For, Show, type JSX } from 'solid-js';
 import { api, errorMessage, type SettingsPreview } from '../api';
-import { currentUiSettings, madeLabel, takeUiSettings, uiChangeNames } from '../lib/settingsFile';
+import { madeLabel, takeUiSettings } from '../lib/settingsFile';
 import { reloadAccounts } from '../state';
 import { CloseIcon } from './Icons';
 import { Modal } from './Modal';
@@ -14,7 +14,7 @@ export const SETTINGS_ATTACHMENT = 'email-settings.json';
 export function SettingsBanner(props: { messageId: number; class?: string }) {
   const [offer] = createResource(
     () => props.messageId,
-    (id) => api.settingsOffer(id, currentUiSettings()).catch((e) => ({ preview: null, refused: errorMessage(e) })),
+    (id) => api.settingsOffer(id).catch((e) => ({ preview: null, refused: errorMessage(e) })),
   );
   const [open, setOpen] = createSignal<SettingsPreview | null>(null);
   return (
@@ -46,21 +46,24 @@ export function SettingsBanner(props: { messageId: number; class?: string }) {
   );
 }
 
-/** What importing would do, and the two choices where something here differs. */
+/** What importing would do: a box for each account, new or to overwrite, and one for the rest of
+ *  the settings, all ticked, as the point is to set this install up as the other. Ticked, the
+ *  file's replace what's here; unticked, it stays as it is. */
 function ImportDialog(props: { messageId: number; preview: SettingsPreview; onClose: () => void }) {
   const p = () => props.preview;
-  const [keepAccounts, setKeepAccounts] = createSignal(true);
-  const [keepApp, setKeepApp] = createSignal(true);
+  const [unticked, setUnticked] = createSignal<string[]>([]);
+  const ticked = (email: string) => !unticked().includes(email);
+  const tick = (email: string, on: boolean) => setUnticked(on ? unticked().filter((x) => x !== email) : [...unticked(), email]);
+  const [settings, setSettings] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const [err, setErr] = createSignal<string | null>(null);
-  const appDiffers = () => p().appChanges.length > 0 || p().uiChanges.length > 0;
-  const nothing = () => !p().add.length && !p().changes.length && !appDiffers() && !p().additions.length;
+  const chosen = () => p().accounts.map((a) => a.email).filter(ticked);
   const go = async () => {
     setErr(null);
     setBusy(true);
     try {
-      const done = await api.settingsImport(props.messageId, keepAccounts(), keepApp(), currentUiSettings());
-      takeUiSettings(done.ui);
+      const done = await api.settingsImport(props.messageId, chosen(), settings());
+      if (settings()) takeUiSettings(done.ui);
       await reloadAccounts(false);
       props.onClose();
       const n = done.added.length;
@@ -69,7 +72,7 @@ function ImportDialog(props: { messageId: number; preview: SettingsPreview; onCl
         text: n ? `Settings imported. Sign in to the ${n === 1 ? 'account' : `${n} accounts`} added: the sidebar asks for each.` : 'Settings imported.',
       });
       // The window's options are read as it starts: start it again with them.
-      if (Object.keys(done.ui).length) setTimeout(() => location.reload(), 1200);
+      if (settings()) setTimeout(() => location.reload(), 1200);
     } catch (e) {
       setErr(errorMessage(e));
       setBusy(false);
@@ -87,57 +90,36 @@ function ImportDialog(props: { messageId: number; preview: SettingsPreview; onCl
         </button>
       </div>
       <div class="acct-dialog-body">
-        <Show when={nothing()}>
-          <p>They're the same as here: nothing to import.</p>
-        </Show>
-        <Show when={p().add.length}>
-          <h3>Accounts to add</h3>
-          <ul class="si-list">
-            <For each={p().add}>
+        <Show when={p().accounts.length}>
+          <h3>Accounts</h3>
+          <div class="si-accounts">
+            <For each={p().accounts}>
               {(a) => (
-                <li>
-                  <strong>{a.email}</strong> · {a.signIn}
+                <Tick on={ticked(a.email)} onChange={(on) => tick(a.email, on)}>
+                  <strong>{a.email}</strong>
+                  <span class={`si-tag${a.new ? ' new' : ''}`}>{a.new ? 'New' : 'Overwrite'}</span>
                   <Show when={a.servers}>
-                    <div class="si-servers">Servers: {a.servers}</div>
+                    <span class="si-detail">Servers: {a.servers}</span>
                   </Show>
-                </li>
+                  <For each={a.notes}>{(n) => <span class="si-detail">{n}</span>}</For>
+                </Tick>
               )}
             </For>
-          </ul>
-          <p class="si-note">Each asks for its sign-in in the sidebar: passwords aren't in the settings.</p>
+          </div>
+          <Show when={p().accounts.some((a) => a.new)}>
+            <p class="si-note">A new account asks for its sign-in in the sidebar: passwords aren't in the settings.</p>
+          </Show>
         </Show>
-        <Show when={p().changes.length}>
-          <h3>Accounts already here</h3>
-          <ul class="si-list">
-            <For each={p().changes}>
-              {(c) => (
-                <li>
-                  <strong>{c.email}</strong>
-                  <For each={c.changes}>{(x) => <div class="si-change">{x.what}: {x.here} → {x.file}</div>}</For>
-                </li>
-              )}
-            </For>
-          </ul>
-          <Choice name="si-accounts" keep={keepAccounts()} onChange={setKeepAccounts} />
-        </Show>
-        <Show when={appDiffers()}>
-          <h3>Settings that differ</h3>
-          <ul class="si-list">
-            <For each={p().appChanges}>{(x) => <li>{x.what}: {x.here} → {x.file}</li>}</For>
-            <For each={uiChangeNames(p().uiChanges)}>{(name) => <li>{name}</li>}</For>
-          </ul>
-          <Choice name="si-app" keep={keepApp()} onChange={setKeepApp} />
-        </Show>
-        <Show when={p().additions.length}>
-          <h3>Added</h3>
-          <ul class="si-list">
-            <For each={p().additions}>{(a) => <li>{a}</li>}</For>
-          </ul>
-        </Show>
+        <h3>Settings</h3>
+        <div class="si-accounts">
+          <Tick on={settings()} onChange={setSettings}>
+            Signatures, tags, picture rules, privacy choices and window options
+          </Tick>
+        </div>
         <Show when={p().ownGoogleClient}>
           <p class="si-note">Your own Google client isn't in the settings: enter it again in Settings before signing in with Google.</p>
         </Show>
-        <p class="si-note">Nothing here is removed, and no sign-in changes.</p>
+        <p class="si-note">Ticked replaces what's here; unticked stays as it is.</p>
         <Show when={err()}>
           <p class="st-acct-msg error">{err()}</p>
         </Show>
@@ -146,7 +128,7 @@ function ImportDialog(props: { messageId: number; preview: SettingsPreview; onCl
         <button class="btn secondary" disabled={busy()} onClick={close}>
           Cancel
         </button>
-        <button class="btn primary" disabled={busy() || nothing()} onClick={() => void go()}>
+        <button class="btn primary" disabled={busy() || (!chosen().length && !settings())} onClick={() => void go()}>
           {busy() ? 'Importing…' : 'Import'}
         </button>
       </div>
@@ -154,17 +136,12 @@ function ImportDialog(props: { messageId: number; preview: SettingsPreview; onCl
   );
 }
 
-function Choice(props: { name: string; keep: boolean; onChange: (keep: boolean) => void }) {
+/** A line of the preview under its box. */
+function Tick(props: { on: boolean; onChange: (on: boolean) => void; children: JSX.Element }) {
   return (
-    <div class="si-choice" role="radiogroup">
-      <label>
-        <input type="radio" name={props.name} checked={props.keep} onChange={() => props.onChange(true)} />
-        Keep what's here
-      </label>
-      <label>
-        <input type="radio" name={props.name} checked={!props.keep} onChange={() => props.onChange(false)} />
-        Use these
-      </label>
-    </div>
+    <label class="si-account">
+      <input type="checkbox" checked={props.on} onChange={(e) => props.onChange(e.currentTarget.checked)} />
+      <span>{props.children}</span>
+    </label>
   );
 }

@@ -724,24 +724,13 @@ export interface EventMap {
   'mcp-activity': McpActivity;
 }
 
-/** A change an import would make ("Use these"): as it is here, and in the file. */
-export interface SettingsChange {
-  what: string;
-  here: string;
-  file: string;
-}
-
 /** What importing a message's settings would do (`settings_file::Preview`). */
 export interface SettingsPreview {
   made: number;
   app: string;
-  add: { email: string; signIn: string; servers: string | null }[];
-  changes: { email: string; changes: SettingsChange[] }[];
-  appChanges: SettingsChange[];
-  /** The window's options (their keys) that differ. */
-  uiChanges: string[];
-  /** Added either way: "2 signatures"… */
-  additions: string[];
+  /** Each account: `new` here, else overwritten. Servers only for a new one not at Gmail or
+   *  Microsoft; `notes`, for one here: its mail downloaded again, or its sign-in asked again. */
+  accounts: { email: string; new: boolean; signIn: string; servers: string | null; notes: string[] }[];
   ownGoogleClient: boolean;
 }
 
@@ -749,6 +738,12 @@ export interface SettingsPreview {
 export interface SettingsOffer {
   preview: SettingsPreview | null;
   refused: string | null;
+}
+
+/** Settings written to attach: where, and what they hold (for the message to say). */
+export interface SettingsSaved {
+  path: string;
+  summary: { accounts: string[]; signatures: number; tags: number; pictureRules: number };
 }
 
 export interface SettingsApplied {
@@ -904,9 +899,9 @@ export interface CommandMap {
   remote_senders: { args: undefined; ret: string[] };
   domain_rules: { args: undefined; ret: boolean };
   set_domain_rules: { args: { on: boolean }; ret: void };
-  settings_file: { args: { ui: Record<string, unknown> }; ret: string };
-  settings_offer: { args: { id: number; ui: Record<string, unknown> }; ret: SettingsOffer | null };
-  settings_import: { args: { id: number; keepAccounts: boolean; keepApp: boolean; ui: Record<string, unknown> }; ret: SettingsApplied };
+  settings_file: { args: { ui: Record<string, unknown> }; ret: SettingsSaved };
+  settings_offer: { args: { id: number }; ret: SettingsOffer | null };
+  settings_import: { args: { id: number; accounts: string[]; settings: boolean }; ret: SettingsApplied };
   http_pictures: { args: undefined; ret: boolean };
   set_http_pictures: { args: { on: boolean }; ret: void };
   attachment_search: { args: undefined; ret: boolean };
