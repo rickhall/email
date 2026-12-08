@@ -175,6 +175,8 @@ the same sync tasks as IMAP (see How sync works).
   addresses are the other kind's). For now only `mailsync graph-mail --data-dir <dir> <address>
   on|off` sets it, with the app quit; the app will offer it (#77, step 4). With `mail_graph` but
   without Graph allowed, the account syncs nothing and its status says how to allow it.
+  Signing in again is Graph's sign-in (`enable_graph`, renewing Graph's own token too), and the
+  sign-in's IMAP check takes a mailbox that doesn't open as expected for such an account.
 - **Folders** are named by their Graph ids (`raw_name`), which a rename or move keeps; their
   roles come from Graph's well-known names (inbox, sentitems, drafts, deleteditems, junkemail,
   archive), asked once per account. The listing is complete, with each folder's counts. Make,

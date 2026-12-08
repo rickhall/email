@@ -770,7 +770,7 @@ impl Core {
     /// Waits for the browser (up to 5 minutes, or `cancel_sign_in`), checks the account against
     /// Microsoft's IMAP server, then saves it and starts syncing.
     pub async fn add_microsoft_account(&self, login_hint: Option<String>, display_name: Option<String>, open: impl FnOnce(String)) -> Result<Account> {
-        let (email, refresh) = self.microsoft_sign_in(login_hint.as_deref(), open, false).await?;
+        let (email, refresh) = self.microsoft_sign_in(login_hint.as_deref(), open, false, false).await?;
         let host = "outlook.office365.com";
         self.secrets.set(&email, &refresh)?;
         let display_name = display_name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| email.clone());
@@ -795,7 +795,11 @@ impl Core {
         if let Some(parent) = account.shared_of {
             account = self.account(parent)?;
         }
-        let (email, refresh) = self.microsoft_sign_in(Some(&account.email), open, false).await?;
+        // Its mail through Graph: Graph's sign-in, which renews Graph's own token too.
+        if account.mail_graph {
+            return self.enable_graph(account.id, open).await;
+        }
+        let (email, refresh) = self.microsoft_sign_in(Some(&account.email), open, false, false).await?;
         if !email.eq_ignore_ascii_case(&account.email) {
             bail!("You signed in as {email}, not {}. Sign in with that account instead.", account.email);
         }
@@ -883,7 +887,7 @@ impl Core {
         if account.auth != AuthKind::Microsoft || account.shared_of.is_some() {
             bail!("Only Microsoft accounts need this.");
         }
-        let (email, refresh) = self.microsoft_sign_in(Some(&account.email), open, true).await?;
+        let (email, refresh) = self.microsoft_sign_in(Some(&account.email), open, true, account.mail_graph).await?;
         if !email.eq_ignore_ascii_case(&account.email) {
             bail!("You signed in as {email}, not {}. Sign in with that account instead.", account.email);
         }
@@ -1023,7 +1027,9 @@ impl Core {
     }
 
     /// The browser sign-in: (address, refresh token), checked by signing in to IMAP with it.
-    async fn microsoft_sign_in(&self, login_hint: Option<&str>, open: impl FnOnce(String), graph: bool) -> Result<(String, String)> {
+    /// `mail_by_graph`: the account's mail goes through Microsoft Graph, so a mailbox IMAP
+    /// won't open is what's expected, not a failure.
+    async fn microsoft_sign_in(&self, login_hint: Option<&str>, open: impl FnOnce(String), graph: bool, mail_by_graph: bool) -> Result<(String, String)> {
         let redirect = oauth::Redirect::listen().await?;
         let pkce = oauth::Pkce::new();
         let uri = redirect.uri.clone();
@@ -1055,6 +1061,10 @@ impl Core {
         let result = loop {
             tries += 1;
             match imap::connect(&cfg).await {
+                Err(e) if imap::is_not_opened_error(&e) && mail_by_graph => {
+                    tracing::info!("microsoft sign-in: the mailbox doesn't open over IMAP; its mail goes through Microsoft Graph");
+                    return Ok((email, refresh));
+                }
                 Err(e) if imap::is_not_opened_error(&e) && tries < 4 => {
                     tracing::info!(tries, "microsoft sign-in: mailbox not opened yet, trying again");
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
