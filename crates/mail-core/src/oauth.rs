@@ -302,6 +302,24 @@ pub async fn graph_get(auth: &str, path: &str) -> Result<(u16, String)> {
 
 /// One HTTPS request (HTTP/1.1, a new connection each time); its status and body.
 pub(crate) async fn https(host: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Result<(u16, String)> {
+    let (status, _, body) = https_raw(host, method, path, headers, body, None).await?;
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
+}
+
+/// How long an answer may go without data before it's given up.
+const QUIET_LIMIT: Duration = Duration::from_secs(60);
+
+/// [`https`] with the answer's head (status line and headers) and its body as bytes, recording
+/// on `activity` as data comes in. An answer gives up after `QUIET_LIMIT` without data, not
+/// after a total time: a large message on a slow link goes on as long as it's arriving.
+pub(crate) async fn https_raw(
+    host: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+    activity: Option<&crate::imap::Activity>,
+) -> Result<(u16, String, Vec<u8>)> {
     let tcp = tokio::time::timeout(Duration::from_secs(20), TcpStream::connect((host, 443)))
         .await
         .map_err(|_| anyhow!("connecting to {host} timed out"))?
@@ -318,13 +336,27 @@ pub(crate) async fn https(host: &str, method: &str, path: &str, headers: &[(&str
     ));
     tls.write_all(request.as_bytes()).await?;
     let mut raw = Vec::new();
-    // A server may close without TLS close_notify once it has sent everything.
-    let _ = tokio::time::timeout(Duration::from_secs(60), tls.read_to_end(&mut raw)).await.map_err(|_| anyhow!("{host} didn't answer"))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match tokio::time::timeout(QUIET_LIMIT, tls.read(&mut buf)).await {
+            Err(_) => bail!("{host} stopped answering"),
+            Ok(Ok(n)) => n,
+            // A server may close without TLS close_notify once it has sent everything.
+            Ok(Err(_)) => 0,
+        };
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(a) = activity {
+            a.touch();
+        }
+    }
     parse_response(&raw)
 }
 
-/// Status and body of an HTTP/1.1 response (plain or chunked).
-fn parse_response(raw: &[u8]) -> Result<(u16, String)> {
+/// Status, head and body of an HTTP/1.1 response (plain or chunked).
+fn parse_response(raw: &[u8]) -> Result<(u16, String, Vec<u8>)> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("incomplete answer"))?;
     let head = String::from_utf8_lossy(&raw[..split]).to_string();
     let mut body = raw[split + 4..].to_vec();
@@ -349,7 +381,7 @@ fn parse_response(raw: &[u8]) -> Result<(u16, String)> {
         }
         body = out;
     }
-    Ok((status, String::from_utf8_lossy(&body).into_owned()))
+    Ok((status, head, body))
 }
 
 // ------------------------------------------------------------- Google (mail, Contacts)
@@ -677,10 +709,11 @@ mod tests {
 
     #[test]
     fn responses_plain_and_chunked() {
+        let body = |r: (u16, String, Vec<u8>)| (r.0, String::from_utf8(r.2).unwrap());
         let plain = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}";
-        assert_eq!(parse_response(plain).unwrap(), (400, "{}".into()));
+        assert_eq!(body(parse_response(plain).unwrap()), (400, "{}".into()));
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n3\r\n 1}\r\n0\r\n\r\n";
-        assert_eq!(parse_response(chunked).unwrap(), (200, "{\"a\": 1}".into()));
+        assert_eq!(body(parse_response(chunked).unwrap()), (200, "{\"a\": 1}".into()));
     }
 
     #[test]
