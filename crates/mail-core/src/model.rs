@@ -52,6 +52,10 @@ pub struct Account {
     /// A Microsoft account whose tags and snooze go through Microsoft Graph (the user allowed
     /// it): what IMAP can't keep there.
     pub graph: bool,
+    /// A Microsoft account whose mail goes through Microsoft Graph, not IMAP (`sync::graph`):
+    /// for a mailbox Microsoft won't open over IMAP. Needs `graph` too.
+    #[serde(skip)]
+    pub mail_graph: bool,
     /// Its marker (the tinted letter in the sidebar) as the user set it; None: automatic.
     pub mark_letter: Option<String>,
     /// A colour name from the app's palette; None: automatic.

@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     shared_of    INTEGER,               -- a shared mailbox opened with this account's sign-in; NULL: its own
     notify_mail    INTEGER NOT NULL DEFAULT 1, -- notifications of new mail in its Inbox (its Notifications tab)
     notify_details INTEGER NOT NULL DEFAULT 1, -- its notifications say who from and the subject
-    notify_sound   INTEGER NOT NULL DEFAULT 1  -- its notifications ask for a sound (0: silent)
+    notify_sound   INTEGER NOT NULL DEFAULT 1, -- its notifications ask for a sound (0: silent)
+    mail_graph     INTEGER NOT NULL DEFAULT 0  -- Microsoft: its mail through Graph (1), not IMAP
 );
 
 CREATE TABLE IF NOT EXISTS folders (
@@ -113,6 +114,7 @@ CREATE TABLE IF NOT EXISTS folders (
     low_uid        INTEGER NOT NULL DEFAULT 0, -- lowest UID whose header is stored (0 = none)
     complete       INTEGER NOT NULL DEFAULT 0, -- header backfill reached the oldest message
     present        INTEGER NOT NULL DEFAULT 1, -- seen in last LIST
+    delta_link     TEXT,                   -- a service's link to the changes since (Microsoft Graph's delta)
     UNIQUE(account_id, raw_name)
 );
 
@@ -577,6 +579,27 @@ const MIGRATIONS: &[fn(&Connection) -> Result<()>] = &[
         for column in ["notify_mail", "notify_details", "notify_sound"] {
             let has: bool = db.prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name=?1")?.exists([column])?;
             if !has {
+                db.execute_batch(&format!("ALTER TABLE accounts ADD COLUMN {column} INTEGER NOT NULL DEFAULT 1;"))?;
+            }
+        }
+        Ok(())
+    },
+    // 23: an account's mail through Microsoft Graph (accounts.mail_graph), and where each of
+    // its folders picks up again (folders.delta_link: Graph's delta link). A database that had
+    // this step as 22 (builds of the Graph branch before step 22 above) is at 23 without the
+    // notification columns, so they're added here too when missing.
+    |db| {
+        let has = |table: &str, column: &str| -> Result<bool> {
+            Ok(db.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?.exists([table, column])?)
+        };
+        if !has("accounts", "mail_graph")? {
+            db.execute_batch("ALTER TABLE accounts ADD COLUMN mail_graph INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        if !has("folders", "delta_link")? {
+            db.execute_batch("ALTER TABLE folders ADD COLUMN delta_link TEXT;")?;
+        }
+        for column in ["notify_mail", "notify_details", "notify_sound"] {
+            if !has("accounts", column)? {
                 db.execute_batch(&format!("ALTER TABLE accounts ADD COLUMN {column} INTEGER NOT NULL DEFAULT 1;"))?;
             }
         }
@@ -1268,12 +1291,12 @@ impl Store {
             params![email, display_name, provider.as_str(), host, port],
         )?;
         let id: i64 = db.query_row("SELECT id FROM accounts WHERE email=?1", [email], |r| r.get(0))?;
-        let (smtp_host, smtp_port, auth, keywords, mark_letter, mark_color, graph, nickname, shared_of, shared_via) = db.query_row(
+        let (smtp_host, smtp_port, auth, keywords, mark_letter, mark_color, graph, nickname, shared_of, shared_via, mail_graph) = db.query_row(
             "SELECT smtp_host, smtp_port, auth, CASE keywords WHEN 2 THEN 0 ELSE keywords END, mark_letter, mark_color, coalesce(graph, 0), nickname, shared_of,
-                    (SELECT p.email FROM accounts p WHERE p.id = accounts.shared_of)
+                    (SELECT p.email FROM accounts p WHERE p.id = accounts.shared_of), mail_graph
              FROM accounts WHERE id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, AuthKind::parse(&r.get::<_, String>(2)?), r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, AuthKind::parse(&r.get::<_, String>(2)?), r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?)),
         )?;
         Ok(Account {
             id,
@@ -1287,6 +1310,7 @@ impl Store {
             auth,
             keywords,
             graph,
+            mail_graph,
             mark_letter,
             mark_color,
             nickname,
@@ -1316,7 +1340,7 @@ impl Store {
         let mut stmt = db.prepare(
             "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, auth,
                     CASE keywords WHEN 2 THEN 0 ELSE keywords END, mark_letter, mark_color, coalesce(graph, 0), nickname, shared_of,
-                    (SELECT p.email FROM accounts p WHERE p.id = accounts.shared_of)
+                    (SELECT p.email FROM accounts p WHERE p.id = accounts.shared_of), mail_graph
              FROM accounts ORDER BY position IS NULL, position, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1337,6 +1361,7 @@ impl Store {
                 nickname: r.get(13)?,
                 shared_of: r.get(14)?,
                 shared_via: r.get(15)?,
+                mail_graph: r.get(16)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1396,9 +1421,20 @@ impl Store {
 
     /// Replace the folder list with the result of LIST, keeping sync state of existing folders.
     pub fn sync_folder_list(&self, account_id: i64, listed: &[ListedFolder]) -> Result<()> {
-        // Every IMAP server lists INBOX. A listing without it is a server glitch, not a mass
-        // deletion: update what's listed but remove nothing.
-        let trustworthy = listed.iter().any(|f| f.raw_name.eq_ignore_ascii_case("INBOX"));
+        self.sync_folder_list_from(account_id, listed, false)
+    }
+
+    /// [`Self::sync_folder_list`] for a service that says whether its listing is complete
+    /// (`MailService::lists_every_folder`). Every IMAP server lists INBOX, and a service's
+    /// complete listing has a folder in the Inbox's role (Graph's folders are named by their
+    /// ids): a listing without it is a server glitch, not a mass deletion, so what's listed is
+    /// updated but nothing is removed.
+    pub fn sync_folder_list_from(&self, account_id: i64, listed: &[ListedFolder], complete: bool) -> Result<()> {
+        let trustworthy = if complete {
+            listed.iter().any(|f| f.role == Some(crate::model::FolderRole::Inbox))
+        } else {
+            listed.iter().any(|f| f.raw_name.eq_ignore_ascii_case("INBOX"))
+        };
         let mut db = self.db();
         let tx = db.transaction()?;
         if trustworthy {
@@ -1586,6 +1622,17 @@ impl Store {
         Ok(())
     }
 
+    /// Where a folder synced through a service picks up again (Microsoft Graph's delta link,
+    /// or its next page while a listing is under way); None: from the start.
+    pub fn delta_link(&self, folder_id: i64) -> Result<Option<String>> {
+        Ok(self.db().query_row("SELECT delta_link FROM folders WHERE id=?1", [folder_id], |r| r.get(0))?)
+    }
+
+    pub fn set_delta_link(&self, folder_id: i64, link: Option<&str>) -> Result<()> {
+        self.db().execute("UPDATE folders SET delta_link=?2 WHERE id=?1", params![folder_id, link])?;
+        Ok(())
+    }
+
     pub fn bump_top_uid(&self, folder_id: i64, uid: u32) -> Result<()> {
         self.db().execute("UPDATE folders SET top_uid=max(top_uid, ?2) WHERE id=?1", params![folder_id, uid])?;
         Ok(())
@@ -1596,7 +1643,7 @@ impl Store {
         let db = self.db();
         db.execute("DELETE FROM entries WHERE folder_id=?1", [folder_id])?;
         db.execute(
-            "UPDATE folders SET uidvalidity=0, highest_modseq=0, top_uid=0, low_uid=0, complete=0 WHERE id=?1",
+            "UPDATE folders SET uidvalidity=0, highest_modseq=0, top_uid=0, low_uid=0, complete=0, delta_link=NULL WHERE id=?1",
             [folder_id],
         )?;
         Ok(())
@@ -1610,12 +1657,13 @@ impl Store {
         )?)
     }
 
-    /// (messages, unread) stored for `folder_id` with a server UID: what a STATUS of it should say.
+    /// (messages, unread) stored for `folder_id` with a server address (a UID, or a service's
+    /// remote id): what the server's count of it should say.
     pub fn local_counts(&self, folder_id: i64) -> Result<(u32, u32)> {
         Ok(self.db().query_row(
             "SELECT count(*), coalesce(sum((m.flags & 1) = 0), 0)
              FROM entries e JOIN messages m ON m.id = e.message_id
-             WHERE e.folder_id=?1 AND e.uid IS NOT NULL",
+             WHERE e.folder_id=?1 AND (e.uid IS NOT NULL OR e.remote_id IS NOT NULL)",
             [folder_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
@@ -3393,6 +3441,17 @@ impl Store {
     pub fn set_account_graph(&self, account_id: i64, on: bool) -> Result<()> {
         self.db().execute("UPDATE accounts SET graph=?2 WHERE id=?1", params![account_id, on])?;
         Ok(())
+    }
+
+    /// Whether a Microsoft account's mail goes through Microsoft Graph (`on`) or IMAP. A change
+    /// starts every folder again (`addresses_changed`): the copies' addresses are the other
+    /// kind's. True if it changed.
+    pub fn set_mail_graph(&self, account_id: i64, on: bool) -> Result<bool> {
+        let changed = self.db().execute("UPDATE accounts SET mail_graph=?2 WHERE id=?1 AND mail_graph IS NOT ?2", params![account_id, on])? > 0;
+        if changed {
+            self.addresses_changed(account_id)?;
+        }
+        Ok(changed)
     }
 
     /// (id, Message-ID, stored keywords) of an account's messages that have a Message-ID: what
@@ -6202,6 +6261,61 @@ mod tests {
     }
 
     #[test]
+    fn a_service_folder_counts_its_copies_and_keeps_its_delta_link_until_reset() {
+        let dir = std::env::temp_dir().join(format!("mail-core-delta-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Outlook, "h", 993).unwrap();
+        let lf = |name: &str, role| ListedFolder { raw_name: name.into(), path: vec![name.into()], role, selectable: true };
+        store.sync_folder_list_from(acct.id, &[lf("AAMk-inbox", Some(FolderRole::Inbox))], true).unwrap();
+        let inbox = store.folders(acct.id).unwrap()[0].id;
+        let msg = |rid: &str, mid: &str, flags| HeaderRecord {
+            uid: 0,
+            remote_id: Some(rid.into()),
+            gm_msgid: None,
+            gm_labels: None,
+            message_id: Some(mid.into()),
+            flags,
+            ..rec(1, 0, &[])
+        };
+        let none = HashMap::new();
+        store.upsert_headers(acct.id, inbox, &[msg("AAMk-1", "a@example.com", 0), msg("AAMk-2", "b@example.com", flags::SEEN)], &none).unwrap();
+        assert_eq!(store.local_counts(inbox).unwrap(), (2, 1), "copies with a remote id count, as those with a UID do");
+        assert_eq!(store.delta_link(inbox).unwrap(), None);
+        store.set_delta_link(inbox, Some("https://graph.microsoft.com/v1.0/delta?$deltatoken=1")).unwrap();
+        assert_eq!(store.delta_link(inbox).unwrap().as_deref(), Some("https://graph.microsoft.com/v1.0/delta?$deltatoken=1"));
+        // Its mail through IMAP after all: every folder from the start, the link with it.
+        assert!(!store.set_mail_graph(acct.id, false).unwrap(), "no change");
+        assert!(store.set_mail_graph(acct.id, true).unwrap());
+        assert!(store.accounts().unwrap()[0].mail_graph);
+        assert_eq!(store.delta_link(inbox).unwrap(), None);
+        assert_eq!(store.local_counts(inbox).unwrap(), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_complete_listing_replaces_the_folders_but_not_without_an_inbox() {
+        let dir = std::env::temp_dir().join(format!("mail-core-complete-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Outlook, "h", 993).unwrap();
+        let lf = |raw: &str, name: &str, role| ListedFolder { raw_name: raw.into(), path: vec![name.into()], role, selectable: true };
+        let raw = || store.folders(acct.id).unwrap().into_iter().map(|f| f.raw_name).collect::<Vec<_>>();
+        store.sync_folder_list(acct.id, &[lf("INBOX", "INBOX", Some(FolderRole::Inbox)), lf("Sent", "Sent", Some(FolderRole::Sent))]).unwrap();
+        // Graph's folders, named by their ids: none is called INBOX.
+        let graph = [lf("AAMk1", "Inbox", Some(FolderRole::Inbox)), lf("AAMk2", "Sent Items", Some(FolderRole::Sent))];
+        store.sync_folder_list_from(acct.id, &graph, false).unwrap();
+        assert_eq!(raw().len(), 4, "not said to be complete, and no INBOX: nothing removed");
+        store.sync_folder_list_from(acct.id, &graph, true).unwrap();
+        let mut now = raw();
+        now.sort();
+        assert_eq!(now, ["AAMk1", "AAMk2"], "the IMAP folders are gone");
+        store.sync_folder_list_from(acct.id, &[lf("AAMk2", "Sent Items", Some(FolderRole::Sent))], true).unwrap();
+        assert_eq!(raw().len(), 2, "complete, but without an Inbox: a glitch, nothing removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn copies_addressed_by_remote_id_sync_move_undo_and_go() {
         use crate::actions::{Remote, ServerOp};
         let dir = std::env::temp_dir().join(format!("mail-core-remote-ids-{}", std::process::id()));
@@ -7433,6 +7547,7 @@ mod tests {
             "ALTER TABLE accounts DROP COLUMN nickname;
              DROP INDEX messages_head_unindexed; ALTER TABLE messages DROP COLUMN head_indexed;
              ALTER TABLE messages DROP COLUMN from_vouched;
+             ALTER TABLE accounts DROP COLUMN mail_graph; ALTER TABLE folders DROP COLUMN delta_link;
              DROP INDEX entries_remote; DROP INDEX entries_waiting; ALTER TABLE entries DROP COLUMN remote_id;
                  CREATE INDEX entries_waiting ON entries(folder_id) WHERE uid IS NULL;
              CREATE TABLE account_names (account_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -7440,14 +7555,38 @@ mod tests {
              PRAGMA user_version={};",
             // before the nickname step, which is followed by the ones for shared mailboxes, for
             // search in headers, for remote ids, for the waiting copies' index, for vouched
-            // senders and for each account's notifications
-            SCHEMA_VERSION - 7
+            // senders, for each account's notifications and for mail through Graph
+            SCHEMA_VERSION - 8
         ))
         .unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         assert_eq!(store.accounts().unwrap()[0].nickname.as_deref(), Some("Home mail"));
         assert!(!table_exists(&store.db(), "account_names").unwrap(), "the table goes");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_database_that_had_the_graph_step_as_22_gets_the_notification_columns() {
+        let dir = std::env::temp_dir().join(format!("mail-core-graph-22-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = {
+            let store = Store::open(&dir).unwrap();
+            store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap().id
+        };
+        // As a build of the Graph branch left it: its step as 22, without the notification step.
+        let db = Connection::open(dir.join("mail.db")).unwrap();
+        db.execute_batch(&format!(
+            "ALTER TABLE accounts DROP COLUMN notify_mail; ALTER TABLE accounts DROP COLUMN notify_details;
+             ALTER TABLE accounts DROP COLUMN notify_sound;
+             PRAGMA user_version={};",
+            SCHEMA_VERSION - 1
+        ))
+        .unwrap();
+        drop(db);
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.account_notifications(id).unwrap(), AccountNotifications::default());
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
