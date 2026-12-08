@@ -58,7 +58,7 @@ Email's data folder:
 | Mail list | `mail.db` | Folders, message headers (sender, recipients, subject, date), tags, drafts, the address book, and the search index of message text (and of the text in attachments, if you turn that on) |
 | Messages | `bodies.db` | The messages themselves, and attachments if you keep them for offline use |
 | Passwords and tokens | The system keychain (one item, `dev.mail-client`) | Account passwords, sign-in tokens, your writing-help API key, and your Google sign-in client |
-| Log | `logs/` in the data folder (macOS: `~/Library/Logs/dev.mailclient.desktop`; Windows: `%LOCALAPPDATA%\dev.mailclient.desktop\logs`) | What Email did and any problems: account addresses, folder and server names, and timings, and which tools AI apps used; no subjects or message text |
+| Log | `logs/` in the data folder (macOS: `~/Library/Logs/dev.mailclient.desktop`; Windows: `%LOCALAPPDATA%\dev.mailclient.desktop\logs`) | What Email did and any problems: account addresses, folder and server names, and timings, and which tools AI apps used; no subjects or message text. At most five files of 5 MB; older ones are deleted after 14 days |
 | Opened attachments | The system's cache folder, in a folder only you can open | Copies to open in other apps; cleared each time Email starts |
 | Saved attachments and exports | Downloads, or where you choose | What you saved |
 | Settings | The app's own storage, and a few small files, in the data folder | Your choices in Settings and View options, window sizes, AI apps' permissions |

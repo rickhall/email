@@ -334,8 +334,9 @@ cd app && npm run test:ui         # the interface, driven in a browser against t
   (`app/src/lib/nativeMenu.ts`); a dev build keeps it everywhere.
 - **The core:** it logs to the terminal under `npm run tauri dev`, and always to `email.log`
   (`~/Library/Logs/dev.mailclient.desktop/` on macOS, `~/.local/share/dev.mailclient.desktop/logs/`
-  on Linux). Set `RUST_LOG` for more, for example `RUST_LOG=debug npm run tauri dev`, or
-  `RUST_LOG=mail_core=debug` for the core alone.
+  on Linux), moved to `email.1.log`, `.2`… past 5 MB, five files at most, deleted after 14
+  days (`app/src-tauri/src/log_files.rs`). Set `RUST_LOG` for more, for example
+  `RUST_LOG=debug npm run tauri dev`, or `RUST_LOG=mail_core=debug` for the core alone.
 - **The data:** `mail.db` and `bodies.db` (SQLite) are in
   `~/Library/Application Support/dev.mailclient.desktop/` on macOS,
   `~/.local/share/dev.mailclient.desktop/` on Linux and `%APPDATA%\dev.mailclient.desktop\` on

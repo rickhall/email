@@ -16,6 +16,7 @@ use tauri_plugin_opener::OpenerExt;
 mod clock;
 mod default_mail;
 #[cfg(target_os = "macos")]
+mod log_files;
 mod login_item;
 mod mcp;
 mod notify;
@@ -1667,25 +1668,23 @@ struct MenuAction {
 }
 
 const LOG_FILE: &str = "email.log";
-/// Above this, the log is renamed to email.1.log (replacing the previous one) at startup.
+/// Past this, the log is moved to email.1.log (and .1 to .2…) and a new one started.
 const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// Log files kept, the current one included: at most 25 MB in all.
+const LOG_FILES: usize = 5;
+/// Older logs are deleted at startup and once a day, the current one excepted.
+const LOG_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 60 * 60);
 
 /// Log to stderr and to `email.log` in the app's log folder (~/Library/Logs/<id> on macOS,
 /// ~/.local/share/<id>/logs on Linux), so a release build launched from Finder still leaves
-/// a record to look at. Falls back to stderr alone if the file can't be opened.
+/// a record to look at; kept within a size and an age while the app runs (`log_files`). Falls
+/// back to stderr alone if the file can't be opened.
 fn init_logging(dir: Option<std::path::PathBuf>) {
     use tracing_subscriber::prelude::*;
     // html5ever (HTML sanitising) warns about every malformed table in an email: not news.
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,html5ever=error".into());
-    let file = dir.and_then(|dir| {
-        std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(LOG_FILE);
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
-            let _ = std::fs::rename(&path, dir.join("email.1.log"));
-        }
-        std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
-    });
+    let file = dir.and_then(|dir| log_files::RotatingFile::open(&dir, LOG_FILE, LOG_MAX_BYTES, LOG_FILES, LOG_MAX_AGE));
     let file_layer =
         file.map(|f| tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(f)));
     tracing_subscriber::registry()
