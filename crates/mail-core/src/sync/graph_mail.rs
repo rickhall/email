@@ -368,14 +368,10 @@ impl MailSession for GraphSession {
 
     fn sync_step<'a>(&'a mut self, ctx: &'a FolderCtx<'a>) -> BoxFuture<'a, Result<Step>> {
         Box::pin(async move {
-            let server = self.known.counts.lock().unwrap().get(&ctx.folder.raw_name).copied();
-            let asked = self.known.asked.lock().unwrap().get(&ctx.folder.id).copied();
+            let known = self.known.clone();
             let mut listings = std::mem::take(&mut self.listings);
-            let r = step(self, &mut listings, ctx, server, asked).await;
+            let r = known_step(self, &mut listings, &known, ctx).await;
             self.listings = listings;
-            if matches!(r, Ok(Step::Done)) {
-                self.known.asked.lock().unwrap().insert(ctx.folder.id, Instant::now());
-            }
             r
         })
     }
@@ -432,14 +428,28 @@ impl MailSession for GraphSession {
 
 // ------------------------------------------------------------- one folder's sync
 
+/// [`step`] with the account's bookkeeping: the folder's counts in the latest listing, and when
+/// Graph last brought it up to date (kept only when this step did).
+async fn known_step(pages: &mut dyn Pages, listings: &mut HashMap<i64, Listing>, known: &Known, ctx: &FolderCtx<'_>) -> Result<Step> {
+    let server = known.counts.lock().unwrap().get(&ctx.folder.raw_name).copied();
+    let before = known.asked.lock().unwrap().get(&ctx.folder.id).copied();
+    let mut asked = before;
+    let r = step(pages, listings, ctx, server, &mut asked).await;
+    if let (Some(t), true) = (asked, asked != before) {
+        known.asked.lock().unwrap().insert(ctx.folder.id, t);
+    }
+    r
+}
+
 /// One step of `ctx.folder` (see the module). `server`: its (total, unread) in the latest
-/// listing; `asked`: when it was last asked for its changes.
+/// listing; `asked`: when Graph last brought it up to date, set anew when this step does
+/// (not when it skips a quiet folder).
 async fn step(
     pages: &mut dyn Pages,
     listings: &mut HashMap<i64, Listing>,
     ctx: &FolderCtx<'_>,
     server: Option<(u32, u32)>,
-    asked: Option<Instant>,
+    asked: &mut Option<Instant>,
 ) -> Result<Step> {
     let store = ctx.store;
     let folder = ctx.folder;
@@ -449,13 +459,21 @@ async fn step(
         // Quiet: its counts are what's stored, and it was asked not long ago.
         let quiet = folder.role != Some(FolderRole::Inbox)
             && server.is_some_and(|s| s == store.local_counts(folder.id).unwrap_or_default())
-            && asked.is_some_and(|t| t.elapsed() < QUIET_RECHECK);
+            && asked.is_some_and(|t: Instant| t.elapsed() < QUIET_RECHECK);
         if ctx.first_in_pass && quiet {
             return Ok(Step::Done);
         }
-        return changes(pages, ctx, link).await;
+        let r = changes(pages, ctx, link).await;
+        if matches!(r, Ok(Step::Done)) {
+            *asked = Some(Instant::now());
+        }
+        return r;
     }
-    first_listing(pages, listings, ctx, server).await
+    let r = first_listing(pages, listings, ctx, server).await;
+    if matches!(r, Ok(Step::Done)) {
+        *asked = Some(Instant::now());
+    }
+    r
 }
 
 /// What changed since `link`: up to `PAGES_PER_STEP` pages, each page's link kept as it's
@@ -464,6 +482,7 @@ async fn changes(pages: &mut dyn Pages, ctx: &FolderCtx<'_>, link: String) -> Re
     let store = ctx.store;
     let id = ctx.folder.id;
     let mut path = path_of(&link);
+    let mut known = store.local_remote_ids(id)?.into_iter().collect();
     for _ in 0..PAGES_PER_STEP {
         let v = match pages.get(&path).await {
             Ok(v) => v,
@@ -475,7 +494,7 @@ async fn changes(pages: &mut dyn Pages, ctx: &FolderCtx<'_>, link: String) -> Re
             }
             Err(e) => return Err(e),
         };
-        apply(ctx, page_of(&v), true, None)?;
+        apply(ctx, page_of(&v), &mut known, true, None)?;
         if let Some(next) = v["@odata.nextLink"].as_str() {
             store.set_delta_link(id, Some(next))?;
             path = path_of(next);
@@ -500,12 +519,13 @@ async fn first_listing(
     let store = ctx.store;
     let folder = ctx.folder;
     let raw = enc(&folder.raw_name);
+    let mut known = store.local_remote_ids(folder.id)?.into_iter().collect();
     if !listings.contains_key(&folder.id) {
         // The newest first, so a big folder shows its recent mail at once; the delta brings
         // them again, already known.
         let v = pages.get(&format!("{ROOT}/{raw}/messages?$top=100&$orderby=receivedDateTime%20desc&$select={SELECT}")).await?;
         let mut seen = HashSet::new();
-        apply(ctx, page_of(&v), false, Some(&mut seen))?;
+        apply(ctx, page_of(&v), &mut known, false, Some(&mut seen))?;
         listings.insert(folder.id, Listing { next: format!("{ROOT}/{raw}/messages/delta?$select={SELECT}"), seen });
     }
     let total = server.map_or(0, |s| s.0 as u64);
@@ -520,7 +540,7 @@ async fn first_listing(
                 return Err(e);
             }
         };
-        apply(ctx, page_of(&v), false, Some(&mut listing.seen))?;
+        apply(ctx, page_of(&v), &mut known, false, Some(&mut listing.seen))?;
         (ctx.report)(Progress::Headers { folder_id: folder.id, done: listing.seen.len() as u64, total });
         if let Some(next) = v["@odata.nextLink"].as_str() {
             listing.next = path_of(next);
@@ -547,13 +567,18 @@ fn page_of(v: &Value) -> &[Value] {
     v["value"].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
-/// One page of messages into the store: new ones, changed flags, removed ones. `incremental`:
-/// changes since a complete listing (new unread mail is news). `seen` collects the ids a
-/// first listing brought.
-fn apply(ctx: &FolderCtx<'_>, page: &[Value], incremental: bool, mut seen: Option<&mut HashSet<String>>) -> Result<()> {
+/// One page of messages into the store: new ones, changed flags, removed ones. `known`: the
+/// folder's stored ids, kept up to date. `incremental`: changes since a complete listing (new
+/// unread mail is news). `seen` collects the ids a first listing brought.
+fn apply(
+    ctx: &FolderCtx<'_>,
+    page: &[Value],
+    known: &mut HashSet<String>,
+    incremental: bool,
+    mut seen: Option<&mut HashSet<String>>,
+) -> Result<()> {
     let store = ctx.store;
     let folder_id = ctx.folder.id;
-    let known: HashSet<String> = store.local_remote_ids(folder_id)?.into_iter().collect();
     let mut fresh: Vec<HeaderRecord> = Vec::new();
     let mut changes = Vec::new();
     let mut gone = Vec::new();
@@ -581,9 +606,13 @@ fn apply(ctx: &FolderCtx<'_>, page: &[Value], incremental: bool, mut seen: Optio
     }
     if !gone.is_empty() {
         store.remove_remote_ids(folder_id, &gone)?;
+        for id in &gone {
+            known.remove(id);
+        }
         changed.push(folder_id);
     }
     if !fresh.is_empty() {
+        known.extend(fresh.iter().filter_map(|r| r.remote_id.clone()));
         changed.push(folder_id);
     }
     if !changed.is_empty() {
@@ -814,7 +843,7 @@ mod tests {
             listings: &mut HashMap<i64, Listing>,
             folder: &Folder,
             server: Option<(u32, u32)>,
-            asked: Option<Instant>,
+            asked: &mut Option<Instant>,
         ) -> (Result<Step>, Vec<Progress>) {
             let reported = Mutex::new(Vec::new());
             let report = |p: Progress| reported.lock().unwrap().push(p);
@@ -831,6 +860,22 @@ mod tests {
             let r = futures::executor::block_on(step(pages, listings, &ctx, server, asked));
             (r, reported.into_inner().unwrap())
         }
+
+        /// One step as a session takes it, with `known`'s bookkeeping.
+        fn known_step(&self, pages: &mut Fake, known: &Known, folder: &Folder) -> Result<Step> {
+            let report = |_: Progress| {};
+            let none = HashMap::new();
+            let ctx = FolderCtx {
+                store: &self.store,
+                account: &self.account,
+                folder,
+                label_folders: &none,
+                first_in_pass: true,
+                epoch: self.store.local_epoch(),
+                report: &report,
+            };
+            futures::executor::block_on(known_step(pages, &mut HashMap::new(), known, &ctx))
+        }
     }
 
     impl Drop for Setup {
@@ -845,7 +890,7 @@ mod tests {
             page(vec![msg("a", true), msg("b", true)], None, None),
             page(vec![msg("a", true), msg("b", true)], None, Some("/delta-1")),
         ]);
-        let (r, _) = s.step(&mut pages, &mut HashMap::new(), folder, None, None);
+        let (r, _) = s.step(&mut pages, &mut HashMap::new(), folder, None, &mut None);
         assert_eq!(r.unwrap(), Step::Done);
     }
 
@@ -861,7 +906,7 @@ mod tests {
             page(vec![msg("a", true), msg("b", true)], Some("/next-1"), None),
             page(vec![msg("c", false)], None, Some("/delta-1")),
         ]);
-        let (r, reported) = s.step(&mut pages, &mut HashMap::new(), &inbox, Some((3, 1)), None);
+        let (r, reported) = s.step(&mut pages, &mut HashMap::new(), &inbox, Some((3, 1)), &mut None);
         assert_eq!(r.unwrap(), Step::Done);
         assert!(pages.asked[0].contains("$orderby=receivedDateTime%20desc"), "the newest first: {:?}", pages.asked);
         assert!(pages.asked[1].contains("/messages/delta?"));
@@ -885,7 +930,7 @@ mod tests {
             page(vec![msg("b", true)], Some("/next-1"), None),
             Err(anyhow!("the connection dropped")),
         ]);
-        let (r, _) = s.step(&mut pages, &mut listings, &inbox, None, None);
+        let (r, _) = s.step(&mut pages, &mut listings, &inbox, None, &mut None);
         assert!(r.is_err());
         assert!(listings.is_empty(), "the listing's pages aren't kept");
         assert_eq!(s.ids(&inbox), ["a", "b"], "a wasn't on the pages seen, but nothing is removed for that");
@@ -895,7 +940,7 @@ mod tests {
             page(vec![msg("b", true)], None, None),
             page(vec![msg("a", true), msg("b", true)], None, Some("/delta-1")),
         ]);
-        let (r, _) = s.step(&mut pages, &mut listings, &inbox, None, None);
+        let (r, _) = s.step(&mut pages, &mut listings, &inbox, None, &mut None);
         assert_eq!(r.unwrap(), Step::Done);
         assert!(pages.asked[0].contains("$orderby"), "started again: {:?}", pages.asked);
         assert_eq!(s.ids(&inbox), ["a", "b"]);
@@ -912,10 +957,10 @@ mod tests {
         answers.push(page(vec![], None, Some("/delta-1")));
         let mut pages = Fake::new(answers);
         let mut listings = HashMap::new();
-        let (r, _) = s.step(&mut pages, &mut listings, &work, None, None);
+        let (r, _) = s.step(&mut pages, &mut listings, &work, None, &mut None);
         assert_eq!(r.unwrap(), Step::More);
         assert!(!s.store.folder_sync_state(work.id).unwrap().complete);
-        let (r, _) = s.step(&mut pages, &mut listings, &work, None, None);
+        let (r, _) = s.step(&mut pages, &mut listings, &work, None, &mut None);
         assert_eq!(r.unwrap(), Step::Done);
         assert_eq!(s.ids(&work).len(), PAGES_PER_STEP + 1);
         assert!(pages.answers.is_empty());
@@ -931,7 +976,7 @@ mod tests {
             None,
             Some("/delta-2"),
         )]);
-        let (r, reported) = s.step(&mut pages, &mut HashMap::new(), &inbox, None, None);
+        let (r, reported) = s.step(&mut pages, &mut HashMap::new(), &inbox, None, &mut None);
         assert_eq!(r.unwrap(), Step::Done);
         assert_eq!(pages.asked, ["/delta-1"]);
         assert_eq!(s.ids(&inbox), ["a", "c", "d"]);
@@ -949,43 +994,73 @@ mod tests {
         listed(&s, &inbox);
         let mut pages = Fake::new(vec![Err(DeltaExpired.into())]);
         let mut listings = HashMap::new();
-        let (r, _) = s.step(&mut pages, &mut listings, &inbox, None, None);
+        let (r, _) = s.step(&mut pages, &mut listings, &inbox, None, &mut None);
         assert_eq!(r.unwrap(), Step::More);
         assert_eq!(s.store.delta_link(inbox.id).unwrap(), None);
         assert!(!s.store.folder_sync_state(inbox.id).unwrap().complete);
         // b went while the link was expired: the new listing doesn't bring it, so it goes.
         let mut pages = Fake::new(vec![page(vec![msg("a", true)], None, None), page(vec![msg("a", true)], None, Some("/delta-2"))]);
-        let (r, _) = s.step(&mut pages, &mut listings, &inbox, None, None);
+        let (r, _) = s.step(&mut pages, &mut listings, &inbox, None, &mut None);
         assert_eq!(r.unwrap(), Step::Done);
         assert_eq!(s.ids(&inbox), ["a"]);
     }
 
     #[test]
-    fn a_quiet_folder_isnt_asked_but_the_inbox_always_is() {
+    fn a_quiet_folder_isnt_asked_until_its_time_comes_but_the_inbox_always_is() {
         let s = Setup::new("quiet");
         let (inbox, work) = (s.folder("AAMk-inbox"), s.folder("AAMk-work"));
         listed(&s, &inbox);
         listed(&s, &work);
-        let just_now = Some(Instant::now());
-        // No answers: a GET would panic.
-        let (r, _) = s.step(&mut Fake::new(vec![]), &mut HashMap::new(), &work, Some((2, 0)), just_now);
+        let just_now = Instant::now();
+        let mut asked = Some(just_now);
+        // No answers: a GET would panic. Skipped, it isn't counted as asked.
+        let (r, _) = s.step(&mut Fake::new(vec![]), &mut HashMap::new(), &work, Some((2, 0)), &mut asked);
         assert_eq!(r.unwrap(), Step::Done);
-        // Its counts moved: asked.
+        assert_eq!(asked, Some(just_now), "a skip doesn't put the recheck off");
+        // Its counts moved: asked, and when kept.
         let mut pages = Fake::new(vec![page(vec![msg("c", false)], None, Some("/delta-2"))]);
-        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &work, Some((3, 1)), just_now);
+        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &work, Some((3, 1)), &mut asked);
         assert_eq!(r.unwrap(), Step::Done);
         assert_eq!(pages.asked.len(), 1);
+        assert!(asked.unwrap() > just_now);
         // Not asked for a while: asked, counts or not.
-        let long_ago = Instant::now().checked_sub(QUIET_RECHECK + Duration::from_secs(1));
+        let mut asked = Instant::now().checked_sub(QUIET_RECHECK + Duration::from_secs(1));
         let mut pages = Fake::new(vec![page(vec![], None, Some("/delta-3"))]);
-        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &work, Some((3, 1)), long_ago);
+        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &work, Some((3, 1)), &mut asked);
         assert_eq!(r.unwrap(), Step::Done);
         assert_eq!(pages.asked.len(), 1);
+        assert!(asked.unwrap().elapsed() < Duration::from_secs(5));
         // The Inbox, every time.
         let mut pages = Fake::new(vec![page(vec![], None, Some("/delta-2"))]);
-        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &inbox, Some((2, 0)), just_now);
+        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &inbox, Some((2, 0)), &mut Some(Instant::now()));
         assert_eq!(r.unwrap(), Step::Done);
         assert_eq!(pages.asked, ["/delta-1"]);
+    }
+
+    /// Through the session's own bookkeeping: passes a minute apart skip a quiet folder, and a
+    /// skip doesn't count as asking, so once `QUIET_RECHECK` has passed since Graph last
+    /// brought it up to date, the next pass asks.
+    #[test]
+    fn passes_ask_a_quiet_folder_again_after_the_recheck_time() {
+        let s = Setup::new("recheck");
+        let work = s.folder("AAMk-work");
+        listed(&s, &work);
+        let known = Known::default();
+        known.counts.lock().unwrap().insert("AAMk-work".into(), (2, 0));
+        // Brought up to date a little under the recheck time ago.
+        let then = Instant::now().checked_sub(QUIET_RECHECK - Duration::from_secs(30)).unwrap();
+        known.asked.lock().unwrap().insert(work.id, then);
+        for _ in 0..3 {
+            assert_eq!(s.known_step(&mut Fake::new(vec![]), &known, &work).unwrap(), Step::Done, "quiet: skipped");
+        }
+        assert_eq!(known.asked.lock().unwrap()[&work.id], then, "the skips didn't put the recheck off");
+        // The recheck time passes.
+        let old = Instant::now().checked_sub(QUIET_RECHECK + Duration::from_secs(1)).unwrap();
+        known.asked.lock().unwrap().insert(work.id, old);
+        let mut pages = Fake::new(vec![page(vec![], None, Some("/delta-2"))]);
+        assert_eq!(s.known_step(&mut pages, &known, &work).unwrap(), Step::Done);
+        assert_eq!(pages.asked, ["/delta-1"], "asked again");
+        assert!(known.asked.lock().unwrap()[&work.id] > old, "and the time kept");
     }
 
     #[test]
