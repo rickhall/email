@@ -393,12 +393,17 @@ describe('compose', () => {
         if (i) await w.keyboard.press('Enter');
         await w.keyboard.type(line);
       }
-      // From the end of "three()" up into "one()", part-way: the whole lines.
+      // From the end of "three()" up into "one()", part-way: the whole lines. (The browser moves
+      // the selection and the editor takes it in after: each move is waited for, as a key
+      // pressed before then can be undone when the editor draws its own selection again.)
+      const startsIn = (text) =>
+        w.waitForFunction((t) => document.querySelector('.cmp-editor .ProseMirror').editor?.state.selection.$from.parent.textContent === t, text);
       for (let i = 0; i < 3; i++) await w.keyboard.press('ArrowLeft');
+      await w.waitForFunction(() => document.querySelector('.cmp-editor .ProseMirror').editor?.state.selection.$from.parentOffset === 4);
       await w.keyboard.press('Shift+ArrowUp');
+      await startsIn('  two()');
       await w.keyboard.press('Shift+ArrowUp');
-      // (The editor has taken the selection's move before the click: a real one comes later.)
-      await w.waitForFunction(() => document.querySelector('.cmp-editor .ProseMirror').editor?.state.selection.$from.parent.textContent === 'one()');
+      await startsIn('one()');
       await w.locator('.fmt-btn[aria-label="Code block"]').click();
       assert.equal(await editor.locator('pre').count(), 1, 'one block');
       assert.equal(await editor.locator('pre').innerText(), 'one()\n  two()\nthree()');
@@ -1692,9 +1697,18 @@ describe('search', () => {
       const seen = new Set();
       const rows = page.locator('.search-layer .row');
       for (let k = 0; k < Math.min(20, await rows.count()) && seen.size < 2; k++) {
+        const subject = (await rows.nth(k).locator('.row-subject').textContent()).trim();
         await rows.nth(k).click();
-        await page.waitForFunction(() => document.querySelector('.reader iframe, .reader .plain'));
-        await page.waitForTimeout(500);
+        // Once it's shown (the one before stays up until it's ready), and marked: the search's
+        // words are taken 300 ms after typing, and painted once the body is in. Waited for, not a
+        // fixed time.
+        await page.waitForFunction((s) => document.querySelector('.reader .reader-subject')?.textContent?.trim() === s, subject);
+        await page
+          .waitForFunction(() => {
+            const f = document.querySelector('.reader iframe');
+            return f ? !!f.contentDocument?.querySelector('mark.search-hit') : !!document.querySelector('.reader .plain') && CSS.highlights?.get('search-hit')?.size > 0;
+          }, null, { timeout: 5000 })
+          .catch(() => {});
         const on = await marked();
         const kind = on.frame ? 'html' : 'plain';
         if (seen.has(kind)) continue;
