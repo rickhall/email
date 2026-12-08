@@ -1,6 +1,7 @@
 //! Sync engine.
 //!
-//! Each account runs several independent tasks, each on its own IMAP connection:
+//! Each account runs several independent tasks, each on its own connection to the account's
+//! mail service (`service::MailService`; IMAP for now):
 //!
 //! * **headers**  – walks folders in priority order, calling a pluggable [`HeaderSync`]
 //!   strategy one step (one chunk) at a time, so a folder switch preempts within a chunk.
@@ -19,6 +20,7 @@
 
 pub mod chunked;
 pub mod export;
+pub mod service;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -31,9 +33,9 @@ use tokio::task::JoinHandle;
 
 use crate::imap::{self, Connection, ServerConfig};
 use crate::mime;
-use crate::partial;
 use crate::model::*;
 use crate::store::Store;
+use service::{Address, FolderMoved, MailService, MailSession};
 
 /// Outcome of one strategy step on one folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +156,8 @@ struct Shared {
     server: ServerConfig,
     /// An account signed in with Microsoft or Google: its access tokens; None: `server` has the password.
     oauth: Option<Arc<crate::oauth::Session>>,
+    /// Where the account's mail is: every task's connections come from here.
+    service: Arc<dyn MailService>,
     /// A Microsoft account's tags and snooze, through Graph (`crate::graph`), when allowed.
     graph: Option<Arc<crate::graph::Graph>>,
     /// Wakes the Graph task (our own changes went out).
@@ -212,8 +216,7 @@ impl Shared {
 
     /// The Inbox was selected: note whether the server keeps custom keywords (`\*` among its
     /// permanent flags), which tags and snooze depend on.
-    pub(crate) fn note_keywords(&self, mb: &async_imap::types::Mailbox) {
-        let yes = mb.permanent_flags.iter().any(|f| matches!(f, async_imap::types::Flag::MayCreate));
+    pub(crate) fn note_keywords(&self, yes: bool) {
         match self.store.set_keywords_supported(self.account.id, yes) {
             Ok(true) => {
                 tracing::info!(keywords = yes, "server keyword support");
@@ -266,48 +269,26 @@ impl Shared {
         }
     }
 
-    async fn connect(&self) -> Result<Connection> {
+    async fn connect(&self) -> Result<Box<dyn MailSession>> {
         use std::sync::atomic::Ordering;
         if self.auth_failed.load(Ordering::SeqCst) {
             // Park: AccountSync is replaced once the user supplies a new password.
             std::future::pending::<()>().await;
         }
-        let mut renewed = false;
-        loop {
-            let credentials = match self.credentials().await {
-                Ok(c) => c,
-                Err(e) => {
-                    if e.is::<crate::oauth::SignInNeeded>() && !self.auth_failed.swap(true, Ordering::SeqCst) {
-                        tracing::warn!(account = self.account.email, "sign-in no longer valid; pausing sync: {e:#}");
-                        self.set_status(SyncPhase::Auth, None, 0, 0, Some(format!("{e:#}")));
-                    }
-                    return Err(e);
+        match self.service.connect().await {
+            Ok(conn) => {
+                *self.gmail.lock().unwrap() = conn.gmail();
+                Ok(conn)
+            }
+            Err(e) => {
+                if e.is::<crate::oauth::SignInNeeded>() && !self.auth_failed.swap(true, Ordering::SeqCst) {
+                    tracing::warn!(account = self.account.email, "sign-in no longer valid; pausing sync: {e:#}");
+                    self.set_status(SyncPhase::Auth, None, 0, 0, Some(format!("{e:#}")));
+                } else if imap::is_auth_error(&e) && !self.auth_failed.swap(true, Ordering::SeqCst) {
+                    tracing::warn!(account = self.account.email, "credentials rejected; pausing sync: {e:#}");
+                    self.set_status(SyncPhase::Auth, None, 0, 0, Some(format!("{e:#}")));
                 }
-            };
-            let cfg = ServerConfig { credentials, ..self.server.clone() };
-            match imap::connect(&cfg).await {
-                Ok(conn) => {
-                    *self.gmail.lock().unwrap() = conn.caps.gmail;
-                    return Ok(conn);
-                }
-                Err(e) => {
-                    // A turned-down access token may just have expired (or been revoked by a
-                    // password change elsewhere): renew it and try once more before asking
-                    // for a new sign-in.
-                    if let (Some(session), imap::Credentials::OAuth2 { access_token }) = (&self.oauth, &cfg.credentials) {
-                        if imap::is_auth_error(&e) && !renewed {
-                            tracing::info!(account = self.account.email, "access token turned down; renewing: {e:#}");
-                            session.forget(access_token).await;
-                            renewed = true;
-                            continue;
-                        }
-                    }
-                    if imap::is_auth_error(&e) && !self.auth_failed.swap(true, Ordering::SeqCst) {
-                        tracing::warn!(account = self.account.email, "credentials rejected; pausing sync: {e:#}");
-                        self.set_status(SyncPhase::Auth, None, 0, 0, Some(format!("{e:#}")));
-                    }
-                    return Err(e);
-                }
+                Err(e)
             }
         }
     }
@@ -419,9 +400,12 @@ impl AccountSync {
     ) -> AccountSync {
         let (focus_tx, focus) = watch::channel(None);
         let (urgent_tx, urgent_rx) = mpsc::unbounded_channel();
+        let service: Arc<dyn MailService> =
+            Arc::new(service::ImapService { email: account.email.clone(), server: server.clone(), oauth: oauth.clone(), strategy: strategy.clone() });
         let shared = Arc::new(Shared {
             store,
             oauth,
+            service,
             graph,
             graph_refresh: Notify::new(),
             header: Mutex::new(initial_status(account.id)),
@@ -603,7 +587,7 @@ async fn status_task(shared: Arc<Shared>) {
 /// sleep, a network change) would otherwise leave the command waiting indefinitely.
 macro_rules! guarded {
     ($conn:expr, $what:expr, $cmd:expr) => {{
-        let activity = $conn.activity.clone();
+        let activity = $conn.activity();
         imap::stall_timeout(&activity, STALL_TIMEOUT, $what, $cmd).await.and_then(|r| r.map_err(anyhow::Error::from))
     }};
 }
@@ -619,8 +603,8 @@ const QUIET_CHECK: Duration = Duration::from_secs(15);
 
 /// The connection answers a NOOP within 10 s. One dropped without a word can leave it
 /// unanswered for minutes.
-async fn answers(c: &mut Connection) -> bool {
-    matches!(tokio::time::timeout(Duration::from_secs(10), c.session.noop()).await, Ok(Ok(_)))
+async fn answers(c: &mut dyn MailSession) -> bool {
+    matches!(tokio::time::timeout(Duration::from_secs(10), c.noop()).await, Ok(Ok(_)))
 }
 /// How long a check for new mail is waited for (shown as "Updating…") at most.
 const CHECK_WAIT: Duration = Duration::from_secs(20);
@@ -751,19 +735,19 @@ async fn header_task(shared: Arc<Shared>) -> Result<()> {
             // synced: a count would get ahead of the list (an unread "1" with no new message).
             if first_step_done && shared.dirty.lock().unwrap().is_empty() {
                 if shared.counts_due.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    sweep_counts(&shared, &mut conn, None).await?;
+                    sweep_counts(&shared, conn.as_mut(), None).await?;
                     last_full_sweep = Some(tokio::time::Instant::now());
                 } else {
                     let dirty: HashSet<i64> = std::mem::take(&mut *shared.counts_dirty.lock().unwrap());
                     if !dirty.is_empty() {
-                        sweep_counts(&shared, &mut conn, Some(&dirty)).await?;
+                        sweep_counts(&shared, conn.as_mut(), Some(&dirty)).await?;
                     }
                 }
             }
             let folders = shared.store.folders(account.id)?;
             let label_folders = gmail_label_map(&folders);
             let current_focus = *focus.borrow_and_update();
-            let mut plan = shared.strategy.plan(account, &folders, current_focus, conn.caps.gmail);
+            let mut plan = shared.strategy.plan(account, &folders, current_focus, conn.gmail());
             // Server-pushed changes jump the queue and get a fresh incremental check: the folder
             // on screen first, then the Inbox, All Mail (a long step on big accounts) last.
             let mut dirty: Vec<i64> = shared.dirty.lock().unwrap().drain().collect();
@@ -779,13 +763,13 @@ async fn header_task(shared: Arc<Shared>) -> Result<()> {
             }
             let Some(&next) = plan.iter().find(|id| !done.contains(id)) else {
                 if shared.counts_due.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    sweep_counts(&shared, &mut conn, None).await?;
+                    sweep_counts(&shared, conn.as_mut(), None).await?;
                     last_full_sweep = Some(tokio::time::Instant::now());
                     continue;
                 }
                 let dirty: HashSet<i64> = std::mem::take(&mut *shared.counts_dirty.lock().unwrap());
                 if !dirty.is_empty() {
-                    sweep_counts(&shared, &mut conn, Some(&dirty)).await?;
+                    sweep_counts(&shared, conn.as_mut(), Some(&dirty)).await?;
                     continue;
                 }
                 // Everything is in sync: wait for the user to switch folders or the refresh timer.
@@ -838,9 +822,9 @@ async fn header_task(shared: Arc<Shared>) -> Result<()> {
                 report: &report,
             };
             shared.note_folder(next);
-            let activity = conn.activity.clone();
+            let activity = conn.activity();
             let what = format!("syncing {}", folder.raw_name);
-            let step = imap::stall_timeout(&activity, STALL_TIMEOUT, &what, shared.strategy.step(&mut conn, &ctx)).await?;
+            let step = imap::stall_timeout(&activity, STALL_TIMEOUT, &what, conn.sync_step(&ctx)).await?;
             first_step_done = true;
             match step {
                 Ok(Step::Done) => {
@@ -857,7 +841,7 @@ async fn header_task(shared: Arc<Shared>) -> Result<()> {
                     // errors will surface again on the next folder and trigger a reconnect.
                     tracing::warn!(folder = folder.raw_name, "folder sync failed: {}", crate::imap::readable(&e));
                     done.insert(next);
-                    if guarded!(conn, "checking the connection", conn.session.noop()).is_err() {
+                    if guarded!(conn, "checking the connection", conn.noop()).is_err() {
                         return Err(e);
                     }
                 }
@@ -875,17 +859,17 @@ const FULL_SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// STATUS sweep: total/unread for every selectable folder (or just `only`), on the caller's
 /// connection.
-async fn sweep_counts(shared: &Shared, conn: &mut Connection, only: Option<&HashSet<i64>>) -> Result<()> {
+async fn sweep_counts(shared: &Shared, conn: &mut dyn MailSession, only: Option<&HashSet<i64>>) -> Result<()> {
     let folders = shared.store.folders(shared.account.id)?;
     // Folders synced directly (Gmail labels aren't: their contents come from All Mail).
-    let synced: HashSet<i64> = shared.strategy.plan(&shared.account, &folders, None, conn.caps.gmail).into_iter().collect();
+    let synced: HashSet<i64> = shared.strategy.plan(&shared.account, &folders, None, conn.gmail()).into_iter().collect();
     let mut behind = Vec::new();
     let wanted = folders.iter().filter(|f| f.selectable && only.is_none_or(|o| o.contains(&f.id)));
     for (i, f) in wanted.enumerate() {
         // A stall ends the sweep (the connection is gone); a folder's own error doesn't.
         shared.note_folder(f.id);
-        let activity = conn.activity.clone();
-        match imap::stall_timeout(&activity, STALL_TIMEOUT, "counting messages", conn.status(&f.raw_name)).await? {
+        let activity = conn.activity();
+        match imap::stall_timeout(&activity, STALL_TIMEOUT, "counting messages", conn.counts(&f.raw_name)).await? {
             Ok((total, unread)) => {
                 // A fully synced folder shows what's stored, so its badge never promises mail the
                 // list can't show yet; the server's counts only tell whether it's behind. Others
@@ -899,7 +883,7 @@ async fn sweep_counts(shared: &Shared, conn: &mut Connection, only: Option<&Hash
                     // Gmail's STATUS of All Mail counts more than SELECTing it lists (113,400 vs
                     // 113,388 on a real account, every message accounted for): only its unread
                     // count can be compared.
-                    let total = if conn.caps.gmail && f.role == Some(FolderRole::All) { stored.0 } else { total };
+                    let total = if conn.gmail() && f.role == Some(FolderRole::All) { stored.0 } else { total };
                     let server = (total, unread);
                     let mut seen = shared.count_mismatch.lock().unwrap();
                     if stored == server {
@@ -1089,7 +1073,7 @@ fn wake_snoozed(shared: &Shared) -> Result<()> {
 /// only while the folder on screen isn't the Inbox (which has its own watcher).
 async fn idle_task(shared: Arc<Shared>, follow_focus: bool) -> Result<()> {
     let mut focus = shared.focus.clone();
-    let mut conn: Option<Connection> = None;
+    let mut conn: Option<Box<dyn MailSession>> = None;
     // The (folder, server count, server change counter) last caught up on: a difference that a
     // catch-up didn't settle isn't retried until the server's side changes.
     let mut caught_up: Option<(i64, u32, Option<u64>)> = None;
@@ -1124,16 +1108,16 @@ async fn idle_task(shared: Arc<Shared>, follow_focus: bool) -> Result<()> {
             Some(c) => (c, false),
             None => (shared.connect().await?, true),
         };
-        if !c.caps.idle {
+        if !c.pushes() {
             tracing::info!("server has no IDLE; relying on polling");
             answered(&shared, slot, u64::MAX);
             c.logout().await;
             std::future::pending::<()>().await;
             unreachable!();
         }
-        let mb = guarded!(c, "selecting the watched folder", c.select(&raw))?;
+        let mb = c.open_folder(&raw).await?;
         if !follow_focus {
-            shared.note_keywords(&mb);
+            shared.note_keywords(mb.keywords);
         }
         // IDLE only reports what changes after it starts: whatever happened since the folder was
         // last synced (before the first watch, or while a push was being handled) would wait for
@@ -1141,51 +1125,50 @@ async fn idle_task(shared: Arc<Shared>, follow_focus: bool) -> Result<()> {
         // (CONDSTORE) another change counter, which flag changes and expunges move too.
         let stored = shared.store.local_uid_count(folder_id)?;
         let synced_modseq = shared.store.folder_sync_state(folder_id)?.highest_modseq;
-        let moved = mb.exists != stored || mb.highest_modseq.is_some_and(|m| m != synced_modseq);
-        tracing::debug!(folder = raw, server = mb.exists, stored, modseq = ?mb.highest_modseq, synced_modseq, "watching");
+        let moved = mb.exists != stored || mb.change_counter.is_some_and(|m| m != synced_modseq);
+        tracing::debug!(folder = raw, server = mb.exists, stored, modseq = ?mb.change_counter, synced_modseq, "watching");
         // On a new connection (after sleep, a dropped one), catch up regardless: the folder may
         // have changed in ways the counters don't show (or don't have: no CONDSTORE).
-        if (fresh || moved) && caught_up != Some((folder_id, mb.exists, mb.highest_modseq)) {
-            caught_up = Some((folder_id, mb.exists, mb.highest_modseq));
-            sync_pushed_folder(&shared, &mut c, folder_id).await?;
+        if (fresh || moved) && caught_up != Some((folder_id, mb.exists, mb.change_counter)) {
+            caught_up = Some((folder_id, mb.exists, mb.change_counter));
+            sync_pushed_folder(&shared, c.as_mut(), folder_id).await?;
             tracing::info!(folder = raw, "caught up before watching");
             conn = Some(c);
             continue;
         }
-        let imap::Connection { session, caps, activity, .. } = c;
-        let mut handle = session.idle();
-        imap::stall_timeout(&activity, STALL_TIMEOUT, "starting IDLE", handle.init()).await??;
         // Watching, caught up: a check asked for until now is answered (one asked meanwhile is
         // taken up below).
-        if !check.has_changed().unwrap_or(false) {
-            answered(&shared, slot, *check.borrow());
-        }
+        let asked = check.clone();
+        let watching = Box::new(|| {
+            if !asked.has_changed().unwrap_or(false) {
+                answered(&shared, slot, *asked.borrow());
+            }
+        });
+        let mut watched = focus.clone();
+        let stop: BoxFuture<'_, Result<()>> = if follow_focus {
+            Box::pin(async move { Ok(watched.changed().await?) })
+        } else {
+            Box::pin(std::future::pending())
+        };
         let mut woke = imap::wake_watch();
-        let (wait, stop) = handle.wait_with_timeout(Duration::from_secs(25 * 60));
         let pushed = tokio::select! {
-            r = wait => matches!(r?, async_imap::extensions::idle::IdleResponse::NewData(_)),
-            r = focus.changed(), if follow_focus => { r?; false }
+            r = c.watch(stop, watching) => r?,
             // IDLE is silent by design, so it has no stall timeout: after sleep, start over.
             _ = woke.changed() => return Err(imap::disconnected(format!("woke from sleep while watching {raw}; reconnecting"))),
             // Checked now: IDLE may have died quietly (a network change); a new connection,
             // which catches up on the folder before watching it again.
             _ = check.changed() => {
-                drop(stop);
-                drop(handle);
                 caught_up = None;
                 tracing::info!(folder = raw, "checking now: watching on a new connection");
                 continue;
             }
         };
-        drop(stop);
-        let session = imap::stall_timeout(&activity, STALL_TIMEOUT, "ending IDLE", handle.done()).await??;
-        let mut c = imap::Connection { session, caps, selected: Some(raw.clone()), activity };
 
         if pushed {
             let t = std::time::Instant::now();
             // Handle the push right here (new mail, expunges, flag changes, counts) rather than
             // waiting for the headers task, which may be busy with a long step elsewhere.
-            sync_pushed_folder(&shared, &mut c, folder_id).await?;
+            sync_pushed_folder(&shared, c.as_mut(), folder_id).await?;
             tracing::info!(folder = raw, ms = t.elapsed().as_millis() as u64, "IDLE push handled");
         }
         conn = Some(c);
@@ -1194,7 +1177,7 @@ async fn idle_task(shared: Arc<Shared>, follow_focus: bool) -> Result<()> {
 
 /// One incremental step (new mail, flag changes, expunges) on a folder the server just told
 /// us about, on the caller's connection. Bodies of new mail are queued at top priority.
-async fn sync_pushed_folder(shared: &Shared, conn: &mut Connection, folder_id: i64) -> Result<()> {
+async fn sync_pushed_folder(shared: &Shared, conn: &mut dyn MailSession, folder_id: i64) -> Result<()> {
     // A pending user action hasn't reached the server yet, and syncing now would undo it on
     // screen. The outbox sends it within its undo window, so wait for that here: handing the
     // push to the headers task instead can leave new mail waiting behind a long step elsewhere
@@ -1234,9 +1217,9 @@ async fn sync_pushed_folder(shared: &Shared, conn: &mut Connection, folder_id: i
         epoch,
         report: &report,
     };
-    let activity = conn.activity.clone();
+    let activity = conn.activity();
     let what = format!("handling a push for {}", folder.raw_name);
-    match imap::stall_timeout(&activity, STALL_TIMEOUT, &what, shared.strategy.step(conn, &ctx)).await? {
+    match imap::stall_timeout(&activity, STALL_TIMEOUT, &what, conn.sync_step(&ctx)).await? {
         Err(e) if e.is::<crate::store::SyncSuperseded>() => {
             // The user acted meanwhile: hand the folder to the headers task (see above).
             shared.dirty.lock().unwrap().insert(folder_id);
@@ -1249,14 +1232,13 @@ async fn sync_pushed_folder(shared: &Shared, conn: &mut Connection, folder_id: i
     }
     // This folder's counts, now (the other folders catch up in the headers task's next sweep):
     // once fully synced, what's stored, like the sweep (the badge matches the list); during a
-    // first sync, the server's (re-SELECT for EXISTS, then count UNSEEN).
+    // first sync, the server's.
     if shared.store.folder_sync_state(folder_id)?.complete {
         let (total, unread) = shared.store.local_counts(folder_id)?;
         shared.store.set_folder_counts(folder_id, total, unread)?;
     } else {
-        let mb = guarded!(conn, "counting messages", conn.select(&folder.raw_name))?;
-        let unread = guarded!(conn, "counting unread messages", conn.session.search("UNSEEN"))?.len() as u32;
-        shared.store.set_folder_counts(folder_id, mb.exists, unread)?;
+        let (total, unread) = conn.open_counts(&folder.raw_name).await?;
+        shared.store.set_folder_counts(folder_id, total, unread)?;
     }
     shared.emit(CoreEvent::FoldersChanged { account_id: shared.account.id });
     if !shared.counts_dirty.lock().unwrap().is_empty() {
@@ -1284,7 +1266,7 @@ fn preferred_body_folder(shared: &Shared) -> Option<i64> {
 /// structure the IMAP parser can't handle).
 async fn download(
     shared: &Shared,
-    conn: &mut Connection,
+    conn: &mut dyn MailSession,
     ids: &[i64],
     preferred: Option<i64>,
     announce: bool,
@@ -1294,67 +1276,30 @@ async fn download(
     let keep = shared.store.keeps_attachments(shared.account.id)?;
     let whole = whole || keep;
     // Group by the folder we can fetch each message from.
-    let mut by_folder: HashMap<String, Vec<(u32, i64)>> = HashMap::new();
+    let mut by_folder: HashMap<String, Vec<(Address, i64)>> = HashMap::new();
     for &id in ids {
-        if let Some(loc) = shared.store.body_location(id, preferred, crate::store::AddressKind::Uid)? {
-            by_folder.entry(loc.raw_name).or_default().push((loc.uid, id));
+        if let Some(loc) = shared.store.body_location(id, preferred, shared.service.addressing())? {
+            if let Some(at) = Address::of(&loc, shared.service.addressing()) {
+                by_folder.entry(loc.raw_name).or_default().push((at, id));
+            }
         }
     }
     let mut changed = HashSet::new();
     let mut stored = HashSet::new();
     for (raw_name, items) in by_folder {
-        conn.ensure_selected(&raw_name).await?;
-        let uids: Vec<u32> = items.iter().map(|(u, _)| *u).collect();
-        let by_uid: HashMap<u32, i64> = items.into_iter().collect();
+        let at: Vec<Address> = items.iter().map(|(a, _)| a.clone()).collect();
+        let by_address: HashMap<Address, i64> = items.into_iter().collect();
+        let downloaded = conn.fetch_messages(&raw_name, &at, whole).await?;
 
-        // Body-only: messages without attachments come down whole in one FETCH; the rest
-        // fetch just their text parts (grouped by identical part lists) and are rebuilt.
-        // Some malformed BODYSTRUCTUREs make the parser wait forever for data that never comes,
-        // so this step gets a short stall timeout; the caller retries such messages with `whole`.
-        let plans: HashMap<u32, Option<partial::Plan>> = if whole {
-            HashMap::new()
-        } else {
-            let activity = conn.activity.clone();
-            imap::stall_timeout(&activity, Duration::from_secs(20), "reading BODYSTRUCTURE", conn.fetch_plans(&uids))
-                .await
-                .map_err(|_| anyhow::anyhow!("BODYSTRUCTURE response unreadable (stalled)"))??
-                .into_iter()
-                .collect()
-        };
-        let whole: Vec<u32> = uids.iter().copied().filter(|u| !matches!(plans.get(u), Some(Some(_)))).collect();
-        let mut groups: HashMap<String, Vec<u32>> = HashMap::new();
-        for (uid, plan) in &plans {
-            if let Some(plan) = plan {
-                groups.entry(plan.fetch_items()).or_default().push(*uid);
-            }
-        }
-
-        let mut downloaded: Vec<(u32, Vec<u8>, Option<String>)> = conn
-            .fetch_bodies(&whole)
-            .await?
-            .into_iter()
-            .map(|(uid, raw)| (uid, raw, None))
-            .collect();
-        for (items, group) in groups {
-            for f in conn.fetch_items(&group, &items).await? {
-                let Some(uid) = f.uid else { continue };
-                let Some(Some(plan)) = plans.get(&uid) else { continue };
-                match partial::rebuild(plan, &imap::FetchSections(&f), uid) {
-                    Some(raw) => downloaded.push((uid, raw, Some(serde_json::to_string(&plan.omitted)?))),
-                    None => tracing::debug!(uid, "could not rebuild partial message"),
-                }
-            }
-        }
-
-        for (uid, raw, omitted) in downloaded {
-            let Some(&id) = by_uid.get(&uid) else { continue };
+        for service::Fetched { at, raw, omitted } in downloaded {
+            let Some(&id) = by_address.get(&at) else { continue };
             let (snippet, has_att) = mime::body_summary(&raw);
             // A whole message an account doesn't keep attachments for (the fallback after a failed
             // partial download, or one the server described as having none) is stored as the
             // partial download would have stored it: true attachments left out, fetched again
             // when opened.
             let (raw, omitted) = match omitted {
-                None if has_att && !keep => match crate::partial::strip_local(&raw, uid) {
+                None if has_att && !keep => match crate::partial::strip_local(&raw, at.seed()) {
                     Some((stripped, parts)) => (stripped, Some(serde_json::to_string(&parts)?)),
                     None => (raw, None),
                 },
@@ -1406,7 +1351,7 @@ impl Retry {
 /// from the folder on screen (already selected, small) rather than Gmail's huge All Mail.
 async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
     const KEEPALIVE: Duration = Duration::from_secs(4 * 60);
-    let mut conn: Option<Connection> = None;
+    let mut conn: Option<Box<dyn MailSession>> = None;
     let mut woke = imap::wake_watch();
     // After a failed connect, the next waits a while (1 s, doubling to 30 s), however many
     // messages are asked for meanwhile: with no network yet (just started, just woken) each
@@ -1429,7 +1374,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
         let focus = *shared.focus.borrow();
         if let (Some(c), Some(focus)) = (conn.as_mut(), focus) {
             if let Ok(Some((_, raw))) = shared.store.folder(focus) {
-                if guarded!(c, "selecting the folder on screen", c.ensure_selected(&raw)).is_err() {
+                if guarded!(c, "selecting the folder on screen", c.prepare(&raw)).is_err() {
                     conn = None;
                 }
             }
@@ -1439,7 +1384,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
         if let Some(c) = conn.as_mut() {
             // It steps aside for what the user asked for meanwhile (an opened message, a folder
             // change), and goes on after it.
-            if let Err(e) = run_outbox(&shared, c, Some(&rx), None).await {
+            if let Err(e) = run_outbox(&shared, c.as_mut(), Some(&rx), None).await {
                 tracing::debug!("outbox: {}", crate::imap::readable(&e));
                 conn = None;
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1470,7 +1415,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
             _ = tokio::time::sleep(until_due.min(KEEPALIVE)), if next_due.is_some() => continue,
             _ = tokio::time::sleep(KEEPALIVE) => {
                 if let Some(c) = conn.as_mut() {
-                    if guarded!(c, "keeping the connection alive", c.session.noop()).is_err() {
+                    if guarded!(c, "keeping the connection alive", c.noop()).is_err() {
                         conn = None;
                     }
                 }
@@ -1505,8 +1450,8 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
         // answer they go on a new one at once (not after the stall timeout).
         if !(bodies.is_empty() && parts.is_empty() && refresh.is_empty()) {
             if let Some(c) = conn.as_mut() {
-                if c.activity.idle_for() > QUIET_CHECK && !answers(c).await {
-                    tracing::info!(quiet_s = c.activity.idle_for().as_secs(), "the connection didn't answer; a new one for what was asked");
+                if c.activity().idle_for() > QUIET_CHECK && !answers(c.as_mut()).await {
+                    tracing::info!(quiet_s = c.activity().idle_for().as_secs(), "the connection didn't answer; a new one for what was asked");
                     conn = None;
                 }
             }
@@ -1532,11 +1477,11 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
                 }
             }
             let c = conn.as_mut().unwrap();
-            let activity = c.activity.clone();
+            let activity = c.activity();
             let result = imap::stall_timeout(&activity, Duration::from_secs(30), "fetching an opened message", async {
                 // Retry with a whole-message fetch if the body-only path fails.
-                if download(&shared, c, &bodies, focus, true, false).await.is_err() {
-                    download(&shared, c, &bodies, focus, true, true).await?;
+                if download(&shared, c.as_mut(), &bodies, focus, true, false).await.is_err() {
+                    download(&shared, c.as_mut(), &bodies, focus, true, true).await?;
                 }
                 anyhow::Ok(())
             })
@@ -1569,8 +1514,8 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
                     }
                 }
                 let c = conn.as_mut().unwrap();
-                let activity = c.activity.clone();
-                result = imap::stall_timeout(&activity, Duration::from_secs(60), "downloading an attachment", fetch_part(&shared, c, &part, focus))
+                let activity = c.activity();
+                result = imap::stall_timeout(&activity, Duration::from_secs(60), "downloading an attachment", fetch_part(&shared, c.as_mut(), &part, focus))
                     .await
                     .and_then(|r| r);
                 match &result {
@@ -1597,7 +1542,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
             // Bounded: a connection the server dropped quietly can leave a NOOP unanswered for
             // many minutes (and every folder change after it waiting).
             if let Some(c) = conn.as_mut() {
-                if !answers(c).await {
+                if !answers(c.as_mut()).await {
                     tracing::info!("folder change: the connection didn't answer; a new one");
                     conn = None;
                 }
@@ -1616,14 +1561,14 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
                 let queued = shared.store.ops_touching(shared.account.id, &req.touches)?;
                 if !queued.is_empty() {
                     tracing::info!(actions = queued.len(), "folder change: sending the queued actions on its folders first");
-                    run_outbox(&shared, c, None, Some(&queued)).await?;
+                    run_outbox(&shared, c.as_mut(), None, Some(&queued)).await?;
                 }
                 // One that couldn't go (waiting to try again), or queued meanwhile: not yet.
                 if !shared.store.ops_touching(shared.account.id, &req.touches)?.is_empty() {
                     anyhow::bail!("Changes to messages in this folder are still waiting to be sent. Try again once they've gone.");
                 }
-                let activity = c.activity.clone();
-                imap::stall_timeout(&activity, Duration::from_secs(60), "changing folders", folder_job(&shared, c, &req.op)).await?
+                let activity = c.activity();
+                imap::stall_timeout(&activity, Duration::from_secs(60), "changing folders", folder_job(&shared, c.as_mut(), &req.op)).await?
             }
             .await;
             if let Err(e) = &result {
@@ -1648,8 +1593,8 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
             // Actions queued just before (replied/forwarded markers) go first: the folder sync
             // waits for them, and this task is the one that sends them.
             let synced = async {
-                run_outbox(&shared, c, None, None).await?;
-                sync_pushed_folder(&shared, c, folder_id).await
+                run_outbox(&shared, c.as_mut(), None, None).await?;
+                sync_pushed_folder(&shared, c.as_mut(), folder_id).await
             };
             if let Err(e) = synced.await {
                 tracing::debug!("refresh failed: {}", crate::imap::readable(&e));
@@ -1663,13 +1608,11 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
 
 /// Do a [`FolderOp`], then list the folders again (also after a failure partway: some may have
 /// gone), so the sidebar shows what the server has.
-async fn folder_job(shared: &Shared, c: &mut Connection, op: &FolderOp) -> Result<FolderDone> {
+async fn folder_job(shared: &Shared, c: &mut dyn MailSession, op: &FolderOp) -> Result<FolderDone> {
     let done = async {
         match op {
             FolderOp::Create { parent, name } => {
-                let sep = c.separator(parent.as_deref()).await?;
-                let raw = imap::new_folder_raw(parent.as_deref(), name, &sep).map_err(|m| anyhow::anyhow!(m))?;
-                c.create_folder(&raw).await?;
+                let raw = c.create_folder(parent.as_deref(), name).await?;
                 tracing::info!(folder = raw, "folder created");
                 Ok(FolderDone::Created(raw))
             }
@@ -1679,7 +1622,7 @@ async fn folder_job(shared: &Shared, c: &mut Connection, op: &FolderOp) -> Resul
                 let mut n = 0u32;
                 for (raw, selectable) in folders {
                     if *selectable {
-                        n += c.status(raw).await?.0;
+                        n += c.counts(raw).await?.0;
                     }
                 }
                 if n > *seen {
@@ -1692,14 +1635,7 @@ async fn folder_job(shared: &Shared, c: &mut Connection, op: &FolderOp) -> Resul
                 Ok(FolderDone::Deleted)
             }
             FolderOp::Rename { raw, subfolders, name } => {
-                let sep = c.separator(Some(raw)).await?;
-                let to = imap::renamed_raw(raw, name, &sep).map_err(|m| anyhow::anyhow!(m))?;
-                c.rename_folder(raw, &to).await?;
-                for sub in subfolders {
-                    if let Some(rest) = sub.strip_prefix(raw.as_str()) {
-                        c.resubscribe(sub, &format!("{to}{rest}")).await;
-                    }
-                }
+                let (to, sep) = c.rename_folder(raw, subfolders, name).await?;
                 // Before the list is read again: as new names, they'd be new folders (their
                 // messages dropped and downloaded again).
                 shared.store.rename_folder_rows(shared.account.id, raw, &to, &sep)?;
@@ -1707,25 +1643,13 @@ async fn folder_job(shared: &Shared, c: &mut Connection, op: &FolderOp) -> Resul
                 Ok(FolderDone::Renamed(to))
             }
             FolderOp::Move { raw, subfolders, to, name, fallback, folders } => {
-                let (sep, takes) = c.folder_room(to.as_deref()).await?;
-                let target = imap::new_folder_raw(to.as_deref(), name, &sep).map_err(|m| anyhow::anyhow!(m))?;
-                let moved = if takes {
-                    c.rename_folder(raw, &target).await
-                } else {
-                    Err(anyhow::anyhow!("{} takes no folders", to.as_deref().unwrap_or("the top")))
-                };
-                match moved {
-                    Ok(()) => {
-                        for sub in subfolders {
-                            if let Some(rest) = sub.strip_prefix(raw.as_str()) {
-                                c.resubscribe(sub, &format!("{target}{rest}")).await;
-                            }
-                        }
+                match c.move_folder(raw, subfolders, to.as_deref(), name).await? {
+                    FolderMoved::Moved { raw: target, sep } => {
                         shared.store.rename_folder_rows(shared.account.id, raw, &target, &sep)?;
                         tracing::info!(from = raw, to = target, "folder moved");
                         Ok(FolderDone::Moved(target))
                     }
-                    Err(e) if *fallback && (!takes || is_rejection(&e)) => {
+                    FolderMoved::CantGoThere(e) if *fallback => {
                         let Some(to) = to.as_deref() else { return Err(e) };
                         tracing::info!(folder = raw, to, "the folder can't go there: its mail goes, then the emptied folders: {}", crate::imap::readable(&e));
                         for (f, selectable) in folders {
@@ -1735,14 +1659,14 @@ async fn folder_job(shared: &Shared, c: &mut Connection, op: &FolderOp) -> Resul
                         }
                         // Each deleted only once the server counts nothing left in it.
                         for (f, selectable) in folders {
-                            if *selectable && c.status(f).await?.0 > 0 {
+                            if *selectable && c.counts(f).await?.0 > 0 {
                                 anyhow::bail!("Some mail in {} didn't move to Trash, so the folder was kept.", crate::imap::decode_mutf7(f));
                             }
                             c.delete_folder(f).await?;
                         }
                         Ok(FolderDone::MailMoved)
                     }
-                    Err(e) => Err(e),
+                    FolderMoved::CantGoThere(e) => Err(e),
                 }
             }
         }
@@ -1976,7 +1900,7 @@ fn is_rejection(e: &anyhow::Error) -> bool {
 /// change (see `FolderRequest::touches`).
 async fn run_outbox(
     shared: &Shared,
-    conn: &mut Connection,
+    conn: &mut dyn MailSession,
     yield_to: Option<&mpsc::UnboundedReceiver<Job>>,
     only: Option<&[i64]>,
 ) -> Result<()> {
@@ -1988,11 +1912,11 @@ async fn run_outbox(
     // Without an answer, a new one at once: nothing claimed or tried, so it counts as no attempt.
     // (A folder change asks its connection itself, before sending `only`.)
     if only.is_none()
-        && conn.activity.idle_for() > QUIET_CHECK
+        && conn.activity().idle_for() > QUIET_CHECK
         && shared.store.next_op_due(shared.account.id)?.is_some_and(|t| t <= now_ms())
         && !answers(conn).await
     {
-        tracing::info!(quiet_s = conn.activity.idle_for().as_secs(), "queued changes: the connection didn't answer; a new one");
+        tracing::info!(quiet_s = conn.activity().idle_for().as_secs(), "queued changes: the connection didn't answer; a new one");
         return Err(imap::disconnected("the server didn't answer before the queued changes were sent".into()));
     }
     let next = || match only {
@@ -2015,7 +1939,7 @@ async fn run_outbox(
                 paused = true;
                 break;
             }
-            let activity = conn.activity.clone();
+            let activity = conn.activity();
             let sent = if let ServerOp::Graph { .. } | ServerOp::GraphReport { .. } = &ops[0] {
                 run_graph_op(shared, &ops[0]).await
             } else {
@@ -2145,22 +2069,21 @@ async fn run_outbox(
 
 /// Fetch one omitted attachment: its section is recorded when the body was downloaded, or
 /// recovered from BODYSTRUCTURE for entries stored before that.
-async fn fetch_part(shared: &Shared, conn: &mut Connection, req: &PartRequest, preferred: Option<i64>) -> Result<Vec<u8>> {
-    let loc = shared
-        .store
-        .body_location(req.message_id, preferred, crate::store::AddressKind::Uid)?
-        .ok_or_else(|| anyhow::anyhow!("This message is no longer on the server."))?;
-    conn.ensure_selected(&loc.raw_name).await?;
+async fn fetch_part(shared: &Shared, conn: &mut dyn MailSession, req: &PartRequest, preferred: Option<i64>) -> Result<Vec<u8>> {
+    let gone = || anyhow::anyhow!("This message is no longer on the server.");
+    let by = shared.service.addressing();
+    let loc = shared.store.body_location(req.message_id, preferred, by)?.ok_or_else(gone)?;
+    let at = Address::of(&loc, by).ok_or_else(gone)?;
     if req.whole {
         return conn
-            .fetch_bodies(&[loc.uid])
+            .fetch_whole(&loc.raw_name, std::slice::from_ref(&at))
             .await?
             .into_iter()
             .next()
             .map(|(_, raw)| raw)
-            .ok_or_else(|| anyhow::anyhow!("This message is no longer on the server."));
+            .ok_or_else(gone);
     }
-    conn.fetch_omitted_part(loc.uid, req.ordinal, req.section.as_deref(), req.encoding.as_deref()).await
+    conn.fetch_part(&loc.raw_name, &at, req).await
 }
 
 const BODY_BATCH: usize = 40;
@@ -2173,7 +2096,7 @@ const MAX_BODY_FAILURES: u32 = 3;
 
 async fn body_task(shared: Arc<Shared>) -> Result<()> {
     // Connected only while there is work; closed as soon as the queue is empty.
-    let mut conn: Option<Connection> = None;
+    let mut conn: Option<Box<dyn MailSession>> = None;
     loop {
         let focus = *shared.focus.borrow();
         let preferred = preferred_body_folder(&shared);
@@ -2190,7 +2113,7 @@ async fn body_task(shared: Arc<Shared>) -> Result<()> {
                 if inflight.contains(&id) || failures.get(&id).is_some_and(|&n| n >= MAX_BODY_FAILURES) {
                     continue;
                 }
-                let Some(loc) = shared.store.body_location(id, preferred, crate::store::AddressKind::Uid)? else { continue };
+                let Some(loc) = shared.store.body_location(id, preferred, shared.service.addressing())? else { continue };
                 // Keep a batch within one folder so it is a single UID FETCH.
                 if *folder.get_or_insert(loc.folder_id) != loc.folder_id {
                     continue;
@@ -2238,8 +2161,8 @@ async fn body_task(shared: Arc<Shared>) -> Result<()> {
             batch.iter().any(|id| failures.contains_key(id))
         };
         let started = std::time::Instant::now();
-        let activity = c.activity.clone();
-        let result = imap::stall_timeout(&activity, BODY_STALL, "downloading bodies", download(&shared, c, &batch, preferred, false, whole))
+        let activity = c.activity();
+        let result = imap::stall_timeout(&activity, BODY_STALL, "downloading bodies", download(&shared, c.as_mut(), &batch, preferred, false, whole))
             .await
             .and_then(|r| r);
         {

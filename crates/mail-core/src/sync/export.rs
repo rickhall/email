@@ -19,7 +19,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 
 use super::Shared;
-use crate::imap::Connection;
+use super::service::{Address, MailSession};
 
 /// Messages fetched per command.
 const FETCH_BATCH: usize = 25;
@@ -126,7 +126,7 @@ impl Exporter {
         let mut summary = ExportSummary { path: work.clone(), written: 0, partial: 0, failed: 0, cancelled: false };
         let mut fetched: HashMap<i64, PathBuf> = HashMap::new();
         let mut unfetchable: std::collections::HashSet<i64> = Default::default();
-        let mut conn: Option<Connection> = None;
+        let mut conn: Option<Box<dyn MailSession>> = None;
         let mut report: Vec<String> = Vec::new();
         let mut done = 0u32;
 
@@ -152,7 +152,8 @@ impl Exporter {
                 };
                 match got {
                     Ok(bodies) => {
-                        let by_uid: HashMap<u32, Vec<u8>> = bodies.into_iter().collect();
+                        let by_uid: HashMap<u32, Vec<u8>> =
+                            bodies.into_iter().filter_map(|(at, raw)| if let Address::Uid(u) = at { Some((u, raw)) } else { None }).collect();
                         std::fs::create_dir_all(&tmp)?;
                         for &(id, uid) in batch {
                             match by_uid.get(&uid) {
@@ -273,15 +274,13 @@ impl Exporter {
     }
 
     /// Fetch whole messages by UID from a folder, on a connection of the export's own.
-    async fn fetch(&self, conn: &mut Option<Connection>, folder: &str, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>> {
+    async fn fetch(&self, conn: &mut Option<Box<dyn MailSession>>, folder: &str, uids: &[u32]) -> Result<Vec<(Address, Vec<u8>)>> {
         if conn.is_none() {
             *conn = Some(self.0.connect().await?);
         }
         let c = conn.as_mut().ok_or_else(|| anyhow!("no connection"))?;
-        tokio::time::timeout(FETCH_TIMEOUT, async {
-            c.ensure_selected(folder).await?;
-            c.fetch_bodies(uids).await
-        })
+        let at: Vec<Address> = uids.iter().map(|&u| Address::Uid(u)).collect();
+        tokio::time::timeout(FETCH_TIMEOUT, c.fetch_whole(folder, &at))
         .await
         .map_err(|_| anyhow!("the server took too long"))?
     }
