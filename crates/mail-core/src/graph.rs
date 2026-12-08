@@ -39,6 +39,17 @@ impl std::fmt::Display for GraphRejected {
 
 impl std::error::Error for GraphRejected {}
 
+/// A refusal (`GraphRejected`, which it wraps) because the message or folder isn't there
+/// anymore (404): for a delete, or a change to something since deleted, that's done.
+#[derive(Debug)]
+pub struct GraphGone;
+
+impl std::fmt::Display for GraphGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no longer there")
+    }
+}
+
 /// Graph asked to wait longer than a request waits (429 Too Many Requests, 503, 504): tried
 /// again later, as a dropped connection is.
 #[derive(Debug)]
@@ -249,8 +260,8 @@ impl Graph {
     /// A turned-down token is renewed and the request tried once more; turned down again, the
     /// account must sign in again (`oauth::SignInNeeded`). When Graph is busy (429, 503, 504)
     /// it waits as long as asked, up to `BUSY_WAIT` and `BUSY_TRIES` times, then gives up
-    /// (`GraphBusy`). 400, 403 and 404 are refusals (`GraphRejected`), and 410 an expired delta
-    /// link (`DeltaExpired`).
+    /// (`GraphBusy`). 400, 403 and 404 are refusals (`GraphRejected`; 404 also `GraphGone`),
+    /// and 410 an expired delta link (`DeltaExpired`).
     pub(crate) async fn request(&self, method: &str, path: &str, body: Option<(&str, &str)>, activity: &Activity) -> Result<Vec<u8>> {
         let mut renewed = false;
         let mut busy = 0;
@@ -294,7 +305,8 @@ impl Graph {
                     activity.touch();
                 }
                 410 => return Err(DeltaExpired.into()),
-                400 | 403 | 404 => return Err(GraphRejected(format!("Microsoft Graph refused ({status}): {why}")).into()),
+                404 => return Err(anyhow::Error::new(GraphRejected(format!("Microsoft Graph refused ({status}): {why}"))).context(GraphGone)),
+                400 | 403 => return Err(GraphRejected(format!("Microsoft Graph refused ({status}): {why}")).into()),
                 _ => bail!("Microsoft Graph: HTTP {status}: {why}"),
             }
         }

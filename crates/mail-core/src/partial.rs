@@ -237,7 +237,6 @@ fn build(node: &Node, s: &dyn Sections, tag: &str) -> Option<(Vec<u8>, Vec<u8>)>
 /// fetched later), rebuilt by [`rebuild`]. `None` when there's nothing to omit (or it can't be
 /// parsed).
 pub fn strip_local(raw: &[u8], seed: u32) -> Option<(Vec<u8>, Vec<OmittedPart>)> {
-    use mail_parser::PartType;
     let msg = mail_parser::MessageParser::default().parse(raw)?;
     let parts = &msg.parts;
     let (tree, omitted) = local_plan(parts)?;
@@ -265,21 +264,41 @@ pub fn strip_local(raw: &[u8], seed: u32) -> Option<(Vec<u8>, Vec<OmittedPart>)>
             self.raw.get(p.offset_body as usize..p.offset_end as usize)
         }
     }
-    fn index(parts: &[mail_parser::MessagePart], i: usize, path: Vec<u32>, out: &mut std::collections::HashMap<Vec<u32>, usize>) {
+    let map = section_index(parts);
+    let plan = Plan { tree, omitted };
+    let rebuilt = rebuild(&plan, &Local { raw, parts, index: map }, seed)?;
+    Some((rebuilt, plan.omitted))
+}
+
+/// Each part's section path (as IMAP numbers them: "1.2" is `[1, 2]`, the message `[]`) and
+/// its index among `parts`.
+fn section_index(parts: &[mail_parser::MessagePart]) -> std::collections::HashMap<Vec<u32>, usize> {
+    use mail_parser::PartType;
+    fn walk(parts: &[mail_parser::MessagePart], i: usize, path: Vec<u32>, out: &mut std::collections::HashMap<Vec<u32>, usize>) {
         if let PartType::Multipart(ids) = &parts[i].body {
             for (k, &id) in ids.iter().enumerate() {
                 let mut p = path.clone();
                 p.push(k as u32 + 1);
-                index(parts, id as usize, p, out);
+                walk(parts, id as usize, p, out);
             }
         }
         out.insert(path, i);
     }
     let mut map = std::collections::HashMap::new();
-    index(parts, 0, vec![], &mut map);
-    let plan = Plan { tree, omitted };
-    let rebuilt = rebuild(&plan, &Local { raw, parts, index: map }, seed)?;
-    Some((rebuilt, plan.omitted))
+    if !parts.is_empty() {
+        walk(parts, 0, vec![], &mut map);
+    }
+    map
+}
+
+/// The decoded content of one section ("2", "1.3": as [`OmittedPart::section`] names it) of
+/// a whole message: an attachment left out when it was stored, from a server that can only
+/// give the whole message again (Microsoft Graph).
+pub fn section_content(raw: &[u8], section: &str) -> Option<Vec<u8>> {
+    let path: Vec<u32> = section.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    let msg = mail_parser::MessageParser::default().parse(raw)?;
+    let i = *section_index(&msg.parts).get(&path)?;
+    Some(msg.parts[i].contents().to_vec())
 }
 
 /// Whether a stored whole message holds parts a download without attachments leaves out (what
@@ -429,6 +448,11 @@ Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQKJcfsj6IKMSAwIG9iago8PC9UeXB
         assert_eq!(msg.attachment_count(), 0);
         assert!(String::from_utf8_lossy(&stripped).contains("X-Mail-Partial: attachments-omitted"));
         assert!(stripped.len() < raw.len());
+        // The omitted part found again in the whole message, by its section, decoded.
+        assert!(section_content(raw, "2").unwrap().starts_with(b"%PDF-1.4"));
+        assert_eq!(String::from_utf8(section_content(raw, "1.1").unwrap()).unwrap().trim(), "See attached.");
+        assert!(section_content(raw, "3").is_none());
+        assert!(section_content(raw, "x").is_none());
         // Nothing to omit: left alone.
         let plain = b"Subject: Hi\r\nContent-Type: text/plain\r\n\r\nHello\r\n";
         assert!(strip_local(plain, 1).is_none());

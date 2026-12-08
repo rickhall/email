@@ -48,6 +48,17 @@ enum Cmd {
     },
     /// List available header strategies.
     Strategies,
+    /// A Microsoft account's mail through Microsoft Graph (`on`) instead of IMAP, or back
+    /// (`off`), for a mailbox Microsoft won't open over IMAP. The account must already allow
+    /// Graph (tags and snooze, on its page in Settings). Quit the app first: each of its
+    /// folders syncs again from the start when it next starts.
+    GraphMail {
+        #[arg(long)]
+        data_dir: PathBuf,
+        email: String,
+        /// on or off
+        state: String,
+    },
     /// Compare the incremental expunge walk with a full UID comparison for one folder, against
     /// the real server (read-only: EXAMINE). Use a copy of the data directory.
     ReconcileCheck {
@@ -284,6 +295,33 @@ async fn main() -> Result<()> {
         }
         Cmd::MsImapProbe { email } => ms_imap_probe(email.as_deref()).await,
         Cmd::Probe { email, folder, uid, host } => probe::run(&email, &folder, uid, &host).await,
+        Cmd::GraphMail { data_dir, email, state } => {
+            let on = match state.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err(anyhow!("say on or off, not {state}")),
+            };
+            let store = mail_core::store::Store::open(&data_dir)?;
+            let account = store
+                .accounts()?
+                .into_iter()
+                .find(|a| a.email.eq_ignore_ascii_case(&email))
+                .ok_or_else(|| anyhow!("no account {email} in {}", data_dir.display()))?;
+            if on && (account.auth != mail_core::model::AuthKind::Microsoft || account.shared_of.is_some()) {
+                return Err(anyhow!("only a Microsoft account of its own (not a shared mailbox) reads its mail through Microsoft Graph"));
+            }
+            if on && !account.graph {
+                return Err(anyhow!("{email} doesn't allow Microsoft Graph yet: turn on tags and snooze through Microsoft on its page in Settings › Accounts first"));
+            }
+            let changed = store.set_mail_graph(account.id, on)?;
+            let via = if on { "Microsoft Graph" } else { "IMAP" };
+            if changed {
+                println!("{email}: mail through {via}; every folder syncs again when the app next starts");
+            } else {
+                println!("{email}: mail through {via} already");
+            }
+            Ok(())
+        }
         Cmd::ReconcileCheck { data_dir, email, folder, chunk } => {
             use std::collections::HashSet;
             let store = mail_core::store::Store::open(&data_dir)?;

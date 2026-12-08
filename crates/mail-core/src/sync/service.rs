@@ -1,6 +1,6 @@
 //! How an account's mail is reached: the sync tasks in `sync/mod.rs` do their work through
-//! [`MailService`] and [`MailSession`], never a protocol directly. IMAP ([`ImapService`]) is the
-//! one implementation for now; Microsoft Graph is meant to be the second (#77).
+//! [`MailService`] and [`MailSession`], never a protocol directly: IMAP ([`ImapService`]), or
+//! Microsoft Graph for a Microsoft mailbox that IMAP won't open (`graph_mail::GraphService`).
 //!
 //! What's shared stays in the tasks: retries, stall timeouts, the outbox's refusals and undo,
 //! storing what was fetched, counts and events. What's the protocol's goes in here: for IMAP,
@@ -84,6 +84,12 @@ pub trait MailService: Send + Sync {
 
     /// How the store addresses this service's messages.
     fn addressing(&self) -> AddressKind;
+
+    /// Its folder listing is always complete: folders missing from it are gone (see
+    /// `Store::sync_folder_list_from`). IMAP's isn't trusted unless it has INBOX.
+    fn lists_every_folder(&self) -> bool {
+        false
+    }
 }
 
 /// One connection's worth of work. Every call can fail with a broken connection: the caller then

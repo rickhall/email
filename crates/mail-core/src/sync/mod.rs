@@ -20,6 +20,7 @@
 
 pub mod chunked;
 pub mod export;
+pub mod graph_mail;
 pub mod service;
 
 use std::collections::{HashMap, HashSet};
@@ -423,8 +424,20 @@ impl AccountSync {
     ) -> AccountSync {
         let (focus_tx, focus) = watch::channel(None);
         let (urgent_tx, urgent_rx) = mpsc::unbounded_channel();
-        let service: Arc<dyn MailService> =
-            Arc::new(service::ImapService { email: account.email.clone(), server: server.clone(), oauth: oauth.clone(), strategy: strategy.clone() });
+        // Its mail through Graph, which it hasn't been allowed yet: nothing to sync until it is.
+        let waiting_for_graph = account.mail_graph && graph.is_none();
+        let service: Arc<dyn MailService> = match &graph {
+            Some(g) if account.mail_graph => {
+                tracing::info!(account = account.email, "mail through Microsoft Graph");
+                Arc::new(graph_mail::GraphService::new(account.email.clone(), g.clone()))
+            }
+            _ => Arc::new(service::ImapService {
+                email: account.email.clone(),
+                server: server.clone(),
+                oauth: oauth.clone(),
+                strategy: strategy.clone(),
+            }),
+        };
         let shared = Arc::new(Shared {
             store,
             oauth,
@@ -456,6 +469,24 @@ impl AccountSync {
             urgent: urgent_tx.clone(),
             options,
         });
+
+        if waiting_for_graph {
+            tracing::info!(account = shared.account.email, "mail through Microsoft Graph, which isn't allowed yet");
+            let email = &shared.account.email;
+            shared.set_status(
+                SyncPhase::Error,
+                None,
+                0,
+                0,
+                Some(format!(
+                    "{email} is set to read its mail through Microsoft Graph, which Email isn't allowed to use for it. \
+                     Allow it on the account's page in Settings › Accounts (tags and snooze through Microsoft), and its mail comes in."
+                )),
+            );
+            drop(urgent_rx);
+            let tasks = vec![tokio::spawn(status_task(shared.clone())), tokio::spawn(send_task(shared.clone()))];
+            return AccountSync { shared, focus_tx, urgent_tx, tasks };
+        }
 
         let mut tasks = vec![
             tokio::spawn(supervise("headers", shared.clone(), |s| Box::pin(header_task(s)))),
@@ -728,7 +759,7 @@ async fn header_task(shared: Arc<Shared>) -> Result<()> {
             shared.set_status(SyncPhase::Folders, None, 0, 0, None);
         }
         let listed = guarded!(conn, "listing folders", conn.list_folders())?;
-        shared.store.sync_folder_list(account.id, &listed)?;
+        shared.store.sync_folder_list_from(account.id, &listed, shared.service.lists_every_folder())?;
         shared.emit(CoreEvent::FoldersChanged { account_id: account.id });
 
         let mut done: HashSet<i64> = HashSet::new();
@@ -1698,7 +1729,7 @@ async fn folder_job(shared: &Shared, c: &mut dyn MailSession, op: &FolderOp) -> 
     .await;
     if done.is_ok() || answers(c).await {
         let listed = c.list_folders().await?;
-        shared.store.sync_folder_list(shared.account.id, &listed)?;
+        shared.store.sync_folder_list_from(shared.account.id, &listed, shared.service.lists_every_folder())?;
         shared.emit(CoreEvent::FoldersChanged { account_id: shared.account.id });
     }
     done
