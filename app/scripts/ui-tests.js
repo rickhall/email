@@ -5677,6 +5677,48 @@ describe('message source', () => {
 });
 
 describe('ai apps', () => {
+  test('Copy message link, only while MCP is on: the id the MCP tools take', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+      const labels = async () => (await page.locator('.ctx-menu .vm-item').allTextContents()).map((t) => t.trim());
+      const row = page.locator('.folder-layer .row').first();
+      await row.click({ button: 'right' });
+      assert.deepEqual(await labels(), ['Show source…'], 'MCP off: nothing to paste it into');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'AI apps' }).click();
+      await page.locator('.mcp-master input').check();
+      await page.keyboard.press('Escape');
+      await row.click({ button: 'right' });
+      assert.deepEqual(await labels(), ['Copy message link', 'Show source…']);
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Copy message link' }).click();
+      await page.locator('.toast', { hasText: 'Message link copied' }).waitFor();
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      const m = /^Email message (\d+)$/.exec(copied);
+      assert.ok(m, copied);
+      assert.equal(m[1], await row.getAttribute('data-id'), 'the id of the row right-clicked');
+      // In the message's body too.
+      await row.click();
+      await page.locator('.reader').waitFor();
+      await page.waitForTimeout(250);
+      if ((await page.locator('.reader .card-frame').count()) > 0) await page.frameLocator('.reader .card-frame').locator('body').click({ button: 'right', position: { x: 40, y: 20 } });
+      else await page.locator('.reader .plain').first().click({ button: 'right' });
+      assert.deepEqual(await labels(), ['Copy message link', 'Show source…']);
+      await page.keyboard.press('Escape');
+      // Turned off again: gone.
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'AI apps' }).click();
+      await page.locator('.mcp-master input').uncheck();
+      await page.keyboard.press('Escape');
+      await row.click({ button: 'right' });
+      assert.deepEqual(await labels(), ['Show source…']);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('off by default; turned on with chosen permissions; shows how to connect; asks before sending', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {

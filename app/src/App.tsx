@@ -51,6 +51,7 @@ import { openSettings, SettingsHost } from './components/Settings';
 import { commandFor } from './lib/shortcuts';
 import { isDraftMessage, newMessage, openDraftSummary, takeMailtoLinks } from './lib/compose';
 import { initExports } from './lib/exports';
+import { loadMcpOn } from './lib/messageLink';
 import { ManageTagsHost } from './components/Tags';
 import { AttachmentToast } from './components/Attachments';
 import { loadPref, savePref } from './lib/format';
@@ -84,6 +85,7 @@ export function App() {
 
   onMount(() => {
     void initApp();
+    loadMcpOn();
     initExports();
     startGoogleSync();
     startUpdateChecks();

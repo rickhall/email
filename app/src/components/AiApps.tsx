@@ -5,6 +5,7 @@ import { platform } from '../lib/platform';
 import { showToast } from './Toast';
 import { clock } from '../lib/format';
 import { Modal } from './Modal';
+import { mcpChanged } from '../lib/messageLink';
 
 // AI apps (Claude Desktop, Claude Code, any MCP client) working with the mail: Settings › AI apps
 // (what they may do, how to connect one, what they did), and the app's side of it while they
@@ -33,6 +34,7 @@ export function AiAppsSection() {
     mutate({ ...status()!, settings: next });
     try {
       await api.setMcpSettings(next);
+      if (next.enabled !== cur.enabled) mcpChanged(next.enabled);
       setMsg(null);
     } catch (e) {
       setMsg(errorMessage(e));

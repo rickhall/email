@@ -83,4 +83,21 @@ export const en = {
       add: 'Add',
     },
   },
+  /** The right-click menu over a message: its row in the list, and its body. */
+  messageMenu: {
+    copy: 'Copy',
+    copyLinkAddress: 'Copy link address',
+    saveImage: 'Save image as…',
+    copyImage: 'Copy image',
+    copyImageAddress: 'Copy image address',
+    savedImage: 'Saved {name}',
+    imageCopied: 'Picture copied',
+    imageNotCopied: "Couldn't copy the picture.",
+    showSource: 'Show source…',
+    /** Shown while MCP is on (Settings › AI apps). */
+    copyLink: 'Copy message link',
+    /** What it copies: for an AI app, whose MCP tools take a message by this id. */
+    link: 'Email message {id}',
+    linkCopied: 'Message link copied',
+  },
 } as const satisfies Catalog;

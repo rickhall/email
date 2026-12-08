@@ -174,7 +174,8 @@ and questions to Claude about it: why wasn't this marked as spam, is it genuine,
 
 **AI apps:** let Claude Desktop, Claude Code or another MCP app read, search, draft and tidy
 your mail (Settings › AI apps; off until you turn it on; deleting and sending always ask you
-first).
+first). While it's on, right-click a message › Copy message link to point the AI app at it:
+"draft a reply to Email message 50834".
 
 **Themes:** Settings › General › Theme: Auto (the system's light or dark), Light, Dark, Paper
 (warm paper with a terracotta accent, light or dark with the system), Solarized Light and Solarized Dark.

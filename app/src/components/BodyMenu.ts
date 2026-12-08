@@ -3,11 +3,13 @@ import { openSource } from './SourceView';
 import { addressMenuItems } from './AddressMenu';
 import { api, errorMessage } from '../api';
 import { showToast } from './Toast';
+import { t } from '../locales';
+import { messageLinkItems } from '../lib/messageLink';
 
 // The right-click menu over a message's body (the app's own, as elsewhere, instead of the
 // webview's Reload / Inspect, whose Save Image does nothing here): Copy what's selected, Copy
 // link address over a link, Save image as…, Copy image and Copy image address over a picture,
-// and Show source. An HTML body is a frame of its own, whose events don't reach the page: its menu is
+// Copy message link while MCP is on, and Show source. An HTML body is a frame of its own, whose events don't reach the page: its menu is
 // opened from inside it, at the same spot in the window.
 
 function copy(text: string, doc: Document) {
@@ -35,7 +37,7 @@ function pictureName(img: HTMLImageElement): string {
 async function saveImage(img: HTMLImageElement) {
   try {
     const path = await api.saveImageAs(img.currentSrc || img.src, pictureName(img));
-    if (path) showToast({ kind: 'ok', text: `Saved ${path.split(/[\\/]/).pop() ?? path}`, path });
+    if (path) showToast({ kind: 'ok', text: t('messageMenu.savedImage', { name: path.split(/[\\/]/).pop() ?? path }), path });
   } catch (e) {
     showToast({ kind: 'error', text: errorMessage(e) });
   }
@@ -55,18 +57,24 @@ function copyImage(img: HTMLImageElement) {
     c.width = pic.naturalWidth || img.naturalWidth || img.width;
     c.height = pic.naturalHeight || img.naturalHeight || img.height;
     c.getContext('2d')?.drawImage(pic, 0, 0, c.width, c.height);
-    return new Promise<Blob>((ok, fail) => c.toBlob((b) => (b ? ok(b) : fail(new Error("Couldn't copy the picture."))), 'image/png'));
+    return new Promise<Blob>((ok, fail) => c.toBlob((b) => (b ? ok(b) : fail(new Error(t('messageMenu.imageNotCopied')))), 'image/png'));
   })();
   navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).then(
-    () => showToast({ kind: 'ok', text: 'Picture copied', ms: 2000 }),
+    () => showToast({ kind: 'ok', text: t('messageMenu.imageCopied'), ms: 2000 }),
     (e) => showToast({ kind: 'error', text: errorMessage(e) }),
   );
+}
+
+/** What's on any message's menu (its row in the list too): Copy message link, while MCP is on,
+ *  and Show source. */
+export function messageItems(id: number): MenuItem[] {
+  return [...messageLinkItems(id), { label: t('messageMenu.showSource'), run: () => openSource(id) }];
 }
 
 function items(messageId: number | null, doc: Document, target: EventTarget | null): MenuItem[] {
   const list: MenuItem[] = [];
   const selected = doc.getSelection()?.toString() ?? '';
-  if (selected.trim()) list.push({ label: 'Copy', run: () => copy(selected, doc) });
+  if (selected.trim()) list.push({ label: t('messageMenu.copy'), run: () => copy(selected, doc) });
   // (A frame's nodes are of its own window's Element: `instanceof` here would never match.)
   const el = target && (target as Node).nodeType === Node.ELEMENT_NODE ? (target as Element) : null;
   const link = el?.closest<HTMLAnchorElement>('a[href]') ?? null;
@@ -81,17 +89,21 @@ function items(messageId: number | null, doc: Document, target: EventTarget | nu
     }
     if (addr) list.push(...addressMenuItems({ name: null, addr }));
   } else if (href && !href.startsWith('about:') && !href.startsWith('#')) {
-    list.push({ label: 'Copy link address', run: () => copy(href, doc) });
+    list.push({ label: t('messageMenu.copyLinkAddress'), run: () => copy(href, doc) });
   }
   // A picture that's showing (not one blocked or still loading).
   const img = el?.closest('img') ?? null;
   if (img && img.complete && img.naturalWidth > 0) {
-    list.push({ label: 'Save image as…', separatorBefore: list.length > 0, run: () => void saveImage(img) });
-    list.push({ label: 'Copy image', run: () => copyImage(img) });
+    list.push({ label: t('messageMenu.saveImage'), separatorBefore: list.length > 0, run: () => void saveImage(img) });
+    list.push({ label: t('messageMenu.copyImage'), run: () => copyImage(img) });
     const src = img.currentSrc || img.src;
-    if (/^https?:/i.test(src) && !/^http:\/\/mailimg\.localhost/i.test(src)) list.push({ label: 'Copy image address', run: () => copy(src, doc) });
+    if (/^https?:/i.test(src) && !/^http:\/\/mailimg\.localhost/i.test(src)) list.push({ label: t('messageMenu.copyImageAddress'), run: () => copy(src, doc) });
   }
-  if (messageId != null) list.push({ label: 'Show source…', separatorBefore: !!img, run: () => openSource(messageId) });
+  if (messageId != null) {
+    const more = messageItems(messageId);
+    more[0]!.separatorBefore = !!img;
+    list.push(...more);
+  }
   return list;
 }
 
