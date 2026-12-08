@@ -1210,6 +1210,11 @@ export function createMockBackend(): Backend {
 
   function buildDetail(m: MessageSummary, allowRemote: boolean): MessageDetail {
     const md = meta.get(m.id);
+    // The user's own mail (in Sent or Drafts), as in the core: not "unverified", but no rule
+    // loads its images (a forward in it is anyone's).
+    const ownRole = folders.get(m.folderId)?.role;
+    const own = ownRole === 'sent' || ownRole === 'drafts';
+    const fromUnverified = !own && unverified(m.fromAddr);
     const acc = accounts.find((a) => a.id === md?.accountId) ?? accounts[0];
     const me: Person = acc ? { name: acc.displayName, addr: acc.email } : { name: 'You', addr: 'you@example.com' };
     const seed = md?.seed ?? m.id;
@@ -1267,9 +1272,10 @@ export function createMockBackend(): Backend {
       text,
       attachments: (md?.attachments ?? []).map((a) => ({ ...a })),
       hasRemoteContent,
-      remoteAllowed: remoteAllowed.has(m.id) || (!unverified(m.fromAddr) && remoteFromSender(m.fromAddr)),
-      senderDomain: unverified(m.fromAddr) ? null : senderDomainOf(m.fromAddr),
-      senderUnverified: unverified(m.fromAddr),
+      remoteAllowed: remoteAllowed.has(m.id) || (!own && !fromUnverified && remoteFromSender(m.fromAddr)),
+      senderDomain: own || fromUnverified ? null : senderDomainOf(m.fromAddr),
+      senderUnverified: fromUnverified,
+      senderOwn: own,
     };
   }
 

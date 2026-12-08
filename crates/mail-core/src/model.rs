@@ -380,6 +380,9 @@ pub struct MessageDetail {
     /// The account's server checks senders and nothing vouched for this one
     /// (`Core::from_believed`): "Always load…" rules don't apply to it, and the reader says so.
     pub sender_unverified: bool,
+    /// In the account's own Sent or Drafts: the user's, so not "unverified", and no sender's or
+    /// domain's rule loads its images (a forwarded message there is anyone's).
+    pub sender_own: bool,
     pub tags: Vec<String>,
 }
 

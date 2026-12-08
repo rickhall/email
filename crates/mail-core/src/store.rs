@@ -4819,6 +4819,16 @@ impl Store {
     }
 
     /// Folder ids a message is in (with or without a UID).
+    /// Whether message `id` is in a Sent or Drafts folder: the user's own, sent or being written.
+    pub fn in_sent_or_drafts(&self, id: i64) -> Result<bool> {
+        Ok(self.rdb().query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
+                            WHERE e.message_id = ?1 AND f.role IN ('sent', 'drafts'))",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn message_folder_ids(&self, id: i64) -> Result<Vec<i64>> {
         let db = self.rdb();
         let mut stmt = db.prepare_cached("SELECT folder_id FROM entries WHERE message_id=?1")?;

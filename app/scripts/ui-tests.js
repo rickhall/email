@@ -4871,6 +4871,42 @@ describe('images', () => {
     }
   });
 
+  test('mail in Sent is the user\'s own: not "Sender not verified", and no rule loads its images', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      // The server vouches for no mail from this address as it comes in…
+      await page.evaluate(() => localStorage.setItem('mock.unverifiedSenders', JSON.stringify(['news@lumengoods.com'])));
+      await page.reload();
+      await page.fill('.search-field input', 'from:lumengoods');
+      await page.waitForSelector('.search-layer .row');
+      await page.waitForTimeout(400);
+      const rows = page.locator('.search-layer .row');
+      await rows.nth(1).click();
+      const banner = page.locator('.reader .remote-banner');
+      await banner.locator('.remote-unverified').waitFor();
+      // …but in Sent it's the user's own: no server checked it (it never came in), and what's in
+      // it may be anyone's (a forwarded message), so only this message's Load images. Moved with
+      // another, so it isn't opened before it's there.
+      const id = await rows.nth(0).getAttribute('data-id');
+      await rows.nth(0).click({ modifiers: ['ControlOrMeta'] });
+      await page.locator('.multi-pane [aria-label="Move to…"]').click();
+      await page.locator('.move-picker .mp-filter').fill('Sent');
+      await page.locator('.move-picker .mp-row', { hasText: 'Sent' }).first().click();
+      await page.locator('.toast', { hasText: 'Moved' }).waitFor();
+      await page.fill('.search-field input', '');
+      await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Sent/ }).first().click();
+      await page.locator(`.folder-layer .row[data-id="${id}"]`).click();
+      await banner.waitFor();
+      assert.equal(await banner.locator('.remote-unverified').count(), 0, 'not "Sender not verified"');
+      assert.equal(await banner.locator('.sel.remote-always').count(), 0, 'no Always load…');
+      await banner.getByRole('button', { name: 'Load images' }).click();
+      await banner.waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('always from this sender: its other mail loads images too; Settings lists it', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {

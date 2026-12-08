@@ -574,20 +574,23 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                 <button class="link-btn" onClick={() => allowRemoteFor(readerMessageId())}>
                   Load images
                 </button>
-                <span class="dot-sep">·</span>
-                <AlwaysLoad
-                  addr={h().from.addr}
-                  domain={ready()?.d.senderDomain ?? null}
-                  unverified={ready()?.d.senderUnverified}
-                  onPick={(who) => {
-                    const id = readerMessageId();
-                    if (id == null) return;
-                    void (who === 'domain' ? api.allowRemoteDomain(id) : api.allowRemoteSender(id)).then(() => {
-                      cacheClear();
-                      allowRemoteFor(id);
-                    }, () => {});
-                  }}
-                />
+                {/* The user's own mail (Sent, Drafts): no rule for it, as a forward in it is anyone's. */}
+                <Show when={!ready()?.d.senderOwn}>
+                  <span class="dot-sep">·</span>
+                  <AlwaysLoad
+                    addr={h().from.addr}
+                    domain={ready()?.d.senderDomain ?? null}
+                    unverified={ready()?.d.senderUnverified}
+                    onPick={(who) => {
+                      const id = readerMessageId();
+                      if (id == null) return;
+                      void (who === 'domain' ? api.allowRemoteDomain(id) : api.allowRemoteSender(id)).then(() => {
+                        cacheClear();
+                        allowRemoteFor(id);
+                      }, () => {});
+                    }}
+                  />
+                </Show>
               </div>
             </Show>
             {/* Settings mailed to yourself (#94): known with the message's attachments. */}

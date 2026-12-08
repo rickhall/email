@@ -207,13 +207,16 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
           <button class="link-btn" onClick={() => body.loadImages()}>
             Load images
           </button>
-          <span class="dot-sep">·</span>
-          <AlwaysLoad
-            addr={props.m.fromAddr}
-            domain={body.shown()?.d.senderDomain ?? null}
-            unverified={body.shown()?.d.senderUnverified}
-            onPick={(who) => (who === 'domain' ? body.alwaysFromDomain() : body.alwaysFromSender())}
-          />
+          {/* The user's own mail (Sent, Drafts): no rule for it, as a forward in it is anyone's. */}
+          <Show when={!body.shown()?.d.senderOwn}>
+            <span class="dot-sep">·</span>
+            <AlwaysLoad
+              addr={props.m.fromAddr}
+              domain={body.shown()?.d.senderDomain ?? null}
+              unverified={body.shown()?.d.senderUnverified}
+              onPick={(who) => (who === 'domain' ? body.alwaysFromDomain() : body.alwaysFromSender())}
+            />
+          </Show>
         </div>
       </Show>
       <div class="cm-body">

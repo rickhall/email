@@ -2702,13 +2702,22 @@ impl Core {
                 if let Some(d) = detail.as_mut() {
                     // Rules trust the From address only as far as the account's server checks
                     // it (`from_believed`); a whole domain's only when the user turned those on.
-                    let believed = self.from_believed(id, d.auth_server.as_deref(), d.sender_verified)?;
-                    if !believed {
+                    // The user's own (Sent, Drafts): no server checked it, as it never came in,
+                    // so it isn't "not verified"; but what's in it may be anyone's (a forwarded
+                    // message, a quote), so no sender's or domain's rule loads its images either.
+                    if self.store.in_sent_or_drafts(id)? {
+                        d.sender_own = true;
                         d.sender_domain = None;
+                        d.remote_allowed = self.store.allow_remote(id, false, false)?;
+                    } else {
+                        let believed = self.from_believed(id, d.auth_server.as_deref(), d.sender_verified)?;
+                        if !believed {
+                            d.sender_domain = None;
+                        }
+                        d.sender_unverified = !believed;
+                        let domains = d.sender_domain.is_some() && self.store.domain_rules()?;
+                        d.remote_allowed = self.store.allow_remote(id, domains, believed)?;
                     }
-                    d.sender_unverified = !believed;
-                    let domains = d.sender_domain.is_some() && self.store.domain_rules()?;
-                    d.remote_allowed = self.store.allow_remote(id, domains, believed)?;
                     d.tags = self.store.message_tags(id)?;
                 }
                 // Attachments not downloaded yet are still listed, numbered after the stored ones.
@@ -3299,6 +3308,47 @@ mod picture_tests {
 mod remote_rule_tests {
     use super::*;
     use crate::store::{HeaderRecord, ListedFolder};
+
+    /// The user's own mail, in Sent or Drafts, isn't "not verified": Gmail and Microsoft write no
+    /// Authentication-Results on it, as it never came in. But no rule loads its images: a
+    /// forwarded message in Sent is the user's, its pictures anyone's. The same address in the
+    /// Inbox is checked as any other.
+    #[test]
+    fn own_sent_mail_and_drafts_are_the_users_own() {
+        let dir = std::env::temp_dir().join(format!("mail-core-own-sent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let acct = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+        let lf = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role: Some(role), selectable: true };
+        core.store
+            .sync_folder_list(acct.id, &[lf("INBOX", FolderRole::Inbox), lf("[Gmail]/Sent Mail", FolderRole::Sent), lf("[Gmail]/Drafts", FolderRole::Drafts)])
+            .unwrap();
+        let folders = core.store.folders(acct.id).unwrap();
+        let folder = |role| folders.iter().find(|f| f.role == Some(role)).unwrap().id;
+        let put = |role, uid: u32| {
+            let f = folder(role);
+            let rec = HeaderRecord { uid, subject: "Hi".into(), from_addr: "john.doe@example.com".into(), date: 1_800_000_000 + uid as i64, ..Default::default() };
+            core.store.upsert_headers(acct.id, f, &[rec], &std::collections::HashMap::new()).unwrap();
+            let id = core.store.message_ids_for_uids(f, &[uid]).unwrap()[0];
+            let raw = format!("Message-ID: <{uid}@example.com>\r\nFrom: John Doe <john.doe@example.com>\r\nTo: jane.doe@example.net\r\nSubject: Hi\r\n\r\nHello\r\n");
+            core.store.store_body(id, raw.as_bytes(), None, false, None).unwrap();
+            id
+        };
+        // A rule for the user's own address, and for their whole domain.
+        core.set_domain_rules(true).unwrap();
+        core.set_remote_sender("john.doe@example.com", true).unwrap();
+        core.set_remote_sender("@example.com", true).unwrap();
+        let d = |id| core.get_message(id).unwrap().unwrap();
+        for (id, what) in [(put(FolderRole::Sent, 1), "sent"), (put(FolderRole::Drafts, 2), "a draft")] {
+            let d = d(id);
+            assert!(d.sender_own && !d.sender_unverified, "{what}: the user's own");
+            assert!(!d.remote_allowed && d.sender_domain.is_none(), "{what}: no rule loads its images");
+        }
+        let inbox = d(put(FolderRole::Inbox, 3));
+        assert!(!inbox.sender_own);
+        assert!(inbox.sender_unverified, "anyone can claim the user's address in mail that comes in");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Picture rules believe a From address as far as the account's server checks it, and
     /// cover a whole domain only when the user turned that on.

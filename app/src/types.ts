@@ -183,6 +183,8 @@ export interface MessageDetail {
   /** The account's server checks senders and nothing vouched for this one: "Always load…"
    *  rules don't apply to it. */
   senderUnverified?: boolean;
+  /** in the account's own Sent or Drafts: not "unverified", and no sender's or domain's rule loads its images */
+  senderOwn?: boolean;
   tags: string[];
 }
 
