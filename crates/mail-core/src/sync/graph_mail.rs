@@ -522,11 +522,12 @@ async fn first_listing(
     let mut known = store.local_remote_ids(folder.id)?.into_iter().collect();
     if !listings.contains_key(&folder.id) {
         // The newest first, so a big folder shows its recent mail at once; the delta brings
-        // them again, already known.
+        // them again, already known. Only the delta's pages count as seen: one of these deleted
+        // or moved before the delta starts is in neither its listing nor its later changes, so
+        // the cleanup at the end must be free to remove it.
         let v = pages.get(&format!("{ROOT}/{raw}/messages?$top=100&$orderby=receivedDateTime%20desc&$select={SELECT}")).await?;
-        let mut seen = HashSet::new();
-        apply(ctx, page_of(&v), &mut known, false, Some(&mut seen))?;
-        listings.insert(folder.id, Listing { next: format!("{ROOT}/{raw}/messages/delta?$select={SELECT}"), seen });
+        apply(ctx, page_of(&v), &mut known, false, None)?;
+        listings.insert(folder.id, Listing { next: format!("{ROOT}/{raw}/messages/delta?$select={SELECT}"), seen: HashSet::new() });
     }
     let total = server.map_or(0, |s| s.0 as u64);
     for _ in 0..PAGES_PER_STEP {
@@ -916,6 +917,21 @@ mod tests {
         assert!(s.store.folder_sync_state(inbox.id).unwrap().complete);
         assert!(!reported.iter().any(|p| matches!(p, Progress::NewMail { .. })), "a first listing isn't news");
         assert!(reported.iter().any(|p| matches!(p, Progress::Headers { done: 3, total: 3, .. })));
+    }
+
+    #[test]
+    fn a_message_gone_between_the_newest_page_and_the_delta_is_removed() {
+        let s = Setup::new("gone-between");
+        let inbox = s.folder("AAMk-inbox");
+        // "x" is among the newest, then deleted before the delta's first page: the delta never
+        // lists it, and never reports it removed either.
+        let mut pages = Fake::new(vec![
+            page(vec![msg("x", false), msg("b", true)], None, None),
+            page(vec![msg("a", true), msg("b", true)], None, Some("/delta-1")),
+        ]);
+        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &inbox, None, &mut None);
+        assert_eq!(r.unwrap(), Step::Done);
+        assert_eq!(s.ids(&inbox), ["a", "b"], "x doesn't stay for good");
     }
 
     #[test]

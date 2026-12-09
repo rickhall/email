@@ -1625,7 +1625,7 @@ impl Store {
     /// Where a folder synced through a service picks up again (Microsoft Graph's delta link,
     /// or its next page while a listing is under way); None: from the start.
     pub fn delta_link(&self, folder_id: i64) -> Result<Option<String>> {
-        Ok(self.db().query_row("SELECT delta_link FROM folders WHERE id=?1", [folder_id], |r| r.get(0))?)
+        Ok(self.rdb().query_row("SELECT delta_link FROM folders WHERE id=?1", [folder_id], |r| r.get(0))?)
     }
 
     pub fn set_delta_link(&self, folder_id: i64, link: Option<&str>) -> Result<()> {
