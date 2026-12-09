@@ -5768,6 +5768,54 @@ describe('language', () => {
       await close();
     }
   });
+
+  test('Danish: the reader, a message’s attachments, find and an address’s menu are in it', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      const started = page.waitForEvent('load');
+      await choose(page.locator('.sel.st-language'), 'Dansk');
+      await started;
+      await page.waitForSelector('.folder-layer .row');
+      // Nothing open yet.
+      assert.equal(await page.locator('.reader-empty-title').textContent(), 'Ingen besked valgt');
+      // A message with several attachments.
+      await page.click('.view-menu-btn');
+      await page.locator('.vm-item', { hasText: 'Kun med vedhæftede filer' }).click();
+      await page.keyboard.press('Escape');
+      const rows = page.locator('.folder-layer .row');
+      await rows.first().waitFor();
+      for (let k = 0; k < 15; k++) {
+        await rows.nth(k).click();
+        await page.waitForTimeout(300);
+        if ((await page.locator('.reader .att-chip').count()) > 1) break;
+      }
+      const n = parseInt(await page.locator('.reader .att-chips').getAttribute('aria-label'));
+      assert.ok(n > 1, 'several attachments');
+      assert.equal(await page.locator('.reader .att-chips').getAttribute('aria-label'), `${n} vedhæftede filer`);
+      assert.equal((await page.locator('.reader .att-save-all').textContent()).trim(), 'Gem alle');
+      assert.equal((await page.locator('.reader .band-attach').textContent()).trim(), `${n} vedhæftede filer`);
+      await page.locator('.reader .att-chip:not(.att-more)').first().click({ button: 'right' });
+      const items = (await page.locator('.ctx-menu .vm-item').allTextContents()).map((t) => t.trim());
+      assert.deepEqual(items, ['Åbn', 'Gem i Overførsler', 'Gem som…', `Åbn alle ${n}`, `Gem alle ${n} i Overførsler`]);
+      await page.keyboard.press('Escape');
+      // Find in the message.
+      await page.keyboard.press('ControlOrMeta+f');
+      await page.waitForFunction(() => document.activeElement === document.querySelector('.find-bar input'));
+      assert.equal(await page.locator('.find-bar input').getAttribute('placeholder'), 'Find i beskeden');
+      assert.equal(await page.locator('.find-bar .find-next').getAttribute('aria-label'), 'Næste forekomst');
+      await page.keyboard.press('Escape');
+      // The sender's menu.
+      await page.locator('.reader .reader-from-name').click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Kopier adresse' }).waitFor();
+      assert.ok((await page.locator('.ctx-menu .vm-item').first().textContent()).startsWith('Ny besked til '));
+      await page.keyboard.press('Escape');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe('notifications of each account', () => {

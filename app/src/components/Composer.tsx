@@ -49,6 +49,7 @@ import { AiPanel } from './AiPanel';
 import { Modal } from './Modal';
 import { QuoteBlock, blockId, lettingGo, quoteStart } from './QuoteBlock';
 import { splitQuote } from '../lib/quoteBlocks';
+import { t } from '../locales';
 
 /** The quoted original under the text: read-only, at the composer's margins. */
 const QUOTE_FRAME_CSS = 'html{overflow-y:hidden}body{padding:0 0 12px}';
@@ -167,7 +168,7 @@ function AddressField(props: {
               class="addr-chip"
               style={{ order: i() < insertAt() ? i() * 2 : i() * 2 + 2 }}
               classList={{ bad: !isAddress(a.addr) }}
-              title={`${a.addr} · click to edit`}
+              title={t('composer.address.edit', { addr: a.addr })}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => edit(i())}
             >
@@ -180,7 +181,7 @@ function AddressField(props: {
               </span>
               <button
                 class="addr-x"
-                aria-label={`Remove ${a.addr}`}
+                aria-label={t('composer.removeNamed', { name: a.addr })}
                 tabIndex={-1}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -267,7 +268,7 @@ function AddressField(props: {
         />
         {/* Over the rows below (no layout shift); mousedown keeps focus in the input. */}
         <Show when={sugg().length > 0}>
-          <div class="addr-sugg" id={listId} role="listbox" aria-label="Suggestions">
+          <div class="addr-sugg" id={listId} role="listbox" aria-label={t('composer.address.suggestions')}>
             <For each={sugg()}>
               {(a, i) => (
                 <div
@@ -288,8 +289,8 @@ function AddressField(props: {
                   <button
                     class="sugg-forget"
                     tabIndex={-1}
-                    title="Don't suggest this address (Shift+Delete)"
-                    aria-label={`Don't suggest ${a.addr}`}
+                    title={t('composer.address.forget')}
+                    aria-label={t('composer.address.forgetNamed', { addr: a.addr })}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -443,7 +444,7 @@ function Toolbar(props: {
     </button>
   );
   return (
-    <div class="cmp-toolbar" role="toolbar" aria-label="Formatting">
+    <div class="cmp-toolbar" role="toolbar" aria-label={t('composer.toolbar.label')}>
       <Show
         when={!linking()}
         fallback={
@@ -452,8 +453,8 @@ function Toolbar(props: {
               ref={linkInput}
               class="link-input"
               type="url"
-              placeholder="https://"
-              aria-label="Link address"
+              placeholder={t('composer.toolbar.linkPlaceholder')}
+              aria-label={t('composer.toolbar.linkAddress')}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
@@ -467,42 +468,42 @@ function Toolbar(props: {
               }}
             />
             <button class="link-btn" onClick={applyLink}>
-              Apply
+              {t('composer.toolbar.apply')}
             </button>
           </span>
         }
       >
-        <B label="Bold" key={keyText('B')} name="bold" onClick={run((e) => e.chain().focus().toggleBold().run())}>
-          B
+        <B label={t('composer.toolbar.bold')} key={keyText('B')} name="bold" onClick={run((e) => e.chain().focus().toggleBold().run())}>
+          {'B'}
         </B>
-        <B label="Italic" key={keyText('I')} name="italic" onClick={run((e) => e.chain().focus().toggleItalic().run())}>
-          I
+        <B label={t('composer.toolbar.italic')} key={keyText('I')} name="italic" onClick={run((e) => e.chain().focus().toggleItalic().run())}>
+          {'I'}
         </B>
-        <B label="Underline" key={keyText('U')} name="underline" onClick={run((e) => e.chain().focus().toggleUnderline().run())}>
-          U
+        <B label={t('composer.toolbar.underline')} key={keyText('U')} name="underline" onClick={run((e) => e.chain().focus().toggleUnderline().run())}>
+          {'U'}
         </B>
-        <ColorButton which="color" label="Text color" glyph="A" />
-        <ColorButton which="highlight" label="Highlight" key={keyText('H', { shift: true })} glyph="🖍" />
-        <B label="Link" key={keyText('K')} name="link" onClick={openLink}>
+        <ColorButton which="color" label={t('composer.toolbar.textColor')} glyph="A" />
+        <ColorButton which="highlight" label={t('composer.toolbar.highlight')} key={keyText('H', { shift: true })} glyph="🖍" />
+        <B label={t('composer.toolbar.link')} key={keyText('K')} name="link" onClick={openLink}>
           🔗
         </B>
-        <B label="Code" key={keyText('E')} name="code" onClick={run((e) => e.chain().focus().toggleCode().run())}>
+        <B label={t('composer.toolbar.code')} key={keyText('E')} name="code" onClick={run((e) => e.chain().focus().toggleCode().run())}>
           {'</>'}
         </B>
         <span class="fmt-sep" />
-        <B label="Heading" key={keyText('1', { alt: true })} name="heading" onClick={run((e) => e.chain().focus().toggleHeading({ level: 1 }).run())}>
-          H
+        <B label={t('composer.toolbar.heading')} key={keyText('1', { alt: true })} name="heading" onClick={run((e) => e.chain().focus().toggleHeading({ level: 1 }).run())}>
+          {'H'}
         </B>
-        <B label="Bulleted list" key={keyText('8', { shift: true })} name="bulletList" onClick={run((e) => e.chain().focus().toggleBulletList().run())}>
+        <B label={t('composer.toolbar.bulletList')} key={keyText('8', { shift: true })} name="bulletList" onClick={run((e) => e.chain().focus().toggleBulletList().run())}>
           •
         </B>
-        <B label="Numbered list" key={keyText('7', { shift: true })} name="orderedList" onClick={run((e) => e.chain().focus().toggleOrderedList().run())}>
+        <B label={t('composer.toolbar.numberedList')} key={keyText('7', { shift: true })} name="orderedList" onClick={run((e) => e.chain().focus().toggleOrderedList().run())}>
           1.
         </B>
-        <B label="Quote" key={keyText('B', { shift: true })} name="blockquote" onClick={run((e) => e.chain().focus().toggleBlockquote().run())}>
+        <B label={t('composer.toolbar.quote')} key={keyText('B', { shift: true })} name="blockquote" onClick={run((e) => e.chain().focus().toggleBlockquote().run())}>
           ❝
         </B>
-        <B label="Code block" key={keyText('C', { alt: true })} name="codeBlock" onClick={run((e) => e.chain().focus().toggleCodeBlock().run())}>
+        <B label={t('composer.toolbar.codeBlock')} key={keyText('C', { alt: true })} name="codeBlock" onClick={run((e) => e.chain().focus().toggleCodeBlock().run())}>
           {'{ }'}
         </B>
         <span class="fmt-fill" />
@@ -510,15 +511,15 @@ function Toolbar(props: {
           class="fmt-btn fmt-ai"
           tabIndex={-1}
           classList={{ on: props.ai }}
-          title={`Writing help (${MOD}J)`}
-          aria-label="Writing help"
+          title={t('composer.toolbar.writingHelpKey', { key: `${MOD}J` })}
+          aria-label={t('composer.toolbar.writingHelp')}
           aria-pressed={props.ai}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => props.onAi()}
         >
-          ✨ AI
+          {t('composer.toolbar.ai')}
         </button>
-        <button class="fmt-btn fmt-attach" tabIndex={-1} title="Attach files" aria-label="Attach files" onClick={() => props.onAttach()}>
+        <button class="fmt-btn fmt-attach" tabIndex={-1} title={t('composer.toolbar.attach')} aria-label={t('composer.toolbar.attach')} onClick={() => props.onAttach()}>
           <PaperclipIcon size={15} />
         </button>
       </Show>
@@ -652,24 +653,24 @@ const SizedHeading = Heading.extend({
 
 /** The colours offered: readable on the white a message is read on (and the theme's own). */
 const TEXT_COLORS: { name: string; value: string | null }[] = [
-  { name: 'Default', value: null },
-  { name: 'Gray', value: '#6b7280' },
-  { name: 'Red', value: '#d1242f' },
-  { name: 'Orange', value: '#c2570c' },
-  { name: 'Green', value: '#1a7f37' },
-  { name: 'Blue', value: '#0969da' },
-  { name: 'Purple', value: '#8250df' },
-  { name: 'Pink', value: '#bf3989' },
+  { name: t('composer.colors.default'), value: null },
+  { name: t('composer.colors.gray'), value: '#6b7280' },
+  { name: t('composer.colors.red'), value: '#d1242f' },
+  { name: t('composer.colors.orange'), value: '#c2570c' },
+  { name: t('composer.colors.green'), value: '#1a7f37' },
+  { name: t('composer.colors.blue'), value: '#0969da' },
+  { name: t('composer.colors.purple'), value: '#8250df' },
+  { name: t('composer.colors.pink'), value: '#bf3989' },
 ];
 const HIGHLIGHTS: { name: string; value: string | null }[] = [
-  { name: 'None', value: null },
-  { name: 'Yellow', value: '#fff3a3' },
-  { name: 'Green', value: '#c6f0c2' },
-  { name: 'Blue', value: '#cfe3ff' },
-  { name: 'Pink', value: '#ffd6e8' },
-  { name: 'Orange', value: '#ffdcb8' },
-  { name: 'Purple', value: '#e4d8ff' },
-  { name: 'Gray', value: '#e5e7eb' },
+  { name: t('composer.colors.none'), value: null },
+  { name: t('composer.colors.yellow'), value: '#fff3a3' },
+  { name: t('composer.colors.green'), value: '#c6f0c2' },
+  { name: t('composer.colors.blue'), value: '#cfe3ff' },
+  { name: t('composer.colors.pink'), value: '#ffd6e8' },
+  { name: t('composer.colors.orange'), value: '#ffdcb8' },
+  { name: t('composer.colors.purple'), value: '#e4d8ff' },
+  { name: t('composer.colors.gray'), value: '#e5e7eb' },
 ];
 
 /** Highlights that start in the palette's yellow: `==text==` and ⇧⌘H give no color, which
@@ -947,13 +948,13 @@ export function Composer() {
   const trySend = () => {
     let cur = c();
     for (const field of ['to', 'cc', 'bcc'] as const) {
-      const t = typing[field];
-      if (!t?.text.trim()) continue;
-      const parsed = parseAddresses(t.text);
+      const typed = typing[field];
+      if (!typed?.text.trim()) continue;
+      const parsed = parseAddresses(typed.text);
       const bad = parsed.find((a) => !isAddress(a.addr));
       if (bad) {
-        showToast({ kind: 'error', text: `“${bad.addr}” isn't a complete email address.` });
-        t.focus();
+        showToast({ kind: 'error', text: t('composer.incomplete', { addr: bad.addr }) });
+        typed.focus();
         return;
       }
       cur = { ...cur, [field]: [...cur[field], ...parsed] };
@@ -999,7 +1000,7 @@ export function Composer() {
         }),
         // `# `, `## `, `### ` (⌥⌘1–3): headings, sized for a message, not a page.
         SizedHeading.configure({ levels: [1, 2, 3] }),
-        Placeholder.configure({ placeholder: 'Write your message…' }),
+        Placeholder.configure({ placeholder: t('composer.placeholder') }),
         // Pictures pasted in sit in the text (sized by dragging a corner); sent as inline parts.
         Image.configure({
           inline: true,
@@ -1033,7 +1034,7 @@ export function Composer() {
                 const ed = editor();
                 ed?.chain().focus().insertContentAt(ed.state.selection.to, { type: 'image', attrs: p }).run();
               } catch {
-                showToast({ kind: 'error', text: 'Couldn’t read the picture.' });
+                showToast({ kind: 'error', text: t('pictures.unreadable') });
               }
             }
           })();
@@ -1083,13 +1084,13 @@ export function Composer() {
   });
   const discard = async () => {
     const cur = compose();
-    if (cur && hasContent(cur) && !(await confirmDialog('Discard this message?', 'Discard'))) return;
+    if (cur && hasContent(cur) && !(await confirmDialog(t('composer.discardConfirm'), t('composer.discard')))) return;
     await discardAndClose();
   };
 
   createEffect(() => {
     const cur = c();
-    setWindowTitle(cur.subject.trim() || { new: 'New Message', reply: 'Reply', replyAll: 'Reply All', forward: 'Forward' }[cur.mode]);
+    setWindowTitle(cur.subject.trim() || t(`composer.windowTitle.${cur.mode}`));
   });
 
 
@@ -1179,7 +1180,7 @@ export function Composer() {
     if (!ed || !cur.quoteHtml) return;
     const q = splitQuote(cur.quoteHtml);
     if (!q || q.blocks.length === 0) {
-      showToast({ kind: 'error', text: 'This message can’t be answered inline.' });
+      showToast({ kind: 'error', text: t('composer.cantInline') });
       return;
     }
     const ids = q.blocks.map(() => blockId());
@@ -1204,8 +1205,8 @@ export function Composer() {
     if (
       untouchedQuote(ed.getHTML(), q) == null &&
       !(await confirmDialog(
-        'Hide the quoted text again, as it came? What you wrote in it or under it is deleted, and the parts you left out come back.',
-        'Hide it',
+        t('composer.foldConfirm'),
+        t('composer.foldButton'),
       ))
     )
       return;
@@ -1247,7 +1248,7 @@ export function Composer() {
   }
 
   return (
-    <section class="reader composer" aria-label="New message" ref={root}>
+    <section class="reader composer" aria-label={t('composer.label')} ref={root}>
       {/* Compact: the subject is in the window title and the field below, not repeated here. */}
       <header class="cmp-bar" data-tauri-drag-region={DRAG}>
         <Show
@@ -1257,65 +1258,65 @@ export function Composer() {
               <Show when={c().mode === 'forward'}>
                 <ForwardIcon size={14} />
               </Show>
-              {c().mode === 'forward' ? 'Forward' : 'New message'}
+              {c().mode === 'forward' ? t('composer.forward') : t('composer.newMessage')}
             </span>
           }
         >
           {/* Which reply this is, at a glance, and the other one a click away. */}
-          <div class="cmp-mode" role="radiogroup" aria-label="Reply to">
+          <div class="cmp-mode" role="radiogroup" aria-label={t('composer.replyTo')}>
             <button
               role="radio"
               aria-checked={c().mode === 'reply'}
               classList={{ on: c().mode === 'reply' }}
-              title="Reply to the sender only"
+              title={t('composer.replyTitle')}
               onClick={() => switchMode('reply')}
             >
               <ReplyIcon size={14} />
-              Reply
+              {t('composer.reply')}
             </button>
             <button
               role="radio"
               aria-checked={c().mode === 'replyAll'}
               classList={{ on: c().mode === 'replyAll' }}
-              title={nobodyElse() ? 'No one else was on the original' : 'Reply to everyone on the original'}
+              title={nobodyElse() ? t('composer.nobodyElse') : t('composer.replyAllTitle')}
               disabled={nobodyElse() && c().mode !== 'replyAll'}
               onClick={() => switchMode('replyAll')}
             >
               <ReplyAllIcon size={14} />
-              Reply all
+              {t('composer.replyAll')}
             </button>
           </div>
         </Show>
         <div class="cmp-actions" data-tauri-drag-region={DRAG}>
-          <span class="cmp-hint">{MOD === '⌘' ? '⌘↵' : 'Ctrl+Enter'} to send · Esc to close</span>
+          <span class="cmp-hint">{t('composer.hint', { keys: MOD === '⌘' ? '⌘↵' : 'Ctrl+Enter' })}</span>
           <Show when={asking()}>
-            <Modal label="Close message" class="confirm cmp-close" onClose={() => answer('cancel')}>
-              <p>Keep this message as a draft?</p>
+            <Modal label={t('composer.closeLabel')} class="confirm cmp-close" onClose={() => answer('cancel')}>
+              <p>{t('composer.keepDraft')}</p>
               <div class="cmp-close-btns">
                 <button class="btn secondary" onClick={() => answer('discard')}>
-                  Discard
+                  {t('composer.discard')}
                 </button>
                 <span class="cmp-close-gap" />
                 <button class="btn secondary" onClick={() => answer('cancel')}>
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 <button class="btn primary" ref={(el) => queueMicrotask(() => el.focus())} onClick={() => answer('save')}>
-                  Save draft
+                  {t('composer.saveDraft')}
                 </button>
               </div>
             </Modal>
           </Show>
-          <button class="icon-btn" title="Discard" aria-label="Discard" onClick={() => void discard()}>
+          <button class="icon-btn" title={t('composer.discard')} aria-label={t('composer.discard')} onClick={() => void discard()}>
             <TrashIcon />
           </button>
           <button class="btn primary cmp-send" onClick={trySend}>
-            Send
+            {t('composer.send')}
           </button>
         </div>
       </header>
       <div class="cmp-fields">
         <div class="cmp-row">
-          <label class="cmp-label">From</label>
+          <label class="cmp-label">{t('composer.from')}</label>
           <Show
             when={fromOptions().length > 1}
             fallback={<span class="cmp-from">{from() ? asSent(from()!.displayName, from()!.email) : ''}</span>}
@@ -1323,7 +1324,7 @@ export function Composer() {
             <Select
               class="cmp-select"
               variant="plain"
-              label="From"
+              label={t('composer.from')}
               value={fromKey(c().accountId, c().fromIdentity)}
               options={fromOptions()}
               onChange={(key) => changeFrom(key)}
@@ -1331,20 +1332,20 @@ export function Composer() {
           </Show>
         </div>
         <div class="cmp-to">
-          <AddressField label="To" list={c().to} onChange={(to) => updateCompose({ to })} onTyping={track('to')} autofocus={c0.to.length === 0} />
+          <AddressField label={t('composer.to')} list={c().to} onChange={(to) => updateCompose({ to })} onTyping={track('to')} autofocus={c0.to.length === 0} />
           <Show when={!c().showCc}>
             <button class="link-btn cmp-cc-toggle" onClick={() => updateCompose({ showCc: true })}>
-              Cc Bcc
+              {t('composer.ccBcc')}
             </button>
           </Show>
         </div>
         <Show when={c().showCc}>
-          <AddressField label="Cc" list={c().cc} onChange={(cc) => updateCompose({ cc })} onTyping={track('cc')} />
-          <AddressField label="Bcc" list={c().bcc} onChange={(bcc) => updateCompose({ bcc })} onTyping={track('bcc')} />
+          <AddressField label={t('composer.cc')} list={c().cc} onChange={(cc) => updateCompose({ cc })} onTyping={track('cc')} />
+          <AddressField label={t('composer.bcc')} list={c().bcc} onChange={(bcc) => updateCompose({ bcc })} onTyping={track('bcc')} />
         </Show>
         <div class="cmp-row">
           <label class="cmp-label" for="cmp-subject">
-            Subject
+            {t('composer.subject')}
           </label>
           <input
             ref={subjectEl}
@@ -1407,7 +1408,7 @@ export function Composer() {
       </Show>
       <Show when={dropping()}>
         <div class="cmp-drop" aria-hidden="true">
-          <span>Drop files to attach</span>
+          <span>{t('composer.dropFiles')}</span>
         </div>
       </Show>
       <div class="cmp-scroll" onMouseDown={(e) => e.target === e.currentTarget && (e.preventDefault(), editor()?.commands.focus('end'))}>
@@ -1417,9 +1418,9 @@ export function Composer() {
             <Select
               class="cmp-sig-select"
               variant="plain"
-              label="Signature"
+              label={t('composer.signature')}
               value={c().signatureId ?? null}
-              options={[{ value: null, label: 'No signature' }, ...sigs().signatures.map((s) => ({ value: s.id as number | null, label: s.name }))]}
+              options={[{ value: null, label: t('composer.noSignature') }, ...sigs().signatures.map((s) => ({ value: s.id as number | null, label: s.name }))]}
               onChange={(id) => pickSignature(id)}
             />
             <Show when={c().signatureHtml}>
@@ -1429,17 +1430,17 @@ export function Composer() {
           </div>
         </Show>
         <Show when={c().fwdAttachments.length + (c().files?.length ?? 0) + (c().fwdMessages?.length ?? 0) > 0}>
-          <div class="cmp-atts" aria-label="Attachments">
+          <div class="cmp-atts" aria-label={t('composer.attachments')}>
             <For each={c().fwdMessages ?? []}>
               {(m) => (
-                <span class="cmp-att cmp-att-msg" title={`${m.subject || '(no subject)'} — sent as an attachment`}>
+                <span class="cmp-att cmp-att-msg" title={t('composer.sentAsAttachment', { subject: m.subject || t('common.noSubject') })}>
                   <MailIcon size={12} />
-                  <span class="cmp-att-name">{m.subject || '(no subject)'}.eml</span>
+                  <span class="cmp-att-name">{m.subject || t('common.noSubject')}{'.eml'}</span>
                   <span class="cmp-att-size">{fmtSize(m.size)}</span>
                   <button
                     class="addr-x"
-                    aria-label={`Don't send ${m.subject || 'this message'}`}
-                    title="Remove"
+                    aria-label={t('composer.dontSend', { name: m.subject || t('composer.thisMessage') })}
+                    title={t('composer.remove')}
                     onClick={() => updateCompose({ fwdMessages: (c().fwdMessages ?? []).filter((x) => x.id !== m.id) })}
                   >
                     <CloseIcon size={9} />
@@ -1455,8 +1456,8 @@ export function Composer() {
                   <span class="cmp-att-size">{fmtSize(f.size)}</span>
                   <button
                     class="addr-x"
-                    aria-label={`Remove ${f.name}`}
-                    title="Remove"
+                    aria-label={t('composer.removeNamed', { name: f.name })}
+                    title={t('composer.remove')}
                     onClick={() => updateCompose({ files: (c().files ?? []).filter((x) => x.path !== f.path) })}
                   >
                     <CloseIcon size={9} />
@@ -1472,8 +1473,8 @@ export function Composer() {
                   <span class="cmp-att-size">{fmtSize(a.size)}</span>
                   <button
                     class="addr-x"
-                    aria-label={`Don't send ${a.name}`}
-                    title="Remove"
+                    aria-label={t('composer.dontSend', { name: a.name })}
+                    title={t('composer.remove')}
                     onClick={() => updateCompose({ fwdAttachments: c().fwdAttachments.filter((x) => x.index !== a.index) })}
                   >
                     <CloseIcon size={9} />
@@ -1484,7 +1485,7 @@ export function Composer() {
           </div>
           <Show when={attachedBytes(c()) > GMAIL_LIMIT}>
             <p class="cmp-att-warn">
-              Attachments total {fmtSize(attachedBytes(c()))}: over the 25 MB most servers (Gmail included) accept.
+              {t('composer.tooLarge', { size: fmtSize(attachedBytes(c())) })}
             </p>
           </Show>
         </Show>
@@ -1496,13 +1497,13 @@ export function Composer() {
               <Show when={c().mode !== 'forward'}>
                 <div class="cmp-quote-bar">
                   {/* Opens the quote in the message, to answer between its parts (or just to see it). */}
-                  <button class="quote-pill cmp-quote-pill" title="Show quoted text (and answer in it)" aria-label="Show quoted text" onClick={openQuote}>
+                  <button class="quote-pill cmp-quote-pill" title={t('composer.showQuotedTitle')} aria-label={t('composer.showQuoted')} onClick={openQuote}>
                     •••
                   </button>
                 </div>
               </Show>
               <Show when={c().mode === 'forward'}>
-                <div class="cmp-quote" aria-label={c().mode === 'forward' ? 'Forwarded message' : 'Quoted message'}>
+                <div class="cmp-quote" aria-label={c().mode === 'forward' ? t('composer.forwardedMessage') : t('composer.quotedMessage')}>
                   {/* The original's remote pictures as the reader shows them: where they're allowed
                       (that message, its sender or domain), here too. */}
                   <AutoHeightFrame doc={buildSrcdoc(q(), !!c().quoteRemote, QUOTE_FRAME_CSS)} remote={!!c().quoteRemote} />

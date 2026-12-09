@@ -9,6 +9,7 @@ import { matchRanges } from '../lib/bodyMarks';
 import { showToast } from './Toast';
 import { Modal } from './Modal';
 import { platform } from '../lib/platform';
+import { t } from '../locales';
 
 // A message's source (View › Show Source, ⌥⌘U, or right-click a message): the whole message as
 // sent, headers first; and questions about it to Claude ("why wasn't this marked as spam?"),
@@ -21,7 +22,7 @@ export function openSource(messageId: number | null | undefined): void {
   if (messageId != null) setOpen(messageId);
 }
 
-const QUESTIONS = ['Why wasn’t this marked as spam?', 'Is this genuine, or phishing?', 'Who really sent it, and how did it get here?'];
+const QUESTIONS = [t('sourceView.questions.spam'), t('sourceView.questions.genuine'), t('sourceView.questions.sender')];
 
 /** The source as Claude gets it: every header, and the start of the body. */
 function forAi(source: string): string {
@@ -158,7 +159,7 @@ function SourceDialog(props: { id: number; onClose: () => void }) {
     try {
       run = await startAi({ kind: 'ask', question: q }, { me: '', subject: '', to: [], original: forAi(src), draft: '', instruction: '' }, setAnswer);
       const o = await run.done;
-      if (o.refused) setMsg('Claude declined to answer this one.');
+      if (o.refused) setMsg(t('sourceView.declined'));
     } catch (e) {
       const m = errorMessage(e);
       if (m !== 'Stopped.') setMsg(m);
@@ -171,7 +172,7 @@ function SourceDialog(props: { id: number; onClose: () => void }) {
   async function copy() {
     try {
       await navigator.clipboard.writeText(source() ?? '');
-      showToast({ kind: 'ok', text: 'Source copied', ms: 2000 });
+      showToast({ kind: 'ok', text: t('sourceView.copied'), ms: 2000 });
     } catch (e) {
       showToast({ kind: 'error', text: errorMessage(e) });
     }
@@ -179,7 +180,7 @@ function SourceDialog(props: { id: number; onClose: () => void }) {
 
   return (
     <Modal
-      label="Message source"
+      label={t('sourceView.label')}
       class="source-view"
       onClose={props.onClose}
       onEscape={onEscape}
@@ -192,30 +193,30 @@ function SourceDialog(props: { id: number; onClose: () => void }) {
       focusCard
     >
       <header class="modal-head src-head">
-        <h2 title={subject()}>Source{subject() ? `: ${subject()}` : ''}</h2>
+        <h2 title={subject()}>{subject() ? t('sourceView.titleSubject', { subject: subject() }) : t('sourceView.title')}</h2>
         <span class="src-head-btns">
           <button class="btn secondary" disabled={!source()} onClick={() => void copy()}>
-            Copy
+            {t('sourceView.copy')}
           </button>
-          <button class="icon-btn" aria-label="Close" title="Close (Esc)" onClick={() => props.onClose()}>
+          <button class="icon-btn" aria-label={t('sourceView.close')} title={t('sourceView.closeTitle')} onClick={() => props.onClose()}>
             <CloseIcon />
           </button>
         </span>
       </header>
       <Show when={!source.error} fallback={<p class="st-status error">{errorMessage(source.error)}</p>}>
         <div class="src-body">
-          <pre class="src-text" tabIndex={0} aria-label="The message source" ref={pre} onScroll={repaint}>
-            {source() ?? 'Loading…'}
+          <pre class="src-text" tabIndex={0} aria-label={t('sourceView.text')} ref={pre} onScroll={repaint}>
+            {source() ?? t('sourceView.loading')}
           </pre>
           <Show when={finding()}>
-            <FindField class="src-find" label="Find in source" text={findText()} onText={setFindText} pos={findPos()} onStep={(d) => findAt(findPos().index + d)} onClose={closeFinding} />
+            <FindField class="src-find" label={t('sourceView.find')} text={findText()} onText={setFindText} pos={findPos()} onStep={(d) => findAt(findPos().index + d)} onClose={closeFinding} />
           </Show>
         </div>
       </Show>
-      <section class="src-ask" aria-label="Ask about this message">
+      <section class="src-ask" aria-label={t('sourceView.ask')}>
         <Show
           when={ai()?.configured}
-          fallback={<p class="st-muted src-note">Questions about a message go to Claude with your own key: add one in Settings › AI.</p>}
+          fallback={<p class="st-muted src-note">{t('sourceView.needKey')}</p>}
         >
           <div class="src-chips">
             <For each={QUESTIONS}>
@@ -236,8 +237,8 @@ function SourceDialog(props: { id: number; onClose: () => void }) {
             <input
               class="st-input"
               type="text"
-              placeholder="Ask Claude about this message: its headers, sender, spam checks…"
-              aria-label="Question about this message"
+              placeholder={t('sourceView.placeholder')}
+              aria-label={t('sourceView.question')}
               value={question()}
               onInput={(e) => setQuestion(e.currentTarget.value)}
             />
@@ -245,18 +246,18 @@ function SourceDialog(props: { id: number; onClose: () => void }) {
               when={!asking()}
               fallback={
                 <button class="btn secondary" type="button" onClick={() => run?.cancel()}>
-                  Stop
+                  {t('sourceView.stop')}
                 </button>
               }
             >
               <button class="btn primary" type="submit" disabled={!question().trim() || !source()}>
-                Ask
+                {t('sourceView.askButton')}
               </button>
             </Show>
           </form>
           <Show when={asking() || answer() || msg()}>
             <div class="src-answer" aria-live="polite">
-              <Show when={answer()} fallback={<span class="st-muted">{asking() ? 'Reading the headers…' : ''}</span>}>
+              <Show when={answer()} fallback={<span class="st-muted">{asking() ? t('sourceView.reading') : ''}</span>}>
                 {/* What Claude fences as code (quoted headers, say) shows as code. */}
                 {/* (By position: as the answer streams in, the parts there stay, and grow.) */}
                 <Index each={fencedParts(answer())}>
@@ -272,7 +273,7 @@ function SourceDialog(props: { id: number; onClose: () => void }) {
               </Show>
             </div>
           </Show>
-          <p class="st-muted src-note">Only when you ask: the headers and the start of the body go to Anthropic.</p>
+          <p class="st-muted src-note">{t('sourceView.privacy')}</p>
         </Show>
       </section>
     </Modal>

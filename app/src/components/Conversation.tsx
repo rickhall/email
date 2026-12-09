@@ -28,6 +28,7 @@ import { SendState } from './MessageList';
 import { AutoHeightFrame } from './AutoHeightFrame';
 import { addressMenu } from './AddressMenu';
 import { isDraftMessage, openDraftSummary } from '../lib/compose';
+import { t } from '../locales';
 import { commandFor } from '../lib/shortcuts';
 import { isTextInput } from './ShortcutsSheet';
 import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
@@ -45,7 +46,7 @@ const CARD_FRAME_CSS = 'html{overflow:hidden}body{padding:4px 18px 20px}';
 type Me = { name: string; email: string } | undefined;
 
 function senderLabel(m: MessageSummary, me: Me) {
-  if (me && m.fromAddr.toLowerCase() === me.email.toLowerCase()) return 'me';
+  if (me && m.fromAddr.toLowerCase() === me.email.toLowerCase()) return t('conversationView.me');
   return m.fromName || m.fromAddr;
 }
 
@@ -54,12 +55,12 @@ function Marks(props: { m: MessageSummary }) {
   return (
     <>
       <Show when={props.m.answered}>
-        <span class="cm-mark" title="Replied">
+        <span class="cm-mark" title={t('messageReader.replied')}>
           <ReplyIcon size={12} />
         </span>
       </Show>
       <Show when={props.m.forwarded}>
-        <span class="cm-mark" title="Forwarded">
+        <span class="cm-mark" title={t('messageReader.forwarded')}>
           <ForwardIcon size={12} />
         </span>
       </Show>
@@ -132,7 +133,7 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
             props.onToggle();
           }
         }}
-        title="Collapse"
+        title={t('conversationView.collapse')}
       >
         <Avatar name={props.m.fromName} addr={props.m.fromAddr} vouched={props.m.fromVouched} size={36} />
         <div class="cm-head-text">
@@ -166,7 +167,7 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
                   openDraftSummary(props.m);
                 }}
               >
-                Edit draft
+                {t('messageReader.editDraft')}
               </button>
             </Show>
             <Marks m={props.m} />
@@ -203,10 +204,10 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
       <Show when={body.shown()?.d.hasRemoteContent && !body.shown()?.remote}>
         <div class="remote-banner cm-banner">
           <ImageIcon size={14} />
-          <span>Remote images blocked</span>
+          <span>{t('messageReader.remoteBlocked')}</span>
           <span class="dot-sep">·</span>
           <button class="link-btn" onClick={() => body.loadImages()}>
-            Load images
+            {t('messageReader.loadImages')}
           </button>
           {/* The user's own mail (Sent, Drafts): no rule for it, as a forward in it is anyone's. */}
           <Show when={!body.shown()?.d.senderOwn}>
@@ -224,10 +225,10 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
         <Switch>
           <Match when={body.phase() === 'error'}>
             <div class="body-error">
-              <div class="body-error-title">Couldn’t open this message</div>
+              <div class="body-error-title">{t('messageReader.openFailed')}</div>
               <div class="body-error-sub">{body.error()}</div>
               <button class="btn secondary" onClick={() => body.retry()}>
-                Try again
+                {t('messageReader.tryAgain')}
               </button>
             </div>
           </Match>
@@ -252,7 +253,7 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
 // ------------------------------------------------------------- conversation
 
 function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement) => void }) {
-  const t = props.thread;
+  const thread = props.thread;
   // The whole conversation is loaded (every folder, Trash too), and what's shown is decided
   // here: this folder's messages, those the View options add (All mail, Include Trash), and
   // those revealed by a row. The others are rows where they fall, each revealing its own.
@@ -264,7 +265,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   /** Messages revealed by their rows (temporary: resets per conversation and on View changes). */
   const [revealed, setRevealed] = createSignal<ReadonlySet<number>>(new Set());
   const kind = (m: MessageSummary): 'here' | 'other' | 'trash' => {
-    if (m.folderId === t.folderId) return 'here';
+    if (m.folderId === thread.folderId) return 'here';
     const r = folderById(m.folderId)?.role;
     return r === 'trash' || r === 'junk' ? 'trash' : 'other';
   };
@@ -281,8 +282,8 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   const rows = new Map<string, Row>();
   const rowFor = (row: 'show' | 'hide', ms: MessageSummary[]): Row => {
     const ids = ms.map((m) => m.id);
-    const names = [...new Set(ms.map((m) => folderById(m.folderId)?.displayName ?? 'another folder'))];
-    const where = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    const names = [...new Set(ms.map((m) => folderById(m.folderId)?.displayName ?? t('conversationView.anotherFolder')))];
+    const where = names.length === 1 ? names[0]! : t('conversationView.andLast', { list: names.slice(0, -1).join(', '), last: names[names.length - 1]! });
     const key = `${row}:${ids.join(',')}:${where}`;
     let r = rows.get(key);
     if (!r) rows.set(key, (r = { row, ids, where }));
@@ -328,7 +329,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   const seen = new Set<number>();
 
   const me = createMemo<Me>(() => {
-    const f = folderById(t.folderId);
+    const f = folderById(thread.folderId);
     const a = (accounts() ?? []).find((x) => x.id === f?.accountId);
     return a ? { name: a.displayName, email: a.email } : undefined;
   });
@@ -365,14 +366,14 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   async function load() {
     const my = ++token;
     try {
-      const view = await api.getThread(t.id, t.folderId, 'all', true);
+      const view = await api.getThread(thread.id, thread.folderId, 'all', true);
       if (my !== token) return;
       const all = view.messages;
       // The core reports folderId = this folder for every message still in it. None left
       // (archived/deleted elsewhere) → the conversation left this folder: blank the reader,
       // regardless of reveals or All mail / Include Trash (those only add other folders).
-      if (!all.some((m) => m.folderId === t.folderId)) {
-        if (selectedThreadId() === t.id) selectThread(null);
+      if (!all.some((m) => m.folderId === thread.folderId)) {
+        if (selectedThreadId() === thread.id) selectThread(null);
         return;
       }
       batch(() => {
@@ -386,7 +387,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
         initialized = true;
         const newest = list[list.length - 1];
         // One message asked for (a search result kept, a notification): that one, not the newest.
-        const asked = takeConversationFocus(t.id);
+        const asked = takeConversationFocus(thread.id);
         const focus = asked != null && list.some((m) => m.id === asked) ? asked : null;
         const open: Record<number, boolean> = {};
         for (const m of all) seen.add(m.id);
@@ -431,12 +432,11 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
       scrollEl?.querySelector<HTMLElement>(`[data-reveal="${other}"][data-run="${r.ids.join(',')}"] .conv-nav`)?.focus({ preventScroll: true });
     }
   }
-  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-  const folderTag = (m: MessageSummary) => (m.folderId !== t.folderId ? folderById(m.folderId)?.displayName : undefined);
+  const folderTag = (m: MessageSummary) => (m.folderId !== thread.folderId ? folderById(m.folderId)?.displayName : undefined);
   const metaText = () => {
-    let s = plural(list().length, 'message', 'messages');
-    if (conversationScope() === 'all') s += ' · all mail';
-    if (includeTrash()) s += ' · incl. Trash';
+    let s = t('conversationView.messages', { count: list().length });
+    if (conversationScope() === 'all') s += t('conversationView.allMail');
+    if (includeTrash()) s += t('conversationView.inclTrash');
     return s;
   };
 
@@ -460,7 +460,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
       conversationFocus,
       () => {
         if (!state.loaded) return; // the first load takes it
-        const id = takeConversationFocus(t.id);
+        const id = takeConversationFocus(thread.id);
         if (id == null || !list().some((m) => m.id === id)) return;
         setExpanded(id, true);
         setScrollTarget(id);
@@ -485,7 +485,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   // Live updates: our folder or any folder the conversation touches.
   let refetchTimer: ReturnType<typeof setTimeout> | undefined;
   const unlistenP = events.onMessagesChanged(({ folderIds }) => {
-    const touched = folderIds.includes(t.folderId) || state.all.some((m) => folderIds.includes(m.folderId));
+    const touched = folderIds.includes(thread.folderId) || state.all.some((m) => folderIds.includes(m.folderId));
     if (!touched) return;
     clearTimeout(refetchTimer);
     refetchTimer = setTimeout(() => void refresh(), 80);
@@ -530,11 +530,11 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
     const newest = list()[list().length - 1]!;
     const role = (m: MessageSummary) => folderById(m.folderId)?.role;
     const replyTo = [...list()].reverse().find((m) => !isDraftMessage(m) && role(m) !== 'trash' && role(m) !== 'junk') ?? null;
-    const here = list().filter((m) => m.folderId === t.folderId).map((m) => m.id);
+    const here = list().filter((m) => m.folderId === thread.folderId).map((m) => m.id);
     return {
       ids: list().map((m) => m.id),
       removeIds: here.length ? here : undefined,
-      folderId: t.folderId,
+      folderId: thread.folderId,
       anyUnread: list().some((m) => m.unread),
       starId: newest.id,
       replyId: replyTo?.id ?? null,
@@ -548,17 +548,17 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   /** One card's own actions; it advances only when that message is the last one here. */
   const cardTarget = (m: MessageSummary): ActionTarget => ({
     ids: [m.id],
-    folderId: t.folderId,
+    folderId: thread.folderId,
     anyUnread: m.unread,
     starId: m.id,
     replyId: m.id,
     starred: m.flagged,
-    advance: m.folderId === t.folderId && !list().some((x) => x.id !== m.id && x.folderId === t.folderId),
+    advance: m.folderId === thread.folderId && !list().some((x) => x.id !== m.id && x.folderId === thread.folderId),
     tagSets: [m.tags ?? []],
     snoozedUntil: pendingSnooze([m]),
   });
 
-  const subject = () => list()[0]?.subject || t.subject || '(no subject)';
+  const subject = () => list()[0]?.subject || thread.subject || t('common.noSubject');
   /** The header (collapsed card or expanded card's head) of message `id`, to give the focus. */
   const headerOf = (id: number) => scrollEl?.querySelector<HTMLElement>(`.card-slot[data-mid="${id}"] .cm-toggle`);
   /** Expand or collapse a message; with the keyboard on its header, the focus stays there. */
@@ -644,10 +644,10 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
       <div class="conv-cards">
         <Show when={state.error && !state.loaded}>
           <div class="body-error">
-            <div class="body-error-title">Couldn’t load this conversation</div>
+            <div class="body-error-title">{t('conversationView.loadFailed')}</div>
             <div class="body-error-sub">{state.error}</div>
             <button class="btn secondary" onClick={() => void load()}>
-              Try again
+              {t('messageReader.tryAgain')}
             </button>
           </div>
         </Show>
@@ -664,16 +664,16 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
                   when={it.row === 'show'}
                   fallback={
                     <button class="link-btn conv-nav" onClick={() => toggleRow(it)}>
-                      Hide {plural(it.ids.length, 'message', 'messages')} from {it.where}
+                      {t('conversationView.hide', { count: it.ids.length, where: it.where })}
                     </button>
                   }
                 >
                   <span class="reveal-dots" aria-hidden="true">⋯</span>
                   <span class="reveal-text">
-                    {plural(it.ids.length, 'message', 'messages')} in {it.where}
+                    {t('conversationView.hiddenIn', { count: it.ids.length, where: it.where })}
                   </span>
                   <button class="link-btn conv-nav" onClick={() => toggleRow(it)}>
-                    Show
+                    {t('conversationView.show')}
                   </button>
                 </Show>
               </div>
@@ -698,7 +698,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
 
 export function ConversationReader(props: { ref?: (el: HTMLElement) => void }) {
   return (
-    <section class="reader conv" aria-label="Conversation">
+    <section class="reader conv" aria-label={t('conversationView.label')}>
       <Show when={readerThread()} keyed fallback={<ReaderEmpty />}>
         {(t) => <ConversationView thread={t} ref={props.ref} />}
       </Show>

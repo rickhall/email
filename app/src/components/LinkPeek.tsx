@@ -1,5 +1,6 @@
 import { createSignal, Show } from 'solid-js';
-import { describeLink, type LinkInfo } from '../lib/linkCheck';
+import { describeLink, type LinkInfo, type LinkWords } from '../lib/linkCheck';
+import { t } from '../locales';
 
 // Where a link goes, shown at the bottom of the message while the pointer is over it (or the
 // link has the keyboard's focus), as a browser's status bar does: an email's link text can say
@@ -15,6 +16,17 @@ interface Peek {
 }
 
 const [peek, setPeek] = createSignal<Peek | null>(null);
+
+/** lib/linkCheck.ts's words, in the window's language: its holes left in, for it to fill. */
+const WORDS: LinkWords = {
+  here: t('linkPeek.here', { href: '{href}' }),
+  nowhere: t('linkPeek.nowhere', { href: '{href}' }),
+  dead: t('linkPeek.dead'),
+  mismatch: t('linkPeek.mismatch', { shown: '{shown}', goes: '{goes}' }),
+  international: t('linkPeek.international'),
+  bareAddress: t('linkPeek.bareAddress'),
+  notSenders: t('linkPeek.notSenders', { site: '{site}' }),
+};
 
 function show(a: Element, area: DOMRect, sender: string | null, offset = { x: 0, y: 0 }) {
   const href = a.getAttribute('href')?.trim();
@@ -35,7 +47,7 @@ function show(a: Element, area: DOMRect, sender: string | null, offset = { x: 0,
   const url = href.startsWith('#') ? href : (a as HTMLAnchorElement).href || href;
   const r = a.getBoundingClientRect();
   const link = new DOMRect(r.left + offset.x, r.top + offset.y, r.width, r.height);
-  setPeek({ info: describeLink(url, a.textContent ?? '', { sender, targetExists }), area, link });
+  setPeek({ info: describeLink(url, a.textContent ?? '', WORDS, { sender, targetExists }), area, link });
 }
 
 export function hidePeek() {

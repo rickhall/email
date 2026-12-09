@@ -2,6 +2,8 @@
 // scaled down, as a data: URL — sending makes each an inline part the HTML refers to by cid:
 // (the core's compose::inline_images).
 
+import { t } from '../locales';
+
 /** `file` as a data: URL at most `max` px on its longest side: PNG (keeping transparency)
  *  unless that's over `budget` bytes, then JPEG on white. With the width to show it at (CSS
  *  pixels: a Retina screenshot at the size it was on screen, at most `showMax`). */
@@ -39,7 +41,7 @@ export async function loadPicture(file: Blob): Promise<HTMLImageElement> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result));
-    r.onerror = () => reject(r.error ?? new Error('Couldn’t read the picture.'));
+    r.onerror = () => reject(r.error ?? new Error(t('pictures.unreadable')));
     r.readAsDataURL(file);
   });
   const img = new Image();

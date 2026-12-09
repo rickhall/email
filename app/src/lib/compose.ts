@@ -6,6 +6,7 @@ import { broadcast, closeThisWindow, composeDraftId, isComposeWindow, isSettings
 import { parseMailto } from './mailto';
 import { defaultSignature, loadSignatures, withSignature } from './signatures';
 import { defaultIdentity, identityById, loadIdentities } from './identities';
+import { t } from '../locales';
 
 // Writing mail happens in compose windows, one per draft (see lib/windows.ts). The main window
 // starts them (new message, reply, forward) and shows "Sending… Undo" once one sends; the core
@@ -218,7 +219,7 @@ export function forwardAsAttachments(accountId: number, messages: { id: number; 
     cc: [],
     bcc: [],
     showCc: false,
-    subject: one ? `Fwd: ${one.replace(/^(fwd?|fw):\s*/i, '')}` : `Fwd: ${messages.length} messages`,
+    subject: one ? `Fwd: ${one.replace(/^(fwd?|fw):\s*/i, '')}` : t('composer.forwardSubject', { count: messages.length }),
     html: '',
     replyingTo: null,
     forwarding: null,
@@ -342,7 +343,7 @@ export async function openDraftMessage(m: { id: number; accountId: number; draft
   if (m.draftId != null) return editDraft(m.draftId);
   try {
     const d = await api.getMessage(m.id, false);
-    if (!d) throw new Error('That draft is no longer there.');
+    if (!d) throw new Error(t('composer.draftGone'));
     // Its attachments as files here: they must outlive the server's copy.
     const paths = d.attachments.length ? await api.draftAttachmentFiles(m.id) : [];
     const files = paths.length ? await api.fileInfo(paths) : [];
@@ -397,9 +398,9 @@ if (!isComposeWindow && !isSettingsWindow) {
   onBroadcast('compose-sent', ({ id, sendAt }) => {
     const toast = showToast({
       kind: 'ok',
-      text: 'Sending…',
+      text: t('composer.sending'),
       action: {
-        label: 'Undo',
+        label: t('common.undo'),
         run: () => {
           hideToast(toast);
           void api.cancelSend(id).then(reopen, (e) => showToast({ kind: 'error', text: errorMessage(e) }));
@@ -408,13 +409,13 @@ if (!isComposeWindow && !isSettingsWindow) {
       ms: Math.max(1000, sendAt - Date.now()),
     });
   });
-  void events.onMessageSent(() => showToast({ kind: 'ok', text: 'Message sent', ms: 2500 }));
+  void events.onMessageSent(() => showToast({ kind: 'ok', text: t('composer.sent'), ms: 2500 }));
   void events.onSendFailed(({ id, message }) =>
     showToast({
       kind: 'error',
-      text: `Couldn't send: ${message ?? 'unknown error'}`,
+      text: t('composer.sendFailed', { message: message ?? t('composer.unknownError') }),
       action: {
-        label: 'Edit',
+        label: t('composer.edit'),
         run: () => void api.cancelSend(id).then(reopen, (e) => showToast({ kind: 'error', text: errorMessage(e) })),
       },
     }),
@@ -480,16 +481,16 @@ export function updateCompose(patch: Partial<ComposeState>): void {
 export async function send(c: ComposeState): Promise<void> {
   const bad = [...c.to, ...c.cc, ...c.bcc].find((a) => !isAddress(a.addr));
   if (bad) {
-    showToast({ kind: 'error', text: `“${bad.addr}” isn't an email address.` });
+    showToast({ kind: 'error', text: t('composer.notAddress', { addr: bad.addr }) });
     return;
   }
   if (c.to.length + c.cc.length + c.bcc.length === 0) {
-    showToast({ kind: 'error', text: 'Add at least one recipient.' });
+    showToast({ kind: 'error', text: t('composer.noRecipients') });
     return;
   }
   const gmail = accounts()?.find((a) => a.id === c.accountId)?.provider === 'gmail';
   if (gmail && attachedBytes(c) > GMAIL_LIMIT) {
-    showToast({ kind: 'error', text: 'Gmail won’t accept more than 25 MB of attachments. Remove some, or share them as a link.' });
+    showToast({ kind: 'error', text: t('composer.gmailLimit') });
     return;
   }
   clearTimeout(saveTimer);

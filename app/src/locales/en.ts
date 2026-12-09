@@ -620,6 +620,338 @@ export const en = {
     link: 'Email message {id}',
     idCopied: 'Message ID copied',
   },
+  /** The reader: one message open, its header, the banners over it and its body. Also the
+   *  pieces a conversation's cards share with it. */
+  messageReader: {
+    label: 'Message',
+    /** In the reader's place while nothing is selected. */
+    empty: 'No message selected',
+    /** {next}, {prev} and {help} are keys (from the keymap). */
+    emptyHint: 'Use {next} / {prev} to move, {help} for all shortcuts',
+    replied: 'Replied',
+    forwarded: 'Forwarded',
+    editDraft: 'Edit draft',
+    editDraftTitle: 'Open it in the composer (or double-click it in the list)',
+    showAttachments: { one: 'Show the attachment', other: 'Show the attachments' },
+    attachments: { one: '{count} attachment', other: '{count} attachments' },
+    remoteBlocked: 'Remote images blocked',
+    loadImages: 'Load images',
+    openFailed: 'Couldn’t open this message',
+    tryAgain: 'Try again',
+    downloading: 'Downloading message…',
+    /** The pill over a reply's quoted history, folded and open. */
+    showQuoted: '⋯ Show quoted text',
+    hideQuoted: 'Hide quoted text',
+    /** The recipients' lines. */
+    to: 'To',
+    cc: 'Cc',
+    bcc: 'Bcc',
+    /** Mail sent to everyone as Bcc. */
+    undisclosed: 'Undisclosed recipients',
+    /** A long list of recipients, folded after the first few. */
+    andMore: { other: 'and {count} more' },
+    showLess: 'show less',
+    /** The frame a message's HTML is shown in (for screen readers). */
+    frameTitle: 'Message body',
+    /** Over blocked images: always load them from this sender, or its domain. */
+    alwaysLoad: {
+      label: 'Always load images',
+      placeholder: 'Always load…',
+      fromSender: 'From {addr}',
+      fromDomain: 'From everyone at {domain}',
+      unverified: 'Sender not verified',
+      unverifiedTitle: 'Nothing shows this message really comes from {domain}, so “Always load images” rules don’t apply to it. Load its images here if you trust it.',
+    },
+  },
+  /** A conversation's cards, in the reader's place. */
+  conversationView: {
+    label: 'Conversation',
+    /** A message's sender when it's the user. */
+    me: 'me',
+    collapse: 'Collapse',
+    loadFailed: 'Couldn’t load this conversation',
+    messages: { one: '{count} message', other: '{count} messages' },
+    /** After `messages`, when View options show more than this folder. */
+    allMail: ' · all mail',
+    inclTrash: ' · incl. Trash',
+    /** Messages of the conversation in other folders, between the cards. */
+    hiddenIn: { one: '{count} message in {where}', other: '{count} messages in {where}' },
+    show: 'Show',
+    hide: { one: 'Hide {count} message from {where}', other: 'Hide {count} messages from {where}' },
+    /** A folder that's gone. */
+    anotherFolder: 'another folder',
+    /** Folders named in a row: "Archive, Sent and Trash". */
+    andLast: '{list} and {last}',
+  },
+  /** The strip with the sender at the top of a message, once its header has scrolled away. */
+  whoStrip: {
+    showHeader: 'Show the whole header',
+    /** {names}: the recipients. */
+    to: 'to {names}',
+    undisclosed: 'undisclosed recipients',
+    /** The tooltip's lines: "To: Jane Doe <jane@…>". */
+    line: '{label}: {list}',
+    showAttachments: { one: 'Show the attachment', other: 'Show the {count} attachments' },
+  },
+  /** A message's attachments, under its header. */
+  attachmentChips: {
+    open: 'Open',
+    saveToDownloads: 'Save to Downloads',
+    saveAs: 'Save As…',
+    openAll: { other: 'Open All {count}' },
+    saveAllToDownloads: { other: 'Save All {count} to Downloads' },
+    saved: 'Saved {name} to Downloads',
+    savedAs: 'Saved {name}',
+    savedAll: { one: 'Saved {count} attachment to Downloads', other: 'Saved {count} attachments to Downloads' },
+    cantOpen: {
+      one: '{count} attachment can\'t be opened directly: save it instead',
+      other: '{count} attachments can\'t be opened directly: save them instead',
+    },
+    /** A chip's tooltip, line by line. */
+    tipOpen: 'Click to open · right-click for more',
+    tipSave: "Click to save: this file type can't be opened directly",
+    tipRemote: 'Will be downloaded from the server',
+    tipMatch: 'Has a word you searched for',
+    /** A chip, for screen readers: {size} like "1.2 MB". */
+    openNamed: 'Open {name}, {size}',
+    saveNamed: 'Save {name}, {size}',
+    group: { one: '{count} attachment', other: '{count} attachments' },
+    /** The chip after the first three rows. */
+    more: { other: '+{count} more' },
+    fewer: 'Show fewer',
+    saveAll: 'Save all',
+    saveAllTitle: { one: 'Save all {count} attachment to Downloads', other: 'Save all {count} attachments to Downloads' },
+  },
+  /** Find in the open message (Ctrl/⌘+F), and in a message's source. */
+  findBar: {
+    label: 'Find in message',
+    /** {index} of {total} matches. */
+    position: '{index} of {total}',
+    none: 'None',
+    previous: 'Previous (Shift+Enter)',
+    previousLabel: 'Previous match',
+    next: 'Next (Enter)',
+    nextLabel: 'Next match',
+    close: 'Close (Esc)',
+    closeLabel: 'Close find',
+  },
+  /** Where a link goes, at the bottom of the message while the pointer is over it. */
+  linkPeek: {
+    here: 'A place in this message ({href})',
+    nowhere: 'Goes nowhere ({href})',
+    dead: 'This link doesn’t lead anywhere: nothing happens when it’s clicked.',
+    /** The link's text is an address for another site. */
+    mismatch: 'The text says {shown}, but the link goes to {goes}.',
+    international: 'This name has international letters, which can imitate another site’s name.',
+    bareAddress: 'This goes to a bare internet address, not a named site.',
+    notSenders: 'Not the sender’s site. The message is from {site}.',
+  },
+  /** A message's source (View › Show Source), and questions about it to Claude. */
+  sourceView: {
+    label: 'Message source',
+    title: 'Source',
+    titleSubject: 'Source: {subject}',
+    copy: 'Copy',
+    copied: 'Source copied',
+    close: 'Close',
+    closeTitle: 'Close (Esc)',
+    text: 'The message source',
+    loading: 'Loading…',
+    find: 'Find in source',
+    ask: 'Ask about this message',
+    /** Ready questions, sent to Claude as they are. */
+    questions: {
+      spam: 'Why wasn’t this marked as spam?',
+      genuine: 'Is this genuine, or phishing?',
+      sender: 'Who really sent it, and how did it get here?',
+    },
+    needKey: 'Questions about a message go to Claude with your own key: add one in Settings › AI.',
+    placeholder: 'Ask Claude about this message: its headers, sender, spam checks…',
+    question: 'Question about this message',
+    stop: 'Stop',
+    askButton: 'Ask',
+    reading: 'Reading the headers…',
+    declined: 'Claude declined to answer this one.',
+    privacy: 'Only when you ask: the headers and the start of the body go to Anthropic.',
+  },
+  /** The right-click menu over a person in a message's header. */
+  addressMenu: {
+    newMessageTo: 'New message to {name}',
+    copyAddress: 'Copy address',
+    copyNameAndAddress: 'Copy name and address',
+  },
+  /** The compose window, and sending. */
+  composer: {
+    label: 'New message',
+    /** The window's title, before there's a subject. */
+    windowTitle: { new: 'New Message', reply: 'Reply', replyAll: 'Reply All', forward: 'Forward' },
+    newMessage: 'New message',
+    forward: 'Forward',
+    replyTo: 'Reply to',
+    reply: 'Reply',
+    replyTitle: 'Reply to the sender only',
+    replyAll: 'Reply all',
+    replyAllTitle: 'Reply to everyone on the original',
+    nobodyElse: 'No one else was on the original',
+    /** {keys}: ⌘↵ (Ctrl+Enter elsewhere). */
+    hint: '{keys} to send · Esc to close',
+    closeLabel: 'Close message',
+    keepDraft: 'Keep this message as a draft?',
+    discard: 'Discard',
+    saveDraft: 'Save draft',
+    send: 'Send',
+    from: 'From',
+    to: 'To',
+    cc: 'Cc',
+    bcc: 'Bcc',
+    /** Shows the Cc and Bcc fields. */
+    ccBcc: 'Cc Bcc',
+    subject: 'Subject',
+    placeholder: 'Write your message…',
+    dropFiles: 'Drop files to attach',
+    signature: 'Signature',
+    noSignature: 'No signature',
+    attachments: 'Attachments',
+    /** A message forwarded whole, as a file. */
+    sentAsAttachment: '{subject} — sent as an attachment',
+    dontSend: "Don't send {name}",
+    thisMessage: 'this message',
+    remove: 'Remove',
+    removeNamed: 'Remove {name}',
+    /** {size} like "31.2 MB". */
+    tooLarge: 'Attachments total {size}: over the 25 MB most servers (Gmail included) accept.',
+    showQuoted: 'Show quoted text',
+    showQuotedTitle: 'Show quoted text (and answer in it)',
+    forwardedMessage: 'Forwarded message',
+    quotedMessage: 'Quoted message',
+    discardConfirm: 'Discard this message?',
+    cantInline: 'This message can’t be answered inline.',
+    foldConfirm: 'Hide the quoted text again, as it came? What you wrote in it or under it is deleted, and the parts you left out come back.',
+    foldButton: 'Hide it',
+    incomplete: '“{addr}” isn\'t a complete email address.',
+    /** An address field's chips and suggestions. */
+    address: {
+      edit: '{addr} · click to edit',
+      suggestions: 'Suggestions',
+      forget: "Don't suggest this address (Shift+Delete)",
+      forgetNamed: "Don't suggest {addr}",
+    },
+    /** The formatting bar; a button's tooltip has its key after it: "Bold (⌘B)". */
+    toolbar: {
+      label: 'Formatting',
+      linkAddress: 'Link address',
+      /** The link field's placeholder. */
+      linkPlaceholder: 'https://',
+      apply: 'Apply',
+      bold: 'Bold',
+      italic: 'Italic',
+      underline: 'Underline',
+      textColor: 'Text color',
+      highlight: 'Highlight',
+      link: 'Link',
+      code: 'Code',
+      heading: 'Heading',
+      bulletList: 'Bulleted list',
+      numberedList: 'Numbered list',
+      quote: 'Quote',
+      codeBlock: 'Code block',
+      writingHelp: 'Writing help',
+      writingHelpKey: 'Writing help ({key})',
+      ai: '✨ AI',
+      attach: 'Attach files',
+    },
+    /** The text and highlight colors. */
+    colors: {
+      default: 'Default',
+      none: 'None',
+      gray: 'Gray',
+      red: 'Red',
+      orange: 'Orange',
+      yellow: 'Yellow',
+      green: 'Green',
+      blue: 'Blue',
+      purple: 'Purple',
+      pink: 'Pink',
+    },
+    /** In the main window, once a compose window sends. */
+    sending: 'Sending…',
+    sent: 'Message sent',
+    sendFailed: "Couldn't send: {message}",
+    unknownError: 'unknown error',
+    edit: 'Edit',
+    notAddress: '“{addr}” isn\'t an email address.',
+    noRecipients: 'Add at least one recipient.',
+    gmailLimit: 'Gmail won’t accept more than 25 MB of attachments. Remove some, or share them as a link.',
+    draftGone: 'That draft is no longer there.',
+    /** The subject of several messages forwarded as attachments ("Fwd:" as mail apps write it). */
+    forwardSubject: { one: 'Fwd: {count} message', other: 'Fwd: {count} messages' },
+  },
+  /** An inline answer's quoted parts, in the composer. */
+  quoteBlock: {
+    hide: 'Hide quoted text',
+    removePart: 'Remove this part',
+    removePartTitle: 'Leave this part out of the reply',
+    removeSelected: 'Remove selected',
+    selectedTitle: {
+      one: 'Leave the {count} selected part out of the reply (Delete; Esc to cancel)',
+      other: 'Leave the {count} selected parts out of the reply (Delete; Esc to cancel)',
+    },
+    barTitle: 'Drag along the bar to select several parts',
+    insertReply: 'Insert reply',
+    insertReplyTitle: 'Answer here (or click anywhere on this part)',
+    removeAbove: 'Remove above',
+    removeAboveTitle: 'Leave out all of the quote above this line',
+    removeBelow: 'Remove below',
+    removeBelowTitle: 'Leave out all of the quote below this line',
+  },
+  /** Writing help in the composer (Claude). */
+  aiPanel: {
+    label: 'Writing help',
+    title: '✨ Writing help',
+    close: 'Close writing help',
+    closeTitle: 'Close',
+    needKey: 'Add your Anthropic API key in Settings › AI (in the main window), then come back here.',
+    placeholderReply: 'What should the reply say? e.g. “yes, Thursday works, ask about parking” (or leave empty)',
+    placeholderMore: 'Anything to add or change? (optional)',
+    placeholderNew: 'What should it say? e.g. “ask Anna if lunch Thursday at 12 works”',
+    instruction: 'What to write',
+    writeReply: 'Write reply',
+    write: 'Write',
+    rewriteLabel: "Rewrite what's written",
+    rewrite: 'Rewrite:',
+    styles: { improve: 'Improve', shorter: 'Shorter', formal: 'More formal', friendly: 'Friendlier', proofread: 'Fix spelling' },
+    translateInto: 'Translate into',
+    translate: 'Translate…',
+    /** The languages it translates into (Claude is told them in English). */
+    languages: {
+      english: 'English',
+      swedish: 'Swedish',
+      german: 'German',
+      french: 'French',
+      spanish: 'Spanish',
+      danish: 'Danish',
+      norwegian: 'Norwegian',
+      finnish: 'Finnish',
+      dutch: 'Dutch',
+    },
+    writing: 'Writing…',
+    stop: 'Stop',
+    tryAgain: 'Try again',
+    replace: 'Replace my text',
+    use: 'Use this',
+    declined: 'Claude declined to write this one.',
+    cutShort: 'The answer was cut short.',
+  },
+  /** The models offered in Settings › AI. */
+  aiModels: {
+    opus: 'Claude Opus 5.5 — best writing',
+    sonnet: 'Claude Sonnet 5.5 — faster, cheaper',
+    haiku: 'Claude Haiku 5.5 — fastest, cheapest',
+  },
+  /** Pictures pasted or chosen (in a message, a signature, an account's logo). */
+  pictures: {
+    unreadable: 'Couldn’t read the picture.',
+  },
   /** Causes the core names (with a code) when the server refuses a change: said here, in the
    *  user's language, instead of the core's English (lib/coreMessages.ts). */
   coreMessages: {

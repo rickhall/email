@@ -7,6 +7,7 @@ import { watchFrameLinks } from './LinkPeek';
 import { watchFrameMenu } from './BodyMenu';
 import { watchBodyMarks } from '../lib/bodyMarks';
 import { noteBodyShown } from '../lib/findInMessage';
+import { t } from '../locales';
 
 /**
  * Sandboxed HTML body that grows to its content height.
@@ -29,7 +30,7 @@ export function AutoHeightFrame(props: {
   createEffect(() => {
     const f = document.createElement('iframe');
     f.className = 'card-frame';
-    f.title = 'Message body';
+    f.title = t('messageReader.frameTitle');
     f.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox');
     f.setAttribute('referrerpolicy', 'no-referrer');
     // Until its images are in (they give most HTML mail its height), the frame keeps at least

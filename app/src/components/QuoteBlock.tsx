@@ -7,6 +7,7 @@ import { AutoHeightFrame } from './AutoHeightFrame';
 import { CloseIcon } from './Icons';
 import { buildSrcdoc } from './Reader';
 import { cutPoints, splitAt, stamp, type CutPoint } from '../lib/quoteBlocks';
+import { t } from '../locales';
 
 // A block of the original in an inline answer (lib/quoteBlocks.ts): shown as the reader shows
 // it, in its own frame, and never edited. Moving over it shows where a click answers (a line at
@@ -232,8 +233,8 @@ export const QuoteBlock = Node.create<QuoteBlockOptions>({
                 b.type = 'button';
                 b.className = 'quote-pill qb-fold-btn';
                 b.textContent = '•••';
-                b.title = 'Hide quoted text';
-                b.setAttribute('aria-label', 'Hide quoted text');
+                b.title = t('quoteBlock.hide');
+                b.setAttribute('aria-label', t('quoteBlock.hide'));
                 b.addEventListener('mousedown', (e) => e.preventDefault());
                 b.addEventListener('click', (e) => {
                   e.preventDefault();
@@ -343,8 +344,8 @@ export const QuoteBlock = Node.create<QuoteBlockOptions>({
       const close = document.createElement('button');
       close.type = 'button';
       close.className = 'qb-close';
-      close.title = 'Leave this part out of the reply';
-      close.setAttribute('aria-label', 'Remove this part');
+      close.title = t('quoteBlock.removePartTitle');
+      close.setAttribute('aria-label', t('quoteBlock.removePart'));
       close.addEventListener('mousedown', (e) => e.preventDefault());
       close.addEventListener('click', (e) => {
         e.preventDefault();
@@ -360,7 +361,7 @@ export const QuoteBlock = Node.create<QuoteBlockOptions>({
       const runBtn = document.createElement('button');
       runBtn.type = 'button';
       runBtn.className = 'qb-run-btn';
-      runBtn.textContent = 'Remove selected';
+      runBtn.textContent = t('quoteBlock.removeSelected');
       runTools.append(runBtn);
       runBtn.addEventListener('mousedown', (e) => e.preventDefault());
       runBtn.addEventListener('click', (e) => {
@@ -373,7 +374,7 @@ export const QuoteBlock = Node.create<QuoteBlockOptions>({
       // the part picked to this one.
       const bar = document.createElement('div');
       bar.className = 'qb-bar';
-      bar.title = 'Drag along the bar to select several parts';
+      bar.title = t('quoteBlock.barTitle');
       bar.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
         e.preventDefault();
@@ -449,8 +450,8 @@ export const QuoteBlock = Node.create<QuoteBlockOptions>({
       const insert = document.createElement('button');
       insert.type = 'button';
       insert.className = 'qb-cut-insert';
-      insert.textContent = 'Insert reply';
-      insert.title = 'Answer here (or click anywhere on this part)';
+      insert.textContent = t('quoteBlock.insertReply');
+      insert.title = t('quoteBlock.insertReplyTitle');
       insert.addEventListener('mousedown', (e) => e.preventDefault());
       insert.addEventListener('click', (e) => {
         e.preventDefault();
@@ -465,8 +466,8 @@ export const QuoteBlock = Node.create<QuoteBlockOptions>({
       const cutTools = document.createElement('div');
       cutTools.className = 'qb-cut-tools';
       for (const [drop, label, tip] of [
-        ['above', 'Remove above', 'Leave out all of the quote above this line'],
-        ['below', 'Remove below', 'Leave out all of the quote below this line'],
+        ['above', t('quoteBlock.removeAbove'), t('quoteBlock.removeAboveTitle')],
+        ['below', t('quoteBlock.removeBelow'), t('quoteBlock.removeBelowTitle')],
       ] as const) {
         const b = document.createElement('button');
         b.type = 'button';
@@ -599,7 +600,7 @@ export const QuoteBlock = Node.create<QuoteBlockOptions>({
         update: (n: PMNode, decorations: readonly Decoration[]) => {
           if (n.type !== node.type || n.attrs.id !== id) return false;
           const n2 = decorations.map((d) => (d as Decoration & { spec: { run?: number } }).spec.run ?? 0).find((k) => k > 0);
-          runBtn.title = n2 ? `Leave the ${n2} selected ${n2 === 1 ? 'part' : 'parts'} out of the reply (Delete; Esc to cancel)` : '';
+          runBtn.title = n2 ? t('quoteBlock.selectedTitle', { count: n2 }) : '';
           return true;
         },
         destroy: () => {

@@ -1,5 +1,6 @@
 import { ChevronIcon, CloseIcon } from './Icons';
 import { closeFind, findPos, findStep, findText, setFindText } from '../lib/findInMessage';
+import { t } from '../locales';
 
 /** A find field: the text, "N of M", previous / next and close. Enter / Shift+Enter step,
  *  Ctrl/⌘+F picks the text again; Esc is the owner's (`onClose`). */
@@ -38,15 +39,15 @@ export function FindField(props: {
         }}
       />
       <span class="find-count" aria-live="polite">
-        {props.text ? (props.pos.total ? `${props.pos.index + 1} of ${props.pos.total}` : 'None') : ''}
+        {props.text ? (props.pos.total ? t('findBar.position', { index: String(props.pos.index + 1), total: String(props.pos.total) }) : t('findBar.none')) : ''}
       </span>
-      <button class="icon-btn find-prev" title="Previous (Shift+Enter)" aria-label="Previous match" disabled={!props.pos.total} onClick={() => props.onStep(-1)}>
+      <button class="icon-btn find-prev" title={t('findBar.previous')} aria-label={t('findBar.previousLabel')} disabled={!props.pos.total} onClick={() => props.onStep(-1)}>
         <ChevronIcon />
       </button>
-      <button class="icon-btn find-next" title="Next (Enter)" aria-label="Next match" disabled={!props.pos.total} onClick={() => props.onStep(1)}>
+      <button class="icon-btn find-next" title={t('findBar.next')} aria-label={t('findBar.nextLabel')} disabled={!props.pos.total} onClick={() => props.onStep(1)}>
         <ChevronIcon />
       </button>
-      <button class="icon-btn" title="Close (Esc)" aria-label="Close find" onClick={() => props.onClose()}>
+      <button class="icon-btn" title={t('findBar.close')} aria-label={t('findBar.closeLabel')} onClick={() => props.onClose()}>
         <CloseIcon />
       </button>
     </div>
@@ -60,5 +61,5 @@ export function FindBar() {
     // Back to the message, so the keys act on it again.
     document.querySelector<HTMLElement>('.pane-reader .reader, .pane-reader .conv-scroll')?.focus({ preventScroll: true });
   };
-  return <FindField label="Find in message" text={findText()} onText={setFindText} pos={findPos()} onStep={findStep} onClose={close} />;
+  return <FindField label={t('findBar.label')} text={findText()} onText={setFindText} pos={findPos()} onStep={findStep} onClose={close} />;
 }

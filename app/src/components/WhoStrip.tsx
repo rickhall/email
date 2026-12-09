@@ -5,6 +5,7 @@ import { Avatar } from './Avatar';
 import { clock } from '../lib/format';
 import { addressMenu } from './AddressMenu';
 import { PaperclipIcon } from './Icons';
+import { intlLocale, t } from '../locales';
 
 // Who sent it and when, kept in sight once the message's own header has scrolled away: a
 // one-line strip at the top of the reader, or of a conversation card. It's sticky inside its
@@ -14,12 +15,12 @@ import { PaperclipIcon } from './Icons';
 // message) and shows only while the header is out of sight; a click brings the header back.
 // The reader's leaves out the date and paperclip: its band shows both all the time.
 
-const DATE = new Intl.DateTimeFormat(undefined, clock({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }));
+const DATE = new Intl.DateTimeFormat(intlLocale, clock({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }));
 
 /** Everyone, for the tooltip: "To: John Doe <john@…>, …  Cc: …". */
 function everyone(to: Addr[], cc: Addr[], bcc: Addr[]): string {
-  const list = (label: string, l: Addr[]) => (l.length ? `${label}: ${l.map((a) => (a.name ? `${a.name} <${a.addr}>` : a.addr)).join(', ')}` : '');
-  return [list('To', to), list('Cc', cc), to.length || cc.length ? '' : list('Bcc', bcc)].filter(Boolean).join('\n') || 'Undisclosed recipients';
+  const list = (label: string, l: Addr[]) => (l.length ? t('whoStrip.line', { label, list: l.map((a) => (a.name ? `${a.name} <${a.addr}>` : a.addr)).join(', ') }) : '');
+  return [list(t('messageReader.to'), to), list(t('messageReader.cc'), cc), to.length || cc.length ? '' : list(t('messageReader.bcc'), bcc)].filter(Boolean).join('\n') || t('messageReader.undisclosed');
 }
 
 /** "John Doe, Ben Carter +3" (or everyone, when `all`: the strip cuts it off at its width);
@@ -27,7 +28,7 @@ function everyone(to: Addr[], cc: Addr[], bcc: Addr[]): string {
 function recipients(to: Addr[], cc: Addr[], bcc: Addr[], all: boolean): string {
   const shown = [...to, ...cc];
   const list = shown.length ? shown : bcc;
-  if (!list.length) return 'undisclosed recipients';
+  if (!list.length) return t('whoStrip.undisclosed');
   const names = list.map(recipientLabel);
   return !all && names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ');
 }
@@ -82,7 +83,7 @@ export function WhoStrip(props: {
       class="who-strip"
       classList={{ on: on(), 'has-acts': !!props.actions }}
       aria-hidden={!on()}
-      title="Show the whole header"
+      title={t('whoStrip.showHeader')}
       onClick={(e) => {
         e.stopPropagation();
         props.head()?.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -99,7 +100,7 @@ export function WhoStrip(props: {
       </Show>
       <Show when={props.known}>
         <span class="who-to" title={everyone(props.to, props.cc, props.bcc ?? [])}>
-          to {recipients(props.to, props.cc, props.bcc ?? [], props.date === undefined)}
+          {t('whoStrip.to', { names: recipients(props.to, props.cc, props.bcc ?? [], props.date === undefined) })}
         </span>
       </Show>
       <Show when={props.date !== undefined}>
@@ -107,7 +108,7 @@ export function WhoStrip(props: {
         <Show when={(props.attachments ?? 0) > 0}>
           <button
             class="who-clip"
-            title={props.attachments === 1 ? 'Show the attachment' : `Show the ${props.attachments} attachments`}
+            title={t('whoStrip.showAttachments', { count: props.attachments ?? 0 })}
             onClick={(e) => {
               e.stopPropagation();
               e.currentTarget.blur();

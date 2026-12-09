@@ -20,8 +20,12 @@ const looksLikeAttribution = (s: string) => {
 // ===================================================================== HTML
 
 const QUOTE_SEL = 'blockquote, div.gmail_quote';
-const SUMMARY_HTML =
-  '<summary><span class="mq-show">⋯ Show quoted text</span><span class="mq-hide">Hide quoted text</span></summary>';
+/** The pill's words, folded and open (in the window's language: the caller's, as this file
+ *  has no imports). */
+export interface QuotePill {
+  show: string;
+  hide: string;
+}
 
 /** CSS for the collapsed-quote pill inside the message iframe. */
 export const QUOTE_FRAME_CSS = `
@@ -142,7 +146,7 @@ export function decideHtml(doc: Document): HtmlQuoteDecision & { region?: Elemen
  * Wrap a trailing quote history in <details class="mail-quote"> when it is safe to do so.
  * Returns the input unchanged in every other case.
  */
-export function collapseHtmlQuotes(html: string): string {
+export function collapseHtmlQuotes(html: string, pill: QuotePill): string {
   if (typeof DOMParser === 'undefined' || !/blockquote|gmail_quote/i.test(html)) return html;
   let doc: Document;
   try {
@@ -154,7 +158,12 @@ export function collapseHtmlQuotes(html: string): string {
   if (!d.collapse || !d.region) return html;
   const details = doc.createElement('details');
   details.className = 'mail-quote';
-  details.innerHTML = SUMMARY_HTML;
+  const summary = details.appendChild(doc.createElement('summary'));
+  for (const [cls, text] of [['mq-show', pill.show], ['mq-hide', pill.hide]] as const) {
+    const span = summary.appendChild(doc.createElement('span'));
+    span.className = cls;
+    span.textContent = text;
+  }
   const first = d.attribution?.[0] ?? d.region;
   first.parentNode!.insertBefore(details, first);
   for (const n of d.attribution ?? []) details.appendChild(n);

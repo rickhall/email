@@ -1,6 +1,7 @@
 import type { Addr } from '../api';
 import { newMessageTo } from '../lib/compose';
 import { openContextMenu, type MenuItem } from './ContextMenu';
+import { t } from '../locales';
 
 // The right-click menu over a person in a message's header (the sender, To, Cc): write to
 // them, or copy their address.
@@ -18,10 +19,10 @@ export function nameAndAddress(a: Addr): string {
 
 export function addressMenuItems(a: Addr): MenuItem[] {
   const items: MenuItem[] = [
-    { label: `New message to ${a.name || a.addr}`, run: () => newMessageTo([a]) },
-    { label: 'Copy address', separatorBefore: true, run: () => copy(a.addr) },
+    { label: t('addressMenu.newMessageTo', { name: a.name || a.addr }), run: () => newMessageTo([a]) },
+    { label: t('addressMenu.copyAddress'), separatorBefore: true, run: () => copy(a.addr) },
   ];
-  if (a.name) items.push({ label: 'Copy name and address', run: () => copy(nameAndAddress(a)) });
+  if (a.name) items.push({ label: t('addressMenu.copyNameAndAddress'), run: () => copy(nameAndAddress(a)) });
   return items;
 }
 

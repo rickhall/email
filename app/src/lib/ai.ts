@@ -1,13 +1,14 @@
 import { api, events, type AiOutcome, type AiRequest, type AiTask } from '../api';
 import { localSetting } from './settings';
+import { t } from '../locales';
 
 // Writing help: Claude, with the user's own Anthropic API key (kept by the core in the system
 // keychain). Settings › AI holds the key and the model; the composer asks.
 
 export const MODEL_NAMES: Record<string, string> = {
-  'claude-opus-5-5': 'Claude Opus 5.5 — best writing',
-  'claude-sonnet-5-5': 'Claude Sonnet 5.5 — faster, cheaper',
-  'claude-haiku-5-5': 'Claude Haiku 5.5 — fastest, cheapest',
+  'claude-opus-5-5': t('aiModels.opus'),
+  'claude-sonnet-5-5': t('aiModels.sonnet'),
+  'claude-haiku-5-5': t('aiModels.haiku'),
 };
 
 /** The model chosen in Settings (null: the core's default). Shared by every window. */

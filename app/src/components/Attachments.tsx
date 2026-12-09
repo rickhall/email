@@ -7,6 +7,7 @@ import { CloudIcon, DownloadIcon, FileIcon, ImageIcon } from './Icons';
 import { openContextMenu, type MenuItem } from './ContextMenu';
 import { parseQuery } from '../lib/query';
 import { searchActive, searchFields, searchQuery } from '../state';
+import { t } from '../locales';
 
 /** The words of the search being shown that are looked for in attachments (lowercase, no
  *  accents), a moment after typing stops; none while there's no search. */
@@ -53,7 +54,7 @@ async function runAttachment(messageId: number, a: Attachment, action: Action) {
       const path = await api.saveAttachment(messageId, a.index);
       showToast({
         kind: 'ok',
-        text: `Saved ${baseName(path)} to Downloads`,
+        text: t('attachmentChips.saved', { name: baseName(path) }),
         path,
       });
     }
@@ -72,7 +73,7 @@ async function saveAll(messageId: number, count: number) {
     // "Show in folder" highlights the first file; they're all in Downloads.
     showToast({
       kind: 'ok',
-      text: `Saved ${paths.length || count} attachments to Downloads`,
+      text: t('attachmentChips.savedAll', { count: paths.length || count }),
       path: paths[0],
     });
   } catch (e) {
@@ -105,7 +106,7 @@ async function saveAs(messageId: number, a: Attachment) {
   setBusy(k, 'save');
   try {
     const path = await api.saveAttachmentAs(messageId, a.index);
-    if (path) showToast({ kind: 'ok', text: `Saved ${baseName(path)}`, path });
+    if (path) showToast({ kind: 'ok', text: t('attachmentChips.savedAs', { name: baseName(path) }), path });
   } catch (e) {
     showToast({ kind: 'error', text: errorMessage(e) });
   } finally {
@@ -121,7 +122,7 @@ async function openAll(messageId: number, list: Attachment[]) {
   if (not > 0) {
     showToast({
       kind: 'ok',
-      text: `${not} ${not === 1 ? 'attachment' : 'attachments'} can't be opened directly: save ${not === 1 ? 'it' : 'them'} instead`,
+      text: t('attachmentChips.cantOpen', { count: not }),
     });
   }
 }
@@ -129,26 +130,26 @@ async function openAll(messageId: number, list: Attachment[]) {
 function attachmentMenu(e: MouseEvent, messageId: number, a: Attachment, list: Attachment[]) {
   const items: MenuItem[] = [
     {
-      label: 'Open',
+      label: t('attachmentChips.open'),
       disabled: !a.openable,
       run: () => void runAttachment(messageId, a, 'open'),
     },
     {
-      label: 'Save to Downloads',
+      label: t('attachmentChips.saveToDownloads'),
       run: () => void runAttachment(messageId, a, 'save'),
     },
-    { label: 'Save As…', run: () => void saveAs(messageId, a) },
+    { label: t('attachmentChips.saveAs'), run: () => void saveAs(messageId, a) },
   ];
   if (list.length > 1) {
     items.push(
       {
-        label: `Open All ${list.length}`,
+        label: t('attachmentChips.openAll', { count: list.length }),
         separatorBefore: true,
         disabled: !list.some((x) => x.openable),
         run: () => void openAll(messageId, list),
       },
       {
-        label: `Save All ${list.length} to Downloads`,
+        label: t('attachmentChips.saveAllToDownloads', { count: list.length }),
         run: () => void saveAll(messageId, list.length),
       },
     );
@@ -161,9 +162,9 @@ function Chip(props: { messageId: number; a: Attachment; list: Attachment[]; mat
   const tip = () =>
     [
       `${props.a.name} · ${sizeLabel(props.a)}`,
-      props.a.openable ? 'Click to open · right-click for more' : "Click to save: this file type can't be opened directly",
-      !props.a.downloaded ? 'Will be downloaded from the server' : '',
-      props.match ? 'Has a word you searched for' : '',
+      props.a.openable ? t('attachmentChips.tipOpen') : t('attachmentChips.tipSave'),
+      !props.a.downloaded ? t('attachmentChips.tipRemote') : '',
+      props.match ? t('attachmentChips.tipMatch') : '',
     ]
       .filter(Boolean)
       .join('\n');
@@ -172,7 +173,7 @@ function Chip(props: { messageId: number; a: Attachment; list: Attachment[]; mat
       class="att-chip"
       classList={{ busy: !!b(), 'att-match': !!props.match }}
       aria-disabled={!!b()}
-      aria-label={`${props.a.openable ? 'Open' : 'Save'} ${props.a.name}, ${fmtSize(props.a.size)}`}
+      aria-label={t(props.a.openable ? 'attachmentChips.openNamed' : 'attachmentChips.saveNamed', { name: props.a.name, size: fmtSize(props.a.size) })}
       title={tip()}
       onClick={() => void runAttachment(props.messageId, props.a, 'open')}
       onContextMenu={(e) => attachmentMenu(e, props.messageId, props.a, props.list)}
@@ -262,7 +263,7 @@ export function AttachmentChips(props: { messageId: number; list: Attachment[] }
       ref={row}
       class="att-chips"
       role="group"
-      aria-label={`${props.list.length} ${props.list.length === 1 ? 'attachment' : 'attachments'}`}
+      aria-label={t('attachmentChips.group', { count: props.list.length })}
       onClick={(e) => e.stopPropagation()}
     >
       <For each={props.list.slice(0, shown())}>{(a) => <Chip messageId={props.messageId} a={a} list={props.list} match={matched().has(a.index)} />}</For>
@@ -276,25 +277,25 @@ export function AttachmentChips(props: { messageId: number; list: Attachment[] }
             .join('\n')}
           onClick={() => setExpanded(true)}
         >
-          +{rest()} more
+          {t('attachmentChips.more', { count: rest() })}
         </button>
       </Show>
       <Show when={expanded()}>
         <button class="link-btn att-fewer" aria-expanded="true" onClick={() => setExpanded(false)}>
-          Show fewer
+          {t('attachmentChips.fewer')}
         </button>
       </Show>
       <Show when={props.list.length > 1}>
         <button
           class="link-btn att-save-all"
           aria-disabled={saving()}
-          title={`Save all ${props.list.length} attachments to Downloads`}
+          title={t('attachmentChips.saveAllTitle', { count: props.list.length })}
           onClick={() => void saveAll(props.messageId, props.list.length)}
         >
           <Show when={!saving()} fallback={<span class="spinner small" />}>
             <DownloadIcon size={12} />
           </Show>
-          Save all
+          {t('attachmentChips.saveAll')}
         </button>
       </Show>
     </div>

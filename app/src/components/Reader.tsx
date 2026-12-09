@@ -26,12 +26,13 @@ import { bodyMenu } from './BodyMenu';
 import { keepImageShapes, ZOOM_CSS } from '../lib/images';
 import { isDraftMessage, openDraftSummary } from '../lib/compose';
 import { allKeys, label, MOD } from '../lib/shortcuts';
+import { parts, t } from '../locales';
 
 // ------------------------------------------------------------- srcdoc
 
 export function buildSrcdoc(rawHtml: string, allowRemote: boolean, extraCss = ''): string {
   // Collapse a trailing reply history behind a pill — only when it is unambiguous.
-  const html = keepImageShapes(collapseHtmlQuotes(rawHtml));
+  const html = keepImageShapes(collapseHtmlQuotes(rawHtml, { show: t('messageReader.showQuoted'), hide: t('messageReader.hideQuoted') }));
   const csp =
     // script-src 'none' is the guard against code in an email (with the sanitiser): the frame
     // itself has allow-scripts, which WebKit needs for the app's key listener (lib/frameKeys.ts).
@@ -74,9 +75,9 @@ export function AlwaysLoad(props: { addr: string; domain: string | null; unverif
       fallback={
         <span
           class="remote-unverified"
-          title={`Nothing shows this message really comes from ${at()}, so “Always load images” rules don’t apply to it. Load its images here if you trust it.`}
+          title={t('messageReader.alwaysLoad.unverifiedTitle', { domain: at() })}
         >
-          Sender not verified
+          {t('messageReader.alwaysLoad.unverified')}
         </span>
       }
     >
@@ -84,13 +85,13 @@ export function AlwaysLoad(props: { addr: string; domain: string | null; unverif
         class="remote-always"
         variant="link"
         action
-        label="Always load images"
-        placeholder="Always load…"
-        heading="Always load images"
+        label={t('messageReader.alwaysLoad.label')}
+        placeholder={t('messageReader.alwaysLoad.placeholder')}
+        heading={t('messageReader.alwaysLoad.label')}
         value={null}
         options={[
-          { value: 'sender' as const, label: `From ${props.addr}` },
-          ...(props.domain && domainRules() ? [{ value: 'domain' as const, label: `From everyone at ${props.domain}` }] : []),
+          { value: 'sender' as const, label: t('messageReader.alwaysLoad.fromSender', { addr: props.addr }) },
+          ...(props.domain && domainRules() ? [{ value: 'domain' as const, label: t('messageReader.alwaysLoad.fromDomain', { domain: props.domain }) }] : []),
         ]}
         onChange={(who) => props.onPick(who)}
       />
@@ -109,19 +110,19 @@ export function Recipients(props: { to: Addr[]; cc: Addr[]; bcc?: Addr[]; known:
   const none = () => props.known && props.to.length === 0 && props.cc.length === 0;
   return (
     <>
-      <AddrList label="To" list={props.to} />
-      <AddrList label="Cc" list={props.cc} />
+      <AddrList label={t('messageReader.to')} list={props.to} />
+      <AddrList label={t('messageReader.cc')} list={props.cc} />
       <Show when={none()}>
         <Show
           when={(props.bcc ?? []).length > 0}
           fallback={
             <div class="recips-line">
-              <span class="recips-label">To</span>
-              <span class="recips-none">Undisclosed recipients</span>
+              <span class="recips-label">{t('messageReader.to')}</span>
+              <span class="recips-none">{t('messageReader.undisclosed')}</span>
             </div>
           }
         >
-          <AddrList label="Bcc" list={props.bcc!} />
+          <AddrList label={t('messageReader.bcc')} list={props.bcc!} />
         </Show>
       </Show>
     </>
@@ -167,7 +168,7 @@ export function AddrList(props: { label: string; list: Addr[] }) {
             onClick={toggle}
             title={open() ? undefined : props.list.slice(ADDR_SHOWN).map((a) => a.addr).join(', ')}
           >
-            {open() ? 'show less' : `and ${props.list.length - ADDR_SHOWN} more`}
+            {open() ? t('messageReader.showLess') : t('messageReader.andMore', { count: props.list.length - ADDR_SHOWN })}
           </button>
         </Show>
       </div>
@@ -236,8 +237,8 @@ export function PlainBody(props: { text: string; sender?: string; messageId?: nu
         {(c) => (
           <details class="mail-quote">
             <summary>
-              <span class="mq-show">⋯ Show quoted text</span>
-              <span class="mq-hide">Hide quoted text</span>
+              <span class="mq-show">{t('messageReader.showQuoted')}</span>
+              <span class="mq-hide">{t('messageReader.hideQuoted')}</span>
             </summary>
             <QuoteNodes nodes={c()} />
           </details>
@@ -259,7 +260,7 @@ export function BodySkeleton(props: { downloading: boolean }) {
       <Show when={props.downloading}>
         <div class="downloading">
           <span class="spinner small" />
-          Downloading message…
+          {t('messageReader.downloading')}
         </div>
       </Show>
     </div>
@@ -277,10 +278,10 @@ export function ReaderEmpty() {
   return (
     <div class="reader-empty" classList={{ quiet: restorePending() }} data-tauri-drag-region={DRAG}>
       <MailIcon size={44} class="icon empty-icon" />
-      <div class="reader-empty-title">No message selected</div>
+      <div class="reader-empty-title">{t('messageReader.empty')}</div>
       <div class="reader-empty-sub">
         {/* from the keymap: the chosen preset's keys, or the user's own */}
-        Use <kbd>{firstKey('next')}</kbd> / <kbd>{firstKey('prev')}</kbd> to move, <kbd>?</kbd> for all shortcuts
+        {parts('messageReader.emptyHint', { next: <kbd>{firstKey('next')}</kbd>, prev: <kbd>{firstKey('prev')}</kbd>, help: <kbd>?</kbd> })}
       </div>
     </div>
   );
@@ -458,7 +459,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
   };
 
   return (
-    <section class="reader" aria-label="Message" ref={(el) => props.ref?.(el)} tabIndex={-1}>
+    <section class="reader" aria-label={t('messageReader.label')} ref={(el) => props.ref?.(el)} tabIndex={-1}>
       <Show
         when={head()}
         fallback={<ReaderEmpty />}
@@ -467,21 +468,21 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
           <>
             {/* Fixed-height band: lines up with the message list's header border. */}
             <header class="reader-band" data-tauri-drag-region={DRAG}>
-              <h1 class="reader-subject" title={h().subject || '(no subject)'}>
-                {h().subject || '(no subject)'}
+              <h1 class="reader-subject" title={h().subject || t('common.noSubject')}>
+                {h().subject || t('common.noSubject')}
               </h1>
               <div class="band-meta" data-tauri-drag-region={DRAG}>
                 <time dateTime={new Date(h().date * 1000).toISOString()}>{longDate(h().date)}</time>
                 {/* Icon only (title says which): the band's date mustn't be squeezed. */}
                 <Show when={selectedSummary()?.id === readerMessageId() && selectedSummary()?.answered}>
                   <span class="dot-sep">·</span>
-                  <span class="band-mark" title="Replied" aria-label="Replied">
+                  <span class="band-mark" title={t('messageReader.replied')} aria-label={t('messageReader.replied')}>
                     <ReplyIcon size={13} />
                   </span>
                 </Show>
                 <Show when={selectedSummary()?.id === readerMessageId() && selectedSummary()?.forwarded}>
                   <span class="dot-sep">·</span>
-                  <span class="band-mark" title="Forwarded" aria-label="Forwarded">
+                  <span class="band-mark" title={t('messageReader.forwarded')} aria-label={t('messageReader.forwarded')}>
                     <ForwardIcon size={13} />
                   </span>
                 </Show>
@@ -491,10 +492,10 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                       <span class="dot-sep">·</span>
                       <button
                         class="link-btn band-edit-draft"
-                        title="Open it in the composer (or double-click it in the list)"
+                        title={t('messageReader.editDraftTitle')}
                         onClick={() => openDraftSummary(s())}
                       >
-                        Edit draft
+                        {t('messageReader.editDraft')}
                       </button>
                     </>
                   )}
@@ -504,7 +505,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                   {/* Brings the chips into sight, when they're scrolled away. */}
                   <button
                     class="band-attach"
-                    title={h().attachments.length === 1 ? 'Show the attachment' : 'Show the attachments'}
+                    title={t('messageReader.showAttachments', { count: h().attachments.length })}
                     onClick={(e) => {
                       e.currentTarget.blur();
                       const chips = scrollEl?.querySelector('.reader-head .att-chips');
@@ -517,7 +518,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                     }}
                   >
                     <PaperclipIcon size={12} />
-                    {h().attachments.length} {h().attachments.length === 1 ? 'attachment' : 'attachments'}
+                    {t('messageReader.attachments', { count: h().attachments.length })}
                   </button>
                 </Show>
                 <Show when={actionTarget()}>
@@ -570,10 +571,10 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
             <Show when={ready()?.d.hasRemoteContent && !ready()?.remote && !allowRemote()}>
               <div class="remote-banner">
                 <ImageIcon size={14} />
-                <span>Remote images blocked</span>
+                <span>{t('messageReader.remoteBlocked')}</span>
                 <span class="dot-sep">·</span>
                 <button class="link-btn" onClick={() => allowRemoteFor(readerMessageId())}>
-                  Load images
+                  {t('messageReader.loadImages')}
                 </button>
                 {/* The user's own mail (Sent, Drafts): no rule for it, as a forward in it is anyone's. */}
                 <Show when={!ready()?.d.senderOwn}>
@@ -602,7 +603,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
               <Switch>
                 <Match when={phase() === 'error'}>
                   <div class="body-error">
-                    <div class="body-error-title">Couldn’t open this message</div>
+                    <div class="body-error-title">{t('messageReader.openFailed')}</div>
                     <div class="body-error-sub">{error()}</div>
                     <button
                       class="btn secondary"
@@ -611,7 +612,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                         if (id != null) void load(id, allowRemote());
                       }}
                     >
-                      Try again
+                      {t('messageReader.tryAgain')}
                     </button>
                   </div>
                 </Match>

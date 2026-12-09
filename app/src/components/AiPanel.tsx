@@ -4,19 +4,31 @@ import { api, errorMessage, type AiRequest, type AiTask } from '../api';
 import { startAi, type AiRun } from '../lib/ai';
 import { clipOriginal, htmlToText, textToHtml } from '../lib/aiText';
 import { CloseIcon } from './Icons';
+import { t } from '../locales';
 
 // Writing help in the composer: say what to write (a reply, a new message), or have what's
 // written rewritten. The answer shows here as it's written; nothing changes in the message
 // until "Use this".
 
 const STYLES: { style: Extract<AiTask, { kind: 'rewrite' }>['style']; label: string }[] = [
-  { style: 'improve', label: 'Improve' },
-  { style: 'shorter', label: 'Shorter' },
-  { style: 'formal', label: 'More formal' },
-  { style: 'friendly', label: 'Friendlier' },
-  { style: 'proofread', label: 'Fix spelling' },
+  { style: 'improve', label: t('aiPanel.styles.improve') },
+  { style: 'shorter', label: t('aiPanel.styles.shorter') },
+  { style: 'formal', label: t('aiPanel.styles.formal') },
+  { style: 'friendly', label: t('aiPanel.styles.friendly') },
+  { style: 'proofread', label: t('aiPanel.styles.proofread') },
 ];
-const LANGUAGES = ['English', 'Swedish', 'German', 'French', 'Spanish', 'Danish', 'Norwegian', 'Finnish', 'Dutch'];
+/** The languages to translate into: Claude is told the English name, the menu shows the window's. */
+const LANGUAGES = [
+  { value: 'English', label: t('aiPanel.languages.english') },
+  { value: 'Swedish', label: t('aiPanel.languages.swedish') },
+  { value: 'German', label: t('aiPanel.languages.german') },
+  { value: 'French', label: t('aiPanel.languages.french') },
+  { value: 'Spanish', label: t('aiPanel.languages.spanish') },
+  { value: 'Danish', label: t('aiPanel.languages.danish') },
+  { value: 'Norwegian', label: t('aiPanel.languages.norwegian') },
+  { value: 'Finnish', label: t('aiPanel.languages.finnish') },
+  { value: 'Dutch', label: t('aiPanel.languages.dutch') },
+];
 
 const parse = (h: string) => new DOMParser().parseFromString(h, 'text/html');
 
@@ -58,8 +70,8 @@ export function AiPanel(props: {
     try {
       run = await startAi(task, request, setText);
       const o = await run.done;
-      if (o.refused) setMsg('Claude declined to write this one.');
-      else if (o.truncated) setMsg('The answer was cut short.');
+      if (o.refused) setMsg(t('aiPanel.declined'));
+      else if (o.truncated) setMsg(t('aiPanel.cutShort'));
     } catch (e) {
       const m = errorMessage(e);
       if (m !== 'Stopped.') setMsg(m);
@@ -72,10 +84,10 @@ export function AiPanel(props: {
   const write = () => go(replying() ? { kind: 'reply' } : { kind: 'compose' });
 
   return (
-    <div class="ai-panel" role="region" aria-label="Writing help" onMouseDown={(e) => e.stopPropagation()}>
+    <div class="ai-panel" role="region" aria-label={t('aiPanel.label')} onMouseDown={(e) => e.stopPropagation()}>
       <div class="ai-head">
-        <span class="ai-title">✨ Writing help</span>
-        <button class="icon-btn" aria-label="Close writing help" title="Close" onClick={() => props.onClose()}>
+        <span class="ai-title">{t('aiPanel.title')}</span>
+        <button class="icon-btn" aria-label={t('aiPanel.close')} title={t('aiPanel.closeTitle')} onClick={() => props.onClose()}>
           <CloseIcon size={12} />
         </button>
       </div>
@@ -83,7 +95,7 @@ export function AiPanel(props: {
         when={status() === undefined || status()?.configured}
         fallback={
           <p class="ai-note">
-            Add your Anthropic API key in Settings › AI (in the main window), then come back here.
+            {t('aiPanel.needKey')}
           </p>
         }
       >
@@ -94,12 +106,12 @@ export function AiPanel(props: {
             rows={2}
             placeholder={
               replying()
-                ? 'What should the reply say? e.g. “yes, Thursday works, ask about parking” (or leave empty)'
+                ? t('aiPanel.placeholderReply')
                 : hasDraft()
-                  ? 'Anything to add or change? (optional)'
-                  : 'What should it say? e.g. “ask Anna if lunch Thursday at 12 works”'
+                  ? t('aiPanel.placeholderMore')
+                  : t('aiPanel.placeholderNew')
             }
-            aria-label="What to write"
+            aria-label={t('aiPanel.instruction')}
             value={instruction()}
             onInput={(e) => setInstruction(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -115,12 +127,12 @@ export function AiPanel(props: {
             }}
           />
           <button class="btn primary ai-go" disabled={running() || (!replying() && !instruction().trim())} onClick={() => void write()}>
-            {replying() ? 'Write reply' : 'Write'}
+            {replying() ? t('aiPanel.writeReply') : t('aiPanel.write')}
           </button>
         </div>
         <Show when={hasDraft()}>
-          <div class="ai-chips" role="group" aria-label="Rewrite what's written">
-            <span class="ai-chips-label">Rewrite:</span>
+          <div class="ai-chips" role="group" aria-label={t('aiPanel.rewriteLabel')}>
+            <span class="ai-chips-label">{t('aiPanel.rewrite')}</span>
             <For each={STYLES}>
               {(s) => (
                 <button class="chip-toggle ai-chip" disabled={running()} onClick={() => void go({ kind: 'rewrite', style: s.style })}>
@@ -131,20 +143,20 @@ export function AiPanel(props: {
             <Select
               class="ai-lang chip-toggle ai-chip"
               variant="plain"
-              label="Translate into"
+              label={t('aiPanel.translateInto')}
               action
-              placeholder="Translate…"
-              heading="Translate into"
+              placeholder={t('aiPanel.translate')}
+              heading={t('aiPanel.translateInto')}
               disabled={running()}
               value={null}
-              options={LANGUAGES.map((l) => ({ value: l, label: l }))}
+              options={LANGUAGES}
               onChange={(language) => void go({ kind: 'translate', language })}
             />
           </div>
         </Show>
         <Show when={running() || text() || msg()}>
           <div class="ai-result" aria-live="polite">
-            <Show when={text()} fallback={<Show when={running()}><span class="ai-wait">Writing…</span></Show>}>
+            <Show when={text()} fallback={<Show when={running()}><span class="ai-wait">{t('aiPanel.writing')}</span></Show>}>
               <div class="ai-text">{text()}</div>
             </Show>
             <Show when={msg()}>
@@ -156,14 +168,14 @@ export function AiPanel(props: {
               when={!running()}
               fallback={
                 <button class="btn secondary" onClick={() => run?.cancel()}>
-                  Stop
+                  {t('aiPanel.stop')}
                 </button>
               }
             >
               <Show when={lastTask()}>
-                {(t) => (
-                  <button class="btn secondary" onClick={() => void go(t())}>
-                    Try again
+                {(task) => (
+                  <button class="btn secondary" onClick={() => void go(task())}>
+                    {t('aiPanel.tryAgain')}
                   </button>
                 )}
               </Show>
@@ -175,7 +187,7 @@ export function AiPanel(props: {
                     props.onClose();
                   }}
                 >
-                  {hasDraft() ? 'Replace my text' : 'Use this'}
+                  {hasDraft() ? t('aiPanel.replace') : t('aiPanel.use')}
                 </button>
               </Show>
             </Show>

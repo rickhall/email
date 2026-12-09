@@ -8,7 +8,8 @@
 //    the "unsubscribe" links in spam often do.
 // And, less strongly (a note, not a warning: newsletters often link through another company's
 // site), a link to a site other than the sender's own.
-// No imports: the unit tests run it as is.
+// No imports: the unit tests run it as is. Its words come in (`LinkWords`, from the catalog's
+// `linkPeek`, in the window's language: LinkPeek's).
 
 export interface LinkInfo {
   /** What the link opens, in full. */
@@ -30,6 +31,20 @@ export interface LinkContext {
   /** For a link to a place in the message ("#top"): whether that place is there. */
   targetExists?: boolean;
 }
+
+/** What it says, with `{holes}`: the catalog's `linkPeek` group. */
+export interface LinkWords {
+  here: string;
+  nowhere: string;
+  dead: string;
+  mismatch: string;
+  international: string;
+  bareAddress: string;
+  notSenders: string;
+}
+
+/** `words`' text with its holes filled. */
+const fill = (s: string, params: Record<string, string>) => s.replace(/\{(\w+)\}/g, (m, k: string) => params[k] ?? m);
 
 /** "www.Example.com." → "example.com"; the same for the link's site and the text's. */
 function plainHost(h: string): string {
@@ -65,15 +80,15 @@ function sameSite(a: string, b: string): boolean {
   return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
 }
 
-export function describeLink(href: string, text: string, ctx: LinkContext = {}): LinkInfo {
+export function describeLink(href: string, text: string, words: LinkWords, ctx: LinkContext = {}): LinkInfo {
   if (href.startsWith('#')) {
     const there = href.length > 1 && ctx.targetExists === true;
     return {
       url: href,
       host: '',
-      before: there ? `A place in this message (${href})` : `Goes nowhere (${href})`,
+      before: fill(there ? words.here : words.nowhere, { href }),
       after: '',
-      warning: there ? null : 'This link doesn’t lead anywhere: nothing happens when it’s clicked.',
+      warning: there ? null : words.dead,
       note: null,
     };
   }
@@ -102,17 +117,17 @@ export function describeLink(href: string, text: string, ctx: LinkContext = {}):
   const shown = textHost(text);
   const goes = plainHost(host);
   if (shown && !sameSite(shown, goes)) {
-    info.warning = `The text says ${shown}, but the link goes to ${goes}.`;
+    info.warning = fill(words.mismatch, { shown, goes });
   } else if (/(^|\.)xn--/.test(host)) {
-    info.warning = 'This name has international letters, which can imitate another site’s name.';
+    info.warning = words.international;
   } else if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith('[')) {
-    info.warning = 'This goes to a bare internet address, not a named site.';
+    info.warning = words.bareAddress;
   }
   const from = ctx.sender?.split('@').pop()?.trim();
   if (from && /^https?:$/.test(u.protocol) && !info.warning) {
     const theirs = siteOf(from);
     const link = siteOf(host);
-    if (theirs.includes('.') && !sameSite(theirs, link)) info.note = `Not the sender’s site. The message is from ${theirs}.`;
+    if (theirs.includes('.') && !sameSite(theirs, link)) info.note = fill(words.notSenders, { site: theirs });
   }
   return info;
 }

@@ -297,40 +297,40 @@ test('an email’s text for the prompt leaves out its CSS and scripts', () => {
 import { describeLink, siteOf, textHost } from '../src/lib/linkCheck.ts';
 
 test('a link shows where it goes: the site apart from the rest', () => {
-  const l = describeLink('https://www.facebook.com/login/?next=x', 'Log in');
+  const l = describeLink('https://www.facebook.com/login/?next=x', 'Log in', en.linkPeek);
   assert.equal(l.host, 'www.facebook.com');
   assert.equal(l.before, 'https://');
   assert.equal(l.after, '/login/?next=x');
   assert.equal(l.warning, null);
-  assert.equal(describeLink('mailto:ann@example.com?subject=Hi', 'Ann').host, 'ann@example.com');
+  assert.equal(describeLink('mailto:ann@example.com?subject=Hi', 'Ann', en.linkPeek).host, 'ann@example.com');
 });
 
 test('text that is an address but leads elsewhere is called out', () => {
-  assert.match(describeLink('https://fb-security.example/verify', 'https://www.facebook.com/security').warning, /facebook\.com.*fb-security\.example/);
-  assert.match(describeLink('http://evil.example/', 'facebook.com').warning, /facebook\.com/);
+  assert.match(describeLink('https://fb-security.example/verify', 'https://www.facebook.com/security', en.linkPeek).warning, /facebook\.com.*fb-security\.example/);
+  assert.match(describeLink('http://evil.example/', 'facebook.com', en.linkPeek).warning, /facebook\.com/);
   // The same site, with or without www, or a part of it: fine.
-  assert.equal(describeLink('https://www.facebook.com/x', 'facebook.com').warning, null);
-  assert.equal(describeLink('https://m.facebook.com/x', 'www.facebook.com/x').warning, null);
+  assert.equal(describeLink('https://www.facebook.com/x', 'facebook.com', en.linkPeek).warning, null);
+  assert.equal(describeLink('https://m.facebook.com/x', 'www.facebook.com/x', en.linkPeek).warning, null);
   // Words, not an address: nothing to compare.
-  assert.equal(describeLink('https://click.example/abc', 'Click here').warning, null);
+  assert.equal(describeLink('https://click.example/abc', 'Click here', en.linkPeek).warning, null);
   assert.equal(textHost('Facebook'), null);
   assert.equal(textHost('version 2.0 notes'), null);
 });
 
 test('look-alike letters and bare addresses are called out', () => {
   // A Cyrillic "а" in facebook: the browser sees xn--…
-  const l = describeLink('https://fаcebook.com/', 'Facebook');
+  const l = describeLink('https://fаcebook.com/', 'Facebook', en.linkPeek);
   assert.match(l.host, /^xn--/);
   assert.match(l.warning, /international letters/);
-  assert.match(describeLink('http://192.168.1.20/login', 'Log in').warning, /bare internet address/);
+  assert.match(describeLink('http://192.168.1.20/login', 'Log in', en.linkPeek).warning, /bare internet address/);
 });
 
 test('a link to a place that isn\u2019t in the message goes nowhere, and says so', () => {
-  const dead = describeLink('#unsubscribe', 'opsige abonnementet', { targetExists: false });
+  const dead = describeLink('#unsubscribe', 'opsige abonnementet', en.linkPeek, { targetExists: false });
   assert.match(dead.before, /Goes nowhere \(#unsubscribe\)/);
   assert.match(dead.warning, /doesn.t lead anywhere/);
-  assert.match(describeLink('#', 'Unsubscribe').warning, /doesn.t lead anywhere/);
-  const there = describeLink('#top', 'Back to top', { targetExists: true });
+  assert.match(describeLink('#', 'Unsubscribe', en.linkPeek).warning, /doesn.t lead anywhere/);
+  const there = describeLink('#top', 'Back to top', en.linkPeek, { targetExists: true });
   assert.equal(there.warning, null);
   assert.match(there.before, /A place in this message/);
 });
@@ -338,16 +338,16 @@ test('a link to a place that isn\u2019t in the message goes nowhere, and says so
 test('a link to another site than the sender\u2019s gets a note', () => {
   assert.equal(siteOf('mail.shop.example.co.uk'), 'example.co.uk');
   assert.equal(siteOf('news.example.com'), 'example.com');
-  const other = describeLink('https://parcellink-track.example/x', 'Track', { sender: 'jessica@jkp.invid.se' });
+  const other = describeLink('https://parcellink-track.example/x', 'Track', en.linkPeek, { sender: 'jessica@jkp.invid.se' });
   assert.match(other.note, /invid\.se/);
   assert.equal(other.warning, null);
   // The sender's own site, or a part of it: nothing to say.
-  assert.equal(describeLink('https://www.example.com/a', 'Read', { sender: 'news@mail.example.com' }).note, null);
+  assert.equal(describeLink('https://www.example.com/a', 'Read', en.linkPeek, { sender: 'news@mail.example.com' }).note, null);
   // No sender known, or not a web link: no note.
-  assert.equal(describeLink('https://other.example/', 'Read').note, null);
-  assert.equal(describeLink('mailto:a@other.example', 'Write', { sender: 'b@example.com' }).note, null);
+  assert.equal(describeLink('https://other.example/', 'Read', en.linkPeek).note, null);
+  assert.equal(describeLink('mailto:a@other.example', 'Write', en.linkPeek, { sender: 'b@example.com' }).note, null);
   // A warning says more; the note isn't added to it.
-  assert.equal(describeLink('http://evil.example/', 'facebook.com', { sender: 'x@facebook.com' }).note, null);
+  assert.equal(describeLink('http://evil.example/', 'facebook.com', en.linkPeek, { sender: 'x@facebook.com' }).note, null);
 });
 
 test('an answer in parts: fenced code apart from the text, a fence still open runs to the end', () => {
