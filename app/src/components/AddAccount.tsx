@@ -5,6 +5,8 @@ import { DRAG } from '../lib/platform';
 import { googleReady, reloadGoogleStatus } from '../lib/googleContacts';
 import { GoogleClientForm } from './GoogleContacts';
 import { Modal } from './Modal';
+import { APP_PASSWORDS } from './PasswordPrompt';
+import { parts, t } from '../locales';
 
 function isGmail(email: string) {
   const d = email.split('@')[1]?.trim().toLowerCase() ?? '';
@@ -116,11 +118,11 @@ export function AddAccountForm(props: { onAdded: (a: Account) => void; onCancel?
   return (
     <form class="form" onSubmit={submit} novalidate>
       <label class="field">
-        <span class="field-label">Email</span>
+        <span class="field-label">{t('addAccount.email')}</span>
         <input
           type="email"
           autocomplete="username"
-          placeholder="you@example.com"
+          placeholder={t('addAccount.emailPlaceholder')}
           value={email()}
           onInput={(e) => onEmail(e.currentTarget.value)}
           ref={(el) => props.autofocus && queueMicrotask(() => el.focus())}
@@ -132,26 +134,26 @@ export function AddAccountForm(props: { onAdded: (a: Account) => void; onCancel?
         when={!browser()}
         fallback={
           <div class="field">
-            <span class="field-label">Sign-in</span>
+            <span class="field-label">{t('addAccount.signIn')}</span>
             <Show
               when={google()}
               fallback={
                 <>
-                  <div class="field-note">You’ll sign in on Microsoft’s page, in your browser.</div>
+                  <div class="field-note">{t('addAccount.onMicrosoftPage')}</div>
                   <Show when={viaMicrosoft()}>
                     <span class="field-help">
                       <button type="button" class="link-btn" onClick={() => setViaMicrosoft(false)}>
-                        Use a password instead
+                        {t('addAccount.usePassword')}
                       </button>
                     </span>
                   </Show>
                 </>
               }
             >
-              <div class="field-note">You’ll sign in on Google’s page, in your browser.</div>
+              <div class="field-note">{t('addAccount.onGooglePage')}</div>
               <span class="field-help">
                 <button type="button" class="link-btn" onClick={() => setViaGoogle(false)}>
-                  Use an app password instead
+                  {t('addAccount.useAppPassword')}
                 </button>
               </span>
               <Show when={!hasClient()}>
@@ -162,68 +164,74 @@ export function AddAccountForm(props: { onAdded: (a: Account) => void; onCancel?
         }
       >
         <label class="field">
-          <span class="field-label">Password</span>
+          <span class="field-label">{t('addAccount.password')}</span>
           <input
             ref={passwordEl}
             type="password"
             autocomplete="current-password"
-            placeholder={gmail() ? 'App password' : 'Password'}
+            placeholder={gmail() ? t('addAccount.appPassword') : t('addAccount.password')}
             value={password()}
             onInput={(e) => setPassword(e.currentTarget.value)}
             required
           />
           <Show when={gmail()}>
             <span class="field-help">
-              Gmail needs an app password. Create one at{' '}
-              <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">
-                myaccount.google.com/apppasswords
-              </a>
-              , or{' '}
-              <button type="button" class="link-btn" onClick={() => setViaGoogle(true)}>
-                sign in with Google
-              </button>
-              .
+              {parts('addAccount.gmailHelp', {
+                link: (
+                  <a href={APP_PASSWORDS} target="_blank" rel="noopener noreferrer">
+                    {APP_PASSWORDS.replace('https://', '')}
+                  </a>
+                ),
+                google: (
+                  <button type="button" class="link-btn" onClick={() => setViaGoogle(true)}>
+                    {t('addAccount.signInWithGoogle')}
+                  </button>
+                ),
+              })}
             </span>
           </Show>
           {/* Always there (not once detection misses), so nothing appears under the cursor. */}
           <Show when={!gmail()}>
             <span class="field-help">
-              Outlook or Microsoft 365?{' '}
-              <button type="button" class="link-btn" onClick={() => setViaMicrosoft(true)}>
-                Sign in with Microsoft
-              </button>
+              {parts('addAccount.outlook', {
+                microsoft: (
+                  <button type="button" class="link-btn" onClick={() => setViaMicrosoft(true)}>
+                    {t('addAccount.signInWithMicrosoft')}
+                  </button>
+                ),
+              })}
             </span>
           </Show>
         </label>
       </Show>
       <label class="field">
         <span class="field-label">
-          Your name <span class="optional">optional</span>
+          {t('addAccount.yourName')} <span class="optional">{t('addAccount.optional')}</span>
         </span>
         <input
           ref={displayNameEl}
           type="text"
           autocomplete="name"
-          placeholder="Jane Appleseed"
+          placeholder={t('addAccount.namePlaceholder')}
           value={displayName()}
           onInput={(e) => setDisplayName(e.currentTarget.value)}
         />
-        <div class="field-hint">What people see your mail is from.</div>
+        <div class="field-hint">{t('addAccount.nameHint')}</div>
       </label>
 
       <button type="button" class="advanced-toggle" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced()}>
         <span class="disclosure" classList={{ open: advanced() }}>
           <ChevronIcon size={12} />
         </span>
-        Advanced
+        {t('addAccount.advanced')}
       </button>
       <Show when={advanced()}>
         <div class="field-row">
           <label class="field grow">
-            <span class="field-label">IMAP host</span>
+            <span class="field-label">{t('addAccount.imapHost')}</span>
             <input
               type="text"
-              placeholder="imap.example.com"
+              placeholder={t('addAccount.imapPlaceholder')}
               autocapitalize="off"
               spellcheck={false}
               value={host()}
@@ -231,7 +239,7 @@ export function AddAccountForm(props: { onAdded: (a: Account) => void; onCancel?
             />
           </label>
           <label class="field port">
-            <span class="field-label">Port</span>
+            <span class="field-label">{t('addAccount.port')}</span>
             <input
               type="text"
               inputmode="numeric"
@@ -244,10 +252,10 @@ export function AddAccountForm(props: { onAdded: (a: Account) => void; onCancel?
         </div>
         <div class="field-row">
           <label class="field grow">
-            <span class="field-label">SMTP host</span>
+            <span class="field-label">{t('addAccount.smtpHost')}</span>
             <input
               type="text"
-              placeholder="smtp.example.com"
+              placeholder={t('addAccount.smtpPlaceholder')}
               autocapitalize="off"
               spellcheck={false}
               value={smtpHost()}
@@ -255,7 +263,7 @@ export function AddAccountForm(props: { onAdded: (a: Account) => void; onCancel?
             />
           </label>
           <label class="field port">
-            <span class="field-label">Port</span>
+            <span class="field-label">{t('addAccount.port')}</span>
             <input
               type="text"
               inputmode="numeric"
@@ -266,7 +274,7 @@ export function AddAccountForm(props: { onAdded: (a: Account) => void; onCancel?
             />
           </label>
         </div>
-        <div class="field-hint">Left empty, the usual ones are tried. 465: SSL/TLS · other ports: STARTTLS.</div>
+        <div class="field-hint">{t('addAccount.ports')}</div>
       </Show>
 
       <Show when={error()}>
@@ -285,12 +293,12 @@ export function AddAccountForm(props: { onAdded: (a: Account) => void; onCancel?
             onClick={() => (busy() && browser() ? void api.cancelSignIn() : props.onCancel?.())}
             disabled={busy() && !browser()}
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </Show>
         <button type="submit" class="btn primary" disabled={!canSubmit()}>
-          <Show when={busy()} fallback={microsoft() ? 'Continue with Microsoft' : google() ? 'Continue with Google' : 'Add Account'}>
-            <span class="spinner small on-accent" /> {browser() ? 'Finish in your browser…' : 'Connecting…'}
+          <Show when={busy()} fallback={microsoft() ? t('addAccount.continueMicrosoft') : google() ? t('addAccount.continueGoogle') : t('addAccount.add')}>
+            <span class="spinner small on-accent" /> {browser() ? t('addAccount.finishInBrowser') : t('addAccount.connecting')}
           </Show>
         </button>
       </div>
@@ -306,8 +314,8 @@ export function Onboarding(props: { onAdded: (a: Account) => void }) {
           <div class="hero-icon">
             <MailIcon size={28} />
           </div>
-          <h1>Welcome to Email</h1>
-          <p>Add your email account to get started. Your mail is synced and stored on this device.</p>
+          <h1>{t('addAccount.welcome')}</h1>
+          <p>{t('addAccount.welcomeText')}</p>
         </div>
         <AddAccountForm onAdded={props.onAdded} autofocus />
       </div>
@@ -317,10 +325,10 @@ export function Onboarding(props: { onAdded: (a: Account) => void }) {
 
 export function AddAccountModal(props: { onAdded: (a: Account) => void; onClose: () => void }) {
   return (
-    <Modal label="Add account" onClose={props.onClose}>
+    <Modal label={t('addAccount.label')} onClose={props.onClose}>
       <div class="modal-head">
-        <h2>Add Account</h2>
-        <button class="icon-btn" onClick={props.onClose} aria-label="Close">
+        <h2>{t('addAccount.title')}</h2>
+        <button class="icon-btn" onClick={props.onClose} aria-label={t('common.close')}>
           <CloseIcon />
         </button>
       </div>

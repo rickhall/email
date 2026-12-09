@@ -1570,4 +1570,176 @@ export const en = {
     gaveBack: 'Gave back {size} of disk space',
     nothingBack: 'Compacted: there was no space to give back',
   },
+  /** The window's frame: the panes' resize handles, toasts, the system's file picker. */
+  frame: {
+    resizeSidebar: 'Resize sidebar',
+    resizeList: 'Resize message list',
+    /** A toast's link, for a file just saved. */
+    showInFolder: 'Show in folder',
+    /** Closes a toast. */
+    dismiss: 'Dismiss',
+    /** The system's file picker's title. */
+    attachFiles: 'Attach files',
+    /** An error that came with no message. */
+    unknownError: 'Unknown error',
+  },
+  /** The themes in Settings › General › Theme ("Solarized" is the palette's name). */
+  themes: {
+    auto: 'Auto',
+    light: 'Light',
+    dark: 'Dark',
+    paper: 'Paper',
+    solarizedLight: 'Solarized Light',
+    solarizedDark: 'Solarized Dark',
+  },
+  /** Adding an account: the first window's welcome, and the Add account dialog. */
+  addAccount: {
+    welcome: 'Welcome to Email',
+    welcomeText: 'Add your email account to get started. Your mail is synced and stored on this device.',
+    /** The dialog, for screen readers. */
+    label: 'Add account',
+    title: 'Add Account',
+    email: 'Email',
+    emailPlaceholder: 'you@example.com',
+    signIn: 'Sign-in',
+    onMicrosoftPage: 'You’ll sign in on Microsoft’s page, in your browser.',
+    usePassword: 'Use a password instead',
+    onGooglePage: 'You’ll sign in on Google’s page, in your browser.',
+    useAppPassword: 'Use an app password instead',
+    password: 'Password',
+    appPassword: 'App password',
+    /** {link} is Google's app passwords page; {google} is `signInWithGoogle`, a button. */
+    gmailHelp: 'Gmail needs an app password. Create one at {link}, or {google}.',
+    signInWithGoogle: 'sign in with Google',
+    /** {microsoft} is `signInWithMicrosoft`, a button. */
+    outlook: 'Outlook or Microsoft 365? {microsoft}',
+    signInWithMicrosoft: 'Sign in with Microsoft',
+    /** Followed by `optional`, smaller. */
+    yourName: 'Your name',
+    optional: 'optional',
+    namePlaceholder: 'Jane Appleseed',
+    nameHint: 'What people see your mail is from.',
+    advanced: 'Advanced',
+    imapHost: 'IMAP host',
+    imapPlaceholder: 'imap.example.com',
+    port: 'Port',
+    smtpHost: 'SMTP host',
+    smtpPlaceholder: 'smtp.example.com',
+    ports: 'Left empty, the usual ones are tried. 465: SSL/TLS · other ports: STARTTLS.',
+    continueMicrosoft: 'Continue with Microsoft',
+    continueGoogle: 'Continue with Google',
+    add: 'Add Account',
+    finishInBrowser: 'Finish in your browser…',
+    connecting: 'Connecting…',
+  },
+  /** An account's sign-in that stopped working: signing in again, or a new password. */
+  passwordPrompt: {
+    signInNeeded: 'Sign-in needed',
+    /** {provider} is Google or Microsoft; {email} in bold. */
+    signInAgain: '{provider} needs you to sign in again for {email}. Sync is paused until you do.',
+    signInWith: 'Sign in with {provider}',
+    finishInBrowser: 'Finish in your browser…',
+    passwordNeeded: 'Password needed',
+    /** {email} in bold. */
+    rejected: 'The server rejected the saved password for {email}. Sync is paused until you enter a new one.',
+    newAppPassword: 'New app password',
+    newPassword: 'New password',
+    /** {link} is Google's app passwords page. */
+    createAt: 'Create one at {link}.',
+    save: 'Save & Reconnect',
+    checking: 'Checking…',
+  },
+  /** The offer to keep a Microsoft account's tags and snooze through Microsoft Graph. */
+  graphOffer: {
+    label: 'Tags and snooze',
+    title: 'Keep tags and snooze for {email}?',
+    /** In bold, when tags or snooze were just wanted. */
+    notOn: 'Tags and snooze aren’t on for this account on this computer.',
+    /** At startup: {lead} (`startupLead`) in bold. */
+    startup: '{lead} so any set on another computer don’t show here.',
+    startupLead: 'Tags and snooze aren’t on for this account on this computer,',
+    why: 'Outlook doesn’t keep other programs’ tags or snooze times over IMAP. With your permission, Email keeps them through Microsoft Graph instead: the same on each computer you use Email on, and tags show as Outlook categories.',
+    signIn: 'It takes one more Microsoft sign-in, in your browser; a work account may need your administrator’s approval. You can also turn it on later in Settings › Accounts › Services.',
+    notNow: 'Not now',
+    turnOn: 'Turn on…',
+    waiting: 'Waiting for Microsoft…',
+    /** The toast once it's on. */
+    done: 'Tags and snooze are on for {email}',
+  },
+  /** The address book: its contacts, the one chosen, and whose contacts it lists. */
+  addressBook: {
+    title: 'Address book',
+    newContact: 'New contact',
+    backToMail: 'Back to mail',
+    /** {key} is the shortcut that opens and closes it. */
+    backToMailTitle: 'Back to mail (Esc · {key})',
+    search: 'Search names, addresses, companies…',
+    searchLabel: 'Search the address book',
+    /** The list, for screen readers. */
+    contacts: 'Contacts',
+    noMatch: 'No one matches.',
+    noOneHere: 'No one here.',
+    /** {key} opens the Sender panel (⌘2). */
+    none: 'No contacts yet. Add one with +, or from the Sender panel ({key}) while reading.',
+    chooseSomeone: 'Choose someone, or add a contact with +.',
+    name: 'Name',
+    savedIn: 'Saved in',
+    saveIn: 'Save in',
+    thisComputer: 'This computer',
+    googleContacts: 'Google Contacts · {email}',
+    company: 'Company',
+    email: 'Email',
+    /** The contact's first, second… address, for screen readers. */
+    emailN: 'Email {n}',
+    removeEmail: 'Remove email {n}',
+    addAddress: '+ Add an address',
+    phone: 'Phone',
+    phoneN: 'Phone {n}',
+    removePhone: 'Remove phone {n}',
+    addPhone: '+ Add a phone number',
+    /** What Google has beyond these fields, shown only. */
+    fromGoogle: 'From Google Contacts',
+    address: 'Address',
+    birthday: 'Birthday',
+    /** A date without Google's own name for it (an anniversary has one). */
+    date: 'Date',
+    related: 'Related',
+    website: 'Website',
+    chat: 'Chat',
+    editInGoogle: 'Edit more in Google Contacts ↗',
+    notes: 'Notes',
+    write: 'Write',
+    showMail: 'Show mail',
+    delete: 'Delete',
+    /** A new contact's changes. */
+    discard: 'Discard',
+    save: 'Save',
+    saved: 'Saved.',
+    leaveConfirm: 'Leave without saving your changes?',
+    leave: 'Leave',
+    /** In `deleteConfirm`'s place of a name, for a contact without one. */
+    thisContact: 'this contact',
+    deleteConfirm: 'Delete {name} from the address book?',
+    /** {account} is the Google account it's in. */
+    deleteGoogle: "Delete {name}? They're deleted from Google Contacts ({account}) too.",
+    /** Whose contacts: in the sidebar, or a column of the address book. */
+    sources: {
+      label: 'Contact groups',
+      all: 'All contacts',
+    },
+  },
+  /** An account marker's colors (Settings › an account › Marker), by their name in lib/accountMarks.ts. */
+  markColors: {
+    red: 'Red',
+    orange: 'Orange',
+    amber: 'Amber',
+    green: 'Green',
+    teal: 'Teal',
+    cyan: 'Cyan',
+    blue: 'Blue',
+    indigo: 'Indigo',
+    purple: 'Purple',
+    pink: 'Pink',
+    slate: 'Slate',
+  },
 } as const satisfies Catalog;

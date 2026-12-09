@@ -1,5 +1,7 @@
 import { createSignal, Show } from 'solid-js';
 import { api, errorMessage } from '../api';
+// (`t` is a toast here.)
+import { t as tr } from '../locales';
 import { CloseIcon } from './Icons';
 
 // One toast at a time, overlaid at the bottom of the reader pane (never moves content).
@@ -57,7 +59,7 @@ export function ToastHost() {
                     class="link-btn toast-action"
                     onClick={() => api.revealPath(p()).catch((e) => showToast({ kind: 'error', text: errorMessage(e) }))}
                   >
-                    Show in folder
+                    {tr('frame.showInFolder')}
                   </button>
                 </>
               )}
@@ -78,7 +80,7 @@ export function ToastHost() {
                 </>
               )}
             </Show>
-            <button class="toast-close" aria-label="Dismiss" onClick={() => setToast(null)}>
+            <button class="toast-close" aria-label={tr('frame.dismiss')} onClick={() => setToast(null)}>
               <CloseIcon size={10} />
             </button>
           </div>

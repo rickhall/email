@@ -5858,6 +5858,44 @@ describe('language', () => {
       await close();
     }
   });
+
+  test('Danish: the address book, Add account and the themes are in it', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      const started = page.waitForEvent('load');
+      await choose(page.locator('.sel.st-language'), 'Dansk');
+      await started;
+      await page.waitForSelector('.folder-layer .row');
+      // The address book.
+      await page.locator('.sidebar [aria-label="Adressebog"]').click();
+      assert.equal((await page.locator('.contacts .ct-title').textContent()).trim(), 'Adressebog');
+      await page.locator('.contacts input[placeholder="Søg i navne, adresser, firmaer…"]').waitFor();
+      await page.locator('.contacts [aria-label="Ny kontakt"]').click();
+      await page.locator('.contacts input[aria-label="Navn"]').waitFor();
+      await page.locator('.contacts .ct-field', { hasText: 'Firma' }).waitFor();
+      await page.getByRole('button', { name: '+ Tilføj et telefonnummer' }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Gem', exact: true }).count(), 1);
+      await page.keyboard.press('Escape');
+      // Settings › General: the themes' names.
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'Generelt' }).click();
+      const themes = await page.locator('.st-theme-label').allTextContents();
+      assert.ok(['Automatisk', 'Lyst', 'Mørkt', 'Solarized mørkt'].every((n) => themes.includes(n)), `Danish themes: ${themes}`);
+      // Add account.
+      await page.locator('.st-nav-item', { hasText: 'Konti' }).click();
+      await page.getByRole('button', { name: '+ Tilføj konto' }).click();
+      await page.locator('h2', { hasText: 'Tilføj konto' }).waitFor();
+      await page.locator('input[placeholder="dig@example.com"]').waitFor();
+      await page.getByRole('button', { name: 'Log ind med Microsoft' }).waitFor();
+      await page.getByRole('button', { name: 'Avanceret' }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Tilføj konto', exact: true }).count(), 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe('notifications of each account', () => {

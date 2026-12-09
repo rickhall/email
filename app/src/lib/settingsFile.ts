@@ -4,7 +4,7 @@
  *  computer's own and stay out; so do account and folder ids (they differ between installs). */
 
 import { api, errorMessage, type SettingsSaved } from '../api';
-import { parts, t } from '../locales';
+import { intlLocale, parts, t } from '../locales';
 import { newMessageToSelf } from './compose';
 
 /** The options that travel. All JSON (`savePref`). */
@@ -99,5 +99,5 @@ export async function sendSettingsToMyself(): Promise<string | null> {
 
 /** "Saved Dec 7, 2026" for the bar above the message. */
 export function madeLabel(ms: number): string {
-  return ms > 0 ? t('settingsTransfer.banner.saved', { date: new Date(ms).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) }) : '';
+  return ms > 0 ? t('settingsTransfer.banner.saved', { date: new Date(ms).toLocaleDateString(intlLocale, { year: 'numeric', month: 'short', day: 'numeric' }) }) : '';
 }

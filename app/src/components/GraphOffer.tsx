@@ -1,5 +1,6 @@
 import { createEffect, createSignal, on, Show } from 'solid-js';
 import { api, errorMessage, type Account } from '../api';
+import { parts, t } from '../locales';
 import { accounts, folderById, reloadAccounts } from '../state';
 import { Modal } from './Modal';
 import { showToast } from './Toast';
@@ -76,7 +77,7 @@ function GraphDialog(props: { account: Account; why: Why; onClose: () => void })
       await api.enableGraph(props.account.id);
       await reloadAccounts();
       props.onClose();
-      showToast({ kind: 'ok', text: `Tags and snooze are on for ${props.account.email}` });
+      showToast({ kind: 'ok', text: t('graphOffer.done', { email: props.account.email }) });
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
@@ -89,31 +90,21 @@ function GraphDialog(props: { account: Account; why: Why; onClose: () => void })
     props.onClose();
   };
   return (
-    <Modal label="Tags and snooze" class="graph-offer" onClose={close} onBackdrop={false} focusCard>
+    <Modal label={t('graphOffer.label')} class="graph-offer" onClose={close} onBackdrop={false} focusCard>
       <div class="modal-head">
-        <h2>Keep tags and snooze for {props.account.email}?</h2>
+        <h2>{t('graphOffer.title', { email: props.account.email })}</h2>
       </div>
       <div class="acct-dialog-body">
         <Show when={props.why === 'needed'}>
           <p>
-            <strong>Tags and snooze aren’t on for this account on this computer.</strong>
+            <strong>{t('graphOffer.notOn')}</strong>
           </p>
         </Show>
         <Show when={props.why === 'startup'}>
-          <p>
-            <strong>Tags and snooze aren’t on for this account on this computer,</strong> so any set on another
-            computer don’t show here.
-          </p>
+          <p>{parts('graphOffer.startup', { lead: <strong>{t('graphOffer.startupLead')}</strong> })}</p>
         </Show>
-        <p>
-          Outlook doesn’t keep other programs’ tags or snooze times over IMAP. With your permission, Email keeps them
-          through Microsoft Graph instead: the same on each computer you use Email on, and tags show as Outlook
-          categories.
-        </p>
-        <p class="st-muted">
-          It takes one more Microsoft sign-in, in your browser; a work account may need your administrator’s approval.
-          You can also turn it on later in Settings › Accounts › Services.
-        </p>
+        <p>{t('graphOffer.why')}</p>
+        <p class="st-muted">{t('graphOffer.signIn')}</p>
         <Show when={err()}>
           <p class="st-acct-msg error">{err()}</p>
         </Show>
@@ -121,12 +112,12 @@ function GraphDialog(props: { account: Account; why: Why; onClose: () => void })
       <div class="form-actions">
         {/* (while Microsoft's page is open too: it stops waiting for it) */}
         <button class="btn secondary" onClick={close}>
-          Not now
+          {t('graphOffer.notNow')}
         </button>
         <button class="btn primary swap" classList={{ busy: waiting() }} disabled={waiting()} onClick={() => void turnOn()}>
-          <span aria-hidden={waiting()}>Turn on…</span>
+          <span aria-hidden={waiting()}>{t('graphOffer.turnOn')}</span>
           <span aria-hidden={!waiting()}>
-            <span class="spinner small on-accent" /> Waiting for Microsoft…
+            <span class="spinner small on-accent" /> {t('graphOffer.waiting')}
           </span>
         </button>
       </div>

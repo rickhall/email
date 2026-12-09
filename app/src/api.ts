@@ -57,6 +57,7 @@ import type {
   ExportPlan,
   ExportStatus,
 } from './types';
+import { t } from './locales';
 
 export * from './types';
 
@@ -105,7 +106,7 @@ export function errorMessage(e: unknown): string {
   try {
     return JSON.stringify(e);
   } catch {
-    return 'Unknown error';
+    return t('frame.unknownError');
   }
 }
 

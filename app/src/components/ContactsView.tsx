@@ -6,6 +6,7 @@ import { newMessageTo } from '../lib/compose';
 import { chipsOf as chips, contactLinks, inSource, STARRED, where } from '../lib/contactSources';
 import { sidebarMode } from '../lib/layout';
 import { hint } from '../lib/shortcuts';
+import { intlLocale, t } from '../locales';
 import { accounts, setMainView, setSearchQuery, setSearchScope } from '../state';
 import { senderPictures } from '../lib/senderIcons';
 import { Avatar } from './Avatar';
@@ -31,7 +32,7 @@ export function openContacts(at?: { id: number } | { name: string; email: string
 /** "14 May 1971", or "14 May" for a birthday without a year (in the user's language). */
 function dayText(d: ContactDay): string {
   const date = new Date(Date.UTC(d.year ?? 2000, d.month - 1, d.day));
-  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'long', ...(d.year ? { year: 'numeric' } : {}), timeZone: 'UTC' });
+  return date.toLocaleDateString(intlLocale, { day: 'numeric', month: 'long', ...(d.year ? { year: 'numeric' } : {}), timeZone: 'UTC' });
 }
 
 export function ContactsView() {
@@ -100,11 +101,11 @@ export function ContactsView() {
     queueMicrotask(() => nameInput?.focus());
   }
   async function newContact() {
-    if (dirty() && !(await confirmDialog('Leave without saving your changes?', 'Leave'))) return;
+    if (dirty() && !(await confirmDialog(t('addressBook.leaveConfirm'), t('addressBook.leave')))) return;
     startNew();
   }
   async function pick(c: Card) {
-    if (dirty() && !(await confirmDialog('Leave without saving your changes?', 'Leave'))) return;
+    if (dirty() && !(await confirmDialog(t('addressBook.leaveConfirm'), t('addressBook.leave')))) return;
     choose(c);
   }
 
@@ -152,7 +153,7 @@ export function ContactsView() {
       if (f.google != null) syncGoogleSoon(f.google);
       await reloadCards();
       choose(cards().find((c) => c.id === id) ?? null);
-      setMsg('Saved.');
+      setMsg(t('addressBook.saved'));
     } catch (e) {
       setMsg(errorMessage(e));
     }
@@ -160,10 +161,10 @@ export function ContactsView() {
   async function remove() {
     const f = form();
     if (!f) return;
-    const who = f.name || f.company || f.emails[0] || 'this contact';
+    const who = f.name || f.company || f.emails[0] || t('addressBook.thisContact');
     const there = f.google != null ? googleEmail(f.google) : null;
-    const text = there ? `Delete ${who}? They're deleted from Google Contacts (${there}) too.` : `Delete ${who} from the address book?`;
-    if (f.id && !(await confirmDialog(text, 'Delete'))) return;
+    const text = there ? t('addressBook.deleteGoogle', { name: who, account: there }) : t('addressBook.deleteConfirm', { name: who });
+    if (f.id && !(await confirmDialog(text, t('addressBook.delete')))) return;
     try {
       if (f.id) await api.deleteCard(f.id);
       if (f.id && f.google != null) syncGoogleSoon(f.google);
@@ -215,19 +216,19 @@ export function ContactsView() {
   );
 
   return (
-    <section class="contacts" classList={{ 'has-sources': ownColumn() }} aria-label="Address book">
+    <section class="contacts" classList={{ 'has-sources': ownColumn() }} aria-label={t('addressBook.title')}>
       <Show when={ownColumn()}>
         <ContactSources class="ct-sources-column" />
       </Show>
       <div class="ct-list">
         <header class="ct-head">
           <span class="ct-title">
-            <PeopleIcon /> Address book
+            <PeopleIcon /> {t('addressBook.title')}
           </span>
-          <button class="icon-btn" title="New contact" aria-label="New contact" onClick={() => void newContact()}>
+          <button class="icon-btn" title={t('addressBook.newContact')} aria-label={t('addressBook.newContact')} onClick={() => void newContact()}>
             <PlusIcon />
           </button>
-          <button class="icon-btn" title={`Back to mail (Esc · ${hint('contacts')})`} aria-label="Back to mail" onClick={() => setMainView('mail')}>
+          <button class="icon-btn" title={t('addressBook.backToMailTitle', { key: hint('contacts') })} aria-label={t('addressBook.backToMail')} onClick={() => setMainView('mail')}>
             <CloseIcon />
           </button>
         </header>
@@ -235,17 +236,17 @@ export function ContactsView() {
           ref={search}
           class="st-input ct-search"
           type="search"
-          placeholder="Search names, addresses, companies…"
-          aria-label="Search the address book"
+          placeholder={t('addressBook.search')}
+          aria-label={t('addressBook.searchLabel')}
           value={query()}
           onInput={(e) => setQuery(e.currentTarget.value)}
         />
-        <div class="ct-rows" role="listbox" aria-label="Contacts">
+        <div class="ct-rows" role="listbox" aria-label={t('addressBook.contacts')}>
           <For
             each={shown()}
             fallback={
               <p class="ct-empty">
-                {query().trim() ? 'No one matches.' : where().kind !== 'all' ? 'No one here.' : cards().length ? 'No one matches.' : 'No contacts yet. Add one with +, or from the Sender panel (⌘2) while reading.'}
+                {query().trim() ? t('addressBook.noMatch') : where().kind !== 'all' ? t('addressBook.noOneHere') : cards().length ? t('addressBook.noMatch') : t('addressBook.none', { key: hint('sender') })}
               </p>
             }
           >
@@ -275,7 +276,7 @@ export function ContactsView() {
         </div>
       </div>
       <div class="ct-detail">
-        <Show when={form()} fallback={<p class="ct-empty ct-none">Choose someone, or add a contact with +.</p>}>
+        <Show when={form()} fallback={<p class="ct-empty ct-none">{t('addressBook.chooseSomeone')}</p>}>
           {(f) => (
             <div class="ct-form">
               <div class="ct-head" classList={{ 'has-photo': !!details()?.photo }}>
@@ -285,8 +286,8 @@ export function ContactsView() {
                     ref={(el) => (nameInput = el)}
                     class="ct-big"
                     type="text"
-                    placeholder="Name"
-                    aria-label="Name"
+                    placeholder={t('addressBook.name')}
+                    aria-label={t('addressBook.name')}
                     value={f().name}
                     onInput={(e) => set({ name: e.currentTarget.value })}
                   />
@@ -303,29 +304,29 @@ export function ContactsView() {
                 </div>
               </div>
               <div class="ct-field ct-where">
-                <span>Saved in</span>
+                <span>{t('addressBook.savedIn')}</span>
                 <Show
                   when={f().id === 0 && (googleStatus()?.links.length ?? 0) > 0}
-                  fallback={<span class="ct-where-text">{f().google != null ? `Google Contacts · ${googleEmail(f().google!)}` : 'This computer'}</span>}
+                  fallback={<span class="ct-where-text">{f().google != null ? t('addressBook.googleContacts', { email: googleEmail(f().google!) }) : t('addressBook.thisComputer')}</span>}
                 >
                   <Select
                     class="ct-save-in"
-                    label="Save in"
+                    label={t('addressBook.saveIn')}
                     value={f().google ?? null}
                     options={[
-                      { value: null, label: 'This computer' },
-                      ...(googleStatus()?.links ?? []).map((l) => ({ value: l.accountId as number | null, label: `Google Contacts · ${l.googleEmail}` })),
+                      { value: null, label: t('addressBook.thisComputer') },
+                      ...(googleStatus()?.links ?? []).map((l) => ({ value: l.accountId as number | null, label: t('addressBook.googleContacts', { email: l.googleEmail }) })),
                     ]}
                     onChange={(google) => set({ google })}
                   />
                 </Show>
               </div>
               <label class="ct-field">
-                <span>Company</span>
+                <span>{t('addressBook.company')}</span>
                 <input class="st-input" type="text" value={f().company} onInput={(e) => set({ company: e.currentTarget.value })} />
               </label>
               <div class="ct-field">
-                <span>Email</span>
+                <span>{t('addressBook.email')}</span>
                 <div class="ct-multi">
                   <Index each={f().emails}>
                     {(e, i) => (
@@ -333,13 +334,13 @@ export function ContactsView() {
                         <input
                           class="st-input"
                           type="email"
-                          aria-label={`Email ${i + 1}`}
+                          aria-label={t('addressBook.emailN', { n: i + 1 })}
                           value={e()}
                           onInput={(ev) => set({ emails: f().emails.map((x, j) => (j === i ? ev.currentTarget.value : x)) })}
                         />
                         <Show when={kindOf(details()?.emails, e())}>{(k) => <span class="ct-kind">{k()}</span>}</Show>
                         <Show when={f().emails.length > 1}>
-                          <button class="icon-btn" aria-label={`Remove email ${i + 1}`} onClick={() => set({ emails: f().emails.filter((_, j) => j !== i) })}>
+                          <button class="icon-btn" aria-label={t('addressBook.removeEmail', { n: i + 1 })} onClick={() => set({ emails: f().emails.filter((_, j) => j !== i) })}>
                             <CloseIcon size={11} />
                           </button>
                         </Show>
@@ -347,12 +348,12 @@ export function ContactsView() {
                     )}
                   </Index>
                   <button class="link-btn ct-add" onClick={() => set({ emails: [...f().emails, ''] })}>
-                    + Add an address
+                    {t('addressBook.addAddress')}
                   </button>
                 </div>
               </div>
               <div class="ct-field">
-                <span>Phone</span>
+                <span>{t('addressBook.phone')}</span>
                 <div class="ct-multi">
                   <Index each={f().phones}>
                     {(p, i) => (
@@ -360,29 +361,29 @@ export function ContactsView() {
                         <input
                           class="st-input"
                           type="tel"
-                          aria-label={`Phone ${i + 1}`}
+                          aria-label={t('addressBook.phoneN', { n: i + 1 })}
                           value={p()}
                           onInput={(ev) => set({ phones: f().phones.map((x, j) => (j === i ? ev.currentTarget.value : x)) })}
                         />
                         <Show when={kindOf(details()?.phones, p())}>{(k) => <span class="ct-kind">{k()}</span>}</Show>
-                        <button class="icon-btn" aria-label={`Remove phone ${i + 1}`} onClick={() => set({ phones: f().phones.filter((_, j) => j !== i) })}>
+                        <button class="icon-btn" aria-label={t('addressBook.removePhone', { n: i + 1 })} onClick={() => set({ phones: f().phones.filter((_, j) => j !== i) })}>
                           <CloseIcon size={11} />
                         </button>
                       </div>
                     )}
                   </Index>
                   <button class="link-btn ct-add" onClick={() => set({ phones: [...f().phones, ''] })}>
-                    + Add a phone number
+                    {t('addressBook.addPhone')}
                   </button>
                 </div>
               </div>
               <Show when={googleExtras() && details()}>
                 {(d) => (
-                  <div class="ct-google-more" aria-label="From Google Contacts">
+                  <div class="ct-google-more" aria-label={t('addressBook.fromGoogle')}>
                     <For each={d().addresses}>
                       {(a) => (
                         <div class="ct-field ct-ro">
-                          <span>Address</span>
+                          <span>{t('addressBook.address')}</span>
                           <div class="ct-ro-value ct-address">
                             {a.value}
                             <Show when={a.label}>
@@ -395,7 +396,7 @@ export function ContactsView() {
                     <Show when={d().birthday}>
                       {(b) => (
                         <div class="ct-field ct-ro">
-                          <span>Birthday</span>
+                          <span>{t('addressBook.birthday')}</span>
                           <div class="ct-ro-value">{dayText(b())}</div>
                         </div>
                       )}
@@ -403,7 +404,7 @@ export function ContactsView() {
                     <For each={d().events}>
                       {([day, kind]) => (
                         <div class="ct-field ct-ro">
-                          <span>{kind || 'Date'}</span>
+                          <span>{kind || t('addressBook.date')}</span>
                           <div class="ct-ro-value">{dayText(day)}</div>
                         </div>
                       )}
@@ -411,7 +412,7 @@ export function ContactsView() {
                     <For each={d().websites}>
                       {(w) => (
                         <div class="ct-field ct-ro">
-                          <span>Website</span>
+                          <span>{t('addressBook.website')}</span>
                           <div class="ct-ro-value">
                             <Show when={/^https?:\/\//i.test(w.value)} fallback={w.value}>
                               <a href={w.value} target="_blank" rel="noopener noreferrer">
@@ -428,7 +429,7 @@ export function ContactsView() {
                     <For each={d().relations}>
                       {(r) => (
                         <div class="ct-field ct-ro">
-                          <span>{r.label || 'Related'}</span>
+                          <span>{r.label || t('addressBook.related')}</span>
                           <div class="ct-ro-value">{r.value}</div>
                         </div>
                       )}
@@ -436,7 +437,7 @@ export function ContactsView() {
                     <For each={d().chat}>
                       {(c) => (
                         <div class="ct-field ct-ro">
-                          <span>{c.label || 'Chat'}</span>
+                          <span>{c.label || t('addressBook.chat')}</span>
                           <div class="ct-ro-value">{c.value}</div>
                         </div>
                       )}
@@ -449,31 +450,31 @@ export function ContactsView() {
                   <div class="ct-field ct-ro">
                     <span />
                     <a class="ct-google-link" href={googleHref(href())} target="_blank" rel="noopener noreferrer">
-                      Edit more in Google Contacts ↗
+                      {t('addressBook.editInGoogle')}
                     </a>
                   </div>
                 )}
               </Show>
               <label class="ct-field">
-                <span>Notes</span>
+                <span>{t('addressBook.notes')}</span>
                 <textarea class="st-input ct-notes" rows={4} value={f().notes} onInput={(e) => set({ notes: e.currentTarget.value })} />
               </label>
               <div class="ct-actions">
                 <button class="btn secondary" disabled={!addresses().length} onClick={write}>
-                  Write
+                  {t('addressBook.write')}
                 </button>
                 <button class="btn secondary" disabled={!addresses().length} onClick={showMail}>
-                  Show mail
+                  {t('addressBook.showMail')}
                 </button>
                 <span class="ct-fill" />
                 <span class="ct-msg">{msg() ?? ''}</span>
                 <Show when={f().id || dirty()}>
                   <button class="link-btn ct-delete" onClick={() => void remove()}>
-                    {f().id ? 'Delete' : 'Discard'}
+                    {f().id ? t('addressBook.delete') : t('addressBook.discard')}
                   </button>
                 </Show>
                 <button class="btn primary" disabled={!dirty()} onClick={() => void save()}>
-                  Save
+                  {t('addressBook.save')}
                 </button>
               </div>
             </div>

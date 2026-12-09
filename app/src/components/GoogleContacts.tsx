@@ -1,4 +1,4 @@
-import { parts, t } from '../locales';
+import { intlLocale, parts, t } from '../locales';
 import { createSignal, Show } from 'solid-js';
 import { api, errorMessage, type Account } from '../api';
 import { reloadCards } from '../lib/addressBook';
@@ -14,7 +14,7 @@ const ago = (when: number) => {
   if (s < 60) return t('googleContacts.ago.justNow');
   if (s < 3600) return t('googleContacts.ago.minutes', { n: Math.round(s / 60) });
   if (s < 86400) return t('googleContacts.ago.hours', { n: Math.round(s / 3600) });
-  return new Date(when * 1000).toLocaleDateString();
+  return new Date(when * 1000).toLocaleDateString(intlLocale);
 };
 
 /** The user's own Google OAuth client, asked for the first time it's needed. Not a <form>: it

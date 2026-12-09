@@ -347,6 +347,7 @@ function MarkColor(props: { account: Account; onPick: (color: string | null) => 
   const mark = () => accountMark(props.account);
   const chosen = () => MARK_COLORS.find((c) => c.name === props.account.markColor);
   const colorOf = (c: (typeof MARK_COLORS)[number]) => `hsl(${c.hue} ${c.sat}% 52%)`;
+  const colorName = (c: (typeof MARK_COLORS)[number]) => t(`markColors.${c.name}`);
   const toggle = () => {
     const r = btn.getBoundingClientRect();
     setAt({ top: r.bottom + 6, left: r.left });
@@ -398,8 +399,8 @@ function MarkColor(props: { account: Account; onPick: (color: string | null) => 
         class="st-color-btn"
         aria-haspopup="true"
         aria-expanded={open()}
-        aria-label={t('settings.account.markerColorIs', { color: chosen()?.label ?? t('settings.account.automatic') })}
-        title={t('settings.account.markerColorIs', { color: chosen()?.label ?? t('settings.account.automatic') })}
+        aria-label={t('settings.account.markerColorIs', { color: (chosen() ? colorName(chosen()!) : t('settings.account.automatic')) })}
+        title={t('settings.account.markerColorIs', { color: (chosen() ? colorName(chosen()!) : t('settings.account.automatic')) })}
         onClick={toggle}
       >
         <span class="st-swatch big" classList={{ auto: !chosen() }} style={{ background: chosen() ? colorOf(chosen()!) : mark().autoColor }}>
@@ -427,8 +428,8 @@ function MarkColor(props: { account: Account; onPick: (color: string | null) => 
                   class="st-swatch"
                   role="radio"
                   aria-checked={props.account.markColor === c.name}
-                  title={c.label}
-                  aria-label={c.label}
+                  title={colorName(c)}
+                  aria-label={colorName(c)}
                   style={{ background: colorOf(c) }}
                   onClick={() => choose(c.name)}
                 />

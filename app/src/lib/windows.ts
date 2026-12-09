@@ -4,6 +4,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { readText } from '@tauri-apps/plugin-clipboard-manager';
 import { emit as tauriEmit, listen as tauriListen } from '@tauri-apps/api/event';
 import { api, isTauri, type FileInfo } from '../api';
+import { t } from '../locales';
 import { platform } from './platform';
 
 // Windows: the main window, and one compose window per draft ("compose-<draft id>"). In the
@@ -148,7 +149,7 @@ export function onBroadcast<K extends keyof WindowEvents>(event: K, cb: (p: Wind
 /** The system file picker (several files). */
 export async function pickFiles(): Promise<FileInfo[]> {
   if (!isTauri) return [];
-  const chosen = await openDialog({ multiple: true, directory: false, title: 'Attach files' });
+  const chosen = await openDialog({ multiple: true, directory: false, title: t('frame.attachFiles') });
   const paths = chosen == null ? [] : Array.isArray(chosen) ? chosen : [chosen];
   return paths.length ? api.fileInfo(paths) : [];
 }

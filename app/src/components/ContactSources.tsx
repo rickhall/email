@@ -1,4 +1,5 @@
 import { For, Show, type JSX } from 'solid-js';
+import { t } from '../locales';
 import { contactLinks, MY_CONTACTS, setSource, sourceCount, sourceKey, STARRED, where, type Source } from '../lib/contactSources';
 import { CloudIcon, FolderIcon, PeopleIcon, StarIcon, TagIcon } from './Icons';
 
@@ -23,8 +24,8 @@ export function ContactSources(props: { class?: string }) {
     );
   }
   return (
-    <nav class={`ct-sources${props.class ? ` ${props.class}` : ''}`} aria-label="Contact groups">
-      <Row label="All contacts" icon={<PeopleIcon size={14} />} s={{ kind: 'all' }} />
+    <nav class={`ct-sources${props.class ? ` ${props.class}` : ''}`} aria-label={t('addressBook.sources.label')}>
+      <Row label={t('addressBook.sources.all')} icon={<PeopleIcon size={14} />} s={{ kind: 'all' }} />
       <For each={contactLinks()}>
         {(l) => (
           <>
@@ -43,7 +44,7 @@ export function ContactSources(props: { class?: string }) {
         )}
       </For>
       <Show when={contactLinks().length > 0}>
-        <Row label="This computer" icon={<FolderIcon size={14} />} s={{ kind: 'local' }} heading />
+        <Row label={t('addressBook.thisComputer')} icon={<FolderIcon size={14} />} s={{ kind: 'local' }} heading />
       </Show>
     </nav>
   );

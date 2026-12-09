@@ -13,20 +13,21 @@ export function hash(s: string): number {
   return h >>> 0;
 }
 
-/** The colours a marker can be set to (stored by name), each readable under white text in
+/** The colours a marker can be set to (stored by name; Settings names them from the catalog's
+ *  `markColors`), each readable under white text in
  *  both themes, like the automatic ones (same lightness). */
 export const MARK_COLORS = [
-  { name: 'red', label: 'Red', hue: 2, sat: 66 },
-  { name: 'orange', label: 'Orange', hue: 24, sat: 78 },
-  { name: 'amber', label: 'Amber', hue: 40, sat: 72 },
-  { name: 'green', label: 'Green', hue: 130, sat: 45 },
-  { name: 'teal', label: 'Teal', hue: 172, sat: 55 },
-  { name: 'cyan', label: 'Cyan', hue: 195, sat: 68 },
-  { name: 'blue', label: 'Blue', hue: 215, sat: 68 },
-  { name: 'indigo', label: 'Indigo', hue: 240, sat: 52 },
-  { name: 'purple', label: 'Purple', hue: 272, sat: 50 },
-  { name: 'pink', label: 'Pink', hue: 325, sat: 60 },
-  { name: 'slate', label: 'Slate', hue: 215, sat: 14 },
+  { name: 'red', hue: 2, sat: 66 },
+  { name: 'orange', hue: 24, sat: 78 },
+  { name: 'amber', hue: 40, sat: 72 },
+  { name: 'green', hue: 130, sat: 45 },
+  { name: 'teal', hue: 172, sat: 55 },
+  { name: 'cyan', hue: 195, sat: 68 },
+  { name: 'blue', hue: 215, sat: 68 },
+  { name: 'indigo', hue: 240, sat: 52 },
+  { name: 'purple', hue: 272, sat: 50 },
+  { name: 'pink', hue: 325, sat: 60 },
+  { name: 'slate', hue: 215, sat: 14 },
 ] as const;
 
 const css = (hue: number, sat: number) => `hsl(${Math.round(hue)} ${sat}% 52%)`;

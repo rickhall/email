@@ -73,6 +73,7 @@ import { startGoogleSync } from './lib/googleContacts';
 import { MultiPane } from './components/MultiPane';
 import { openSource, SourceHost } from './components/SourceView';
 import { DRAG, platform } from './lib/platform';
+import { t } from './locales';
 
 const SIDEBAR = { min: 180, max: 420, def: 236 };
 const LIST = { min: 300, max: 760, def: 400 };
@@ -322,7 +323,7 @@ export function App() {
                 <>
                   <Sidebar />
                   <Resizer
-                    label="Resize sidebar"
+                    label={t('frame.resizeSidebar')}
                     width={sidebarW}
                     onResize={(w) => setSidebarW(clamp(w, SIDEBAR.min, SIDEBAR.max))}
                     onDone={() => savePref('ui.sidebarWidth', sidebarW())}
@@ -374,7 +375,7 @@ export function App() {
               </div>
             </div>
             <Resizer
-              label="Resize message list"
+              label={t('frame.resizeList')}
               width={listW}
               onResize={(w) => setListW(clamp(w, LIST.min, LIST.max))}
               onDone={() => savePref('ui.listWidth', listW())}

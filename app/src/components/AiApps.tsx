@@ -1,4 +1,4 @@
-import { parts, t } from '../locales';
+import { intlLocale, parts, t } from '../locales';
 import { createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { api, errorMessage, events, type McpConfirm, type McpSettings } from '../api';
 import { accounts, accountName } from '../state';
@@ -59,7 +59,7 @@ export function AiAppsSection() {
       () => showToast({ kind: 'ok', text: t('aiApps.copied'), ms: 1500 }),
       (e) => showToast({ kind: 'error', text: errorMessage(e) }),
     );
-  const when = (ms: number) => new Date(ms).toLocaleString(undefined, clock({ weekday: 'short', hour: 'numeric', minute: '2-digit' }));
+  const when = (ms: number) => new Date(ms).toLocaleString(intlLocale, clock({ weekday: 'short', hour: 'numeric', minute: '2-digit' }));
 
   return (
     <div class="st-body mcp">
