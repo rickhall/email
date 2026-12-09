@@ -1,13 +1,14 @@
 import { createResource, For, onCleanup, Show } from 'solid-js';
 import { api, events, type SelectionInfo } from '../api';
 import { forwardAsAttachments } from '../lib/compose';
-import { fmtNum, fmtSize } from '../lib/format';
+import { fmtSize } from '../lib/format';
 import { DRAG } from '../lib/platform';
-import { MOD } from '../lib/shortcuts';
+import { label, MOD } from '../lib/shortcuts';
 import { conversationMode } from '../lib/actions';
 import { folderById, picked, selectedFolderId, setPicked } from '../state';
 import { HeaderActions, type ActionTarget } from './Actions';
 import { MailIcon } from './Icons';
+import { parts, t } from '../locales';
 
 // In the reader's place while several rows are picked (⌘/Ctrl-click, ⇧-click, Select All):
 // what's picked, and the actions for all of them at once (eM Client's).
@@ -80,21 +81,18 @@ export function MultiPane(props: { search?: { folderId: number | null } }) {
   };
   const rows = () => picked().size;
   const conversations = () => conversationMode() && !props.search;
-  const what = () => (conversations() ? (rows() === 1 ? 'conversation' : 'conversations') : rows() === 1 ? 'message' : 'messages');
 
   return (
-    <section class="reader multi-pane" aria-label="Several selected" tabIndex={-1}>
+    <section class="reader multi-pane" aria-label={t('multiPane.label')} tabIndex={-1}>
       <header class="reader-band" data-tauri-drag-region={DRAG}>
         <h1 class="reader-subject">
-          {fmtNum(rows())} {what()} selected
+          {conversations() ? t('multiPane.conversations', { count: rows() }) : t('multiPane.messages', { count: rows() })}
         </h1>
         <div class="band-meta" data-tauri-drag-region={DRAG}>
           <Show when={info.latest}>
             {(i) => (
               <span>
-                <Show when={conversations()}>
-                  {fmtNum(i().ids.length)} messages ·{' '}
-                </Show>
+                <Show when={conversations()}>{t('multiPane.messagesIn', { count: i().ids.length })}</Show>
                 {fmtSize(i().size)}
               </span>
             )}
@@ -105,21 +103,20 @@ export function MultiPane(props: { search?: { folderId: number | null } }) {
       <div class="multi-body">
         <MailIcon size={40} class="icon empty-icon" />
         <div class="multi-hint">
-          The buttons above act on all of them. <kbd>Esc</kbd> or a click on one row picks just that one; {MOD}-click adds or
-          takes away one, ⇧-click a range, {MOD}A all.
+          {parts('multiPane.hint', { esc: <kbd>{label('Escape').join('')}</kbd>, mod: MOD })}
         </div>
         <Show when={info.latest}>
           {(i) => (
             <ul class="multi-list">
-              <For each={i().subjects.slice(0, LISTED)}>{(s) => <li>{s || '(no subject)'}</li>}</For>
+              <For each={i().subjects.slice(0, LISTED)}>{(s) => <li>{s || t('common.noSubject')}</li>}</For>
               <Show when={i().subjects.length > LISTED}>
-                <li class="multi-more">…and {fmtNum(i().subjects.length - LISTED)} more</li>
+                <li class="multi-more">{t('multiPane.more', { count: i().subjects.length - LISTED })}</li>
               </Show>
             </ul>
           )}
         </Show>
         <button class="link-btn" onClick={() => setPicked([])}>
-          Clear selection
+          {t('multiPane.clear')}
         </button>
       </div>
     </section>

@@ -1,8 +1,8 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from 'solid-js';
 import { api, errorMessage, events, type Action, type MessageSummary, type SenderPage } from '../api';
 import { folderById, revealMessage, selectedMessageId, selectedThread, setSenderPane } from '../state';
-import { fmtNum, smartDate } from '../lib/format';
-import { commandFor, hint, MOD } from '../lib/shortcuts';
+import { smartDate } from '../lib/format';
+import { commandFor, hint, label } from '../lib/shortcuts';
 import { ArchiveIcon, CloseIcon, ForwardIcon, MoveIcon, ReadIcon, TrashIcon } from './Icons';
 import { platform } from '../lib/platform';
 import { advancePastRemoved, registerSenderSelectAll, runShortcut, UNDO_WINDOW_MS } from '../lib/actions';
@@ -11,6 +11,7 @@ import { hideToast, showToast } from './Toast';
 import { cardFor, loadCards } from '../lib/addressBook';
 import { openContacts } from './ContactsView';
 import { confirmDialog, MovePicker } from './Actions';
+import { t } from '../locales';
 
 // The sender pane (eM Client's contact sidebar, for mail): everything from the sender of the
 // message on screen, in every folder but Trash and Spam, newest first. Pick some (⌘/Ctrl-click,
@@ -183,21 +184,21 @@ export function SenderPane() {
     } else if (e.key === 'Escape' && some) {
       setPicked(new Set<number>());
     } else if ((e.key === 'Delete' || e.key === 'Backspace' || cmd === 'delete') && some) {
-      void act({ kind: 'trash' }, 'Deleted');
+      void act({ kind: 'trash' });
     } else if (cmd === 'archive' && some) {
-      void act({ kind: 'archive' }, 'Archived');
+      void act({ kind: 'archive' });
     } else if (cmd === 'move' && some) {
       if (!busy()) {
         openedByKey = true;
         setMovePicker(moveBtn);
       }
     } else if (cmd === 'spam' && some) {
-      void act({ kind: 'spam' }, 'Marked as spam');
+      void act({ kind: 'spam' });
     } else if (cmd === 'unread' && some) {
       // As in the list: any unread makes them all read, else all unread.
-      void act({ kind: chosen.some((m) => m.unread) ? 'read' : 'unread' }, '');
+      void act({ kind: chosen.some((m) => m.unread) ? 'read' : 'unread' });
     } else if (cmd === 'star' && some) {
-      void act({ kind: chosen.some((m) => !m.flagged) ? 'flag' : 'unflag' }, '');
+      void act({ kind: chosen.some((m) => !m.flagged) ? 'flag' : 'unflag' });
     } else if (cmd === 'forward' && chosen.length > 1) {
       forward();
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || cmd === 'next' || cmd === 'prev') {
@@ -214,18 +215,18 @@ export function SenderPane() {
   }
 
   /** Apply `action` to the ticked ones: one action per folder they're in, one Undo for all.
-   *  `label` says what was done ("Archived"); for a move, it's the folder's name. */
-  async function act(action: Action, label: string) {
+   *  `folder`: a move's folder's name; `button`: marked with the button (not by key). */
+  async function act(action: Action, how: { folder?: string; button?: boolean } = {}) {
     const chosen = rows().filter((m) => picked().has(m.id));
     if (!chosen.length || busy()) return;
     if (action.kind === 'trash' && chosen.length > 1) {
-      const n = fmtNum(chosen.length);
-      if (!(await confirmDialog(`Delete ${n} messages from ${name()}?`, `Delete ${n} messages`))) return;
+      const count = chosen.length;
+      if (!(await confirmDialog(t('senderPane.deleteConfirm', { count, name: name() }), t('senderPane.deleteButton', { count })))) return;
     }
     // Moving: those already in the folder stay as they are.
     const moving = action.kind === 'move' ? chosen.filter((m) => m.folderId !== action.targetFolderId) : chosen;
     if (!moving.length) {
-      showToast({ kind: 'ok', text: `Already in ${label}`, ms: 3000 });
+      showToast({ kind: 'ok', text: t('senderPane.alreadyIn', { folder: how.folder ?? '' }), ms: 3000 });
       return;
     }
     const byFolder = new Map<number, number[]>();
@@ -252,9 +253,9 @@ export function SenderPane() {
       // Undo offered only while it can still work (less a moment for the click to get there).
       const undoLeft = ops.length ? started + UNDO_WINDOW_MS - 300 - Date.now() : 0;
       // Marked: no toast (the rows show it). The Mark read button clears the picks; marked by key
-      // (no label) they stay, to mark back with the same key.
+      // they stay, to mark back with the same key.
       if (action.kind === 'read' || action.kind === 'unread' || action.kind === 'flag' || action.kind === 'unflag') {
-        if (label) setPicked(new Set<number>());
+        if (how.button) setPicked(new Set<number>());
         return;
       }
       setPicked(new Set<number>());
@@ -264,14 +265,16 @@ export function SenderPane() {
         kind: 'ok',
         text:
           action.kind === 'spam'
-            ? n === 1 ? 'Marked as spam' : `Marked ${fmtNum(n)} messages as spam`
+            ? t('senderPane.spam', { count: n })
             : action.kind === 'move'
-            ? `Moved ${n === 1 ? '1 message' : `${fmtNum(n)} messages`} to ${label}` +
-              (chosen.length > n ? ` (${fmtNum(chosen.length - n)} already there)` : '')
-            : `${label} ${n === 1 ? '1 message' : `${fmtNum(n)} messages`}`,
+            ? t('senderPane.moved', { count: n, folder: how.folder ?? '' }) +
+              (chosen.length > n ? t('senderPane.alreadyThere', { count: chosen.length - n }) : '')
+            : action.kind === 'archive'
+            ? t('senderPane.archived', { count: n })
+            : t('senderPane.deleted', { count: n }),
         action: undoLeft >= 1000
           ? {
-              label: 'Undo',
+              label: t('common.undo'),
               run: () => {
                 hideToast(toast);
                 void Promise.all(ops.map((op) => api.undoAction(op))).then(
@@ -295,10 +298,10 @@ export function SenderPane() {
   void loadCards().catch(() => {});
 
   return (
-    <aside class="sender-pane" aria-label="Messages from this sender">
+    <aside class="sender-pane" aria-label={t('senderPane.label')}>
       <header class="sp-head">
         <div class="sp-who">
-          <Show when={page()} fallback={<div class="sp-name sp-dim">Sender</div>}>
+          <Show when={page()} fallback={<div class="sp-name sp-dim">{t('senderPane.sender')}</div>}>
             <div class="sp-name" title={name()}>
               {name()}
             </div>
@@ -309,53 +312,53 @@ export function SenderPane() {
               when={cardFor(page()!.addr)}
               fallback={
                 <button class="link-btn sp-card" onClick={() => openContacts({ name: page()!.name, email: page()!.addr })}>
-                  + Add to contacts
+                  {t('senderPane.addToContacts')}
                 </button>
               }
             >
               {(c) => (
-                <button class="link-btn sp-card" title="Open in the address book" onClick={() => openContacts({ id: c().id })}>
-                  In contacts
+                <button class="link-btn sp-card" title={t('senderPane.openInAddressBook')} onClick={() => openContacts({ id: c().id })}>
+                  {t('senderPane.inContacts')}
                 </button>
               )}
             </Show>
           </Show>
         </div>
-        <button class="icon-btn" title={`Close (${hint('sender')})`} aria-label="Close sender panel" onClick={() => setSenderPane(false)}>
+        <button class="icon-btn" title={`${t('common.close')} (${hint('sender')})`} aria-label={t('senderPane.close')} onClick={() => setSenderPane(false)}>
           <CloseIcon />
         </button>
       </header>
       <Show
         when={page()}
         fallback={
-          <div class="sp-empty">{error() ?? (loading() ? '' : 'Select a message to see everything from its sender.')}</div>
+          <div class="sp-empty">{error() ?? (loading() ? '' : t('senderPane.empty'))}</div>
         }
       >
         <div class="sp-bar">
           <span class="sp-all">
-            <Show when={picked().size > 0} fallback={`${fmtNum(total())} ${total() === 1 ? 'message' : 'messages'}`}>
-              {fmtNum(picked().size)} of {fmtNum(total())} selected
+            <Show when={picked().size > 0} fallback={t('senderPane.messages', { count: total() })}>
+              {t('senderPane.picked', { picked: picked().size, total: total() })}
             </Show>
           </span>
           <span class="sp-fill" />
           <Show
             when={picked().size > 0}
             fallback={
-              <button class="link-btn sp-select-all" title={`Select all (${MOD}A)`} onClick={() => void pickEverything()}>
-                Select all
+              <button class="link-btn sp-select-all" title={`${t('senderPane.selectAll')} (${label('Mod+A').join('')})`} onClick={() => void pickEverything()}>
+                {t('senderPane.selectAll')}
               </button>
             }
           >
-            <button class="icon-btn" title="Forward as attachments" aria-label="Forward as attachments" disabled={busy()} onClick={forward}>
+            <button class="icon-btn" title={t('senderPane.forward')} aria-label={t('senderPane.forward')} disabled={busy()} onClick={forward}>
               <ForwardIcon />
             </button>
-            <button class="icon-btn" title="Mark read" aria-label="Mark read" disabled={busy()} onClick={() => void act({ kind: 'read' }, 'Marked read')}>
+            <button class="icon-btn" title={t('senderPane.markRead')} aria-label={t('senderPane.markRead')} disabled={busy()} onClick={() => void act({ kind: 'read' }, { button: true })}>
               <ReadIcon />
             </button>
             <button
               class="icon-btn"
-              title="Move to…"
-              aria-label="Move to folder"
+              title={t('senderPane.moveTo')}
+              aria-label={t('senderPane.moveToFolder')}
               aria-haspopup="dialog"
               aria-expanded={!!movePicker()}
               ref={moveBtn}
@@ -367,10 +370,10 @@ export function SenderPane() {
             >
               <MoveIcon />
             </button>
-            <button class="icon-btn" title="Archive" aria-label="Archive" disabled={busy()} onClick={() => void act({ kind: 'archive' }, 'Archived')}>
+            <button class="icon-btn" title={t('senderPane.archive')} aria-label={t('senderPane.archive')} disabled={busy()} onClick={() => void act({ kind: 'archive' })}>
               <ArchiveIcon />
             </button>
-            <button class="icon-btn sp-delete" title="Delete" aria-label="Delete" disabled={busy()} onClick={() => void act({ kind: 'trash' }, 'Deleted')}>
+            <button class="icon-btn sp-delete" title={t('senderPane.delete')} aria-label={t('senderPane.delete')} disabled={busy()} onClick={() => void act({ kind: 'trash' })}>
               <TrashIcon />
             </button>
           </Show>
@@ -393,21 +396,21 @@ export function SenderPane() {
               }}
               onPick={(dest) => {
                 setMovePicker(null);
-                void act({ kind: 'move', targetFolderId: dest.id }, dest.displayName);
+                void act({ kind: 'move', targetFolderId: dest.id }, { folder: dest.displayName });
               }}
             />
           )}
         </Show>
         <Show when={allPicked() && total() > rows().length}>
           <button class="link-btn sp-everything" onClick={() => void pickEverything()}>
-            Select all {fmtNum(total())}
+            {t('senderPane.selectAllCount', { count: total() })}
           </button>
         </Show>
         <div
           class="sp-list"
           role="listbox"
           aria-multiselectable="true"
-          aria-label="Messages from this sender"
+          aria-label={t('senderPane.label')}
           tabIndex={0}
           ref={listEl}
           onKeyDown={onKey}
@@ -425,7 +428,7 @@ export function SenderPane() {
               >
                 <div class="sp-text">
                   <div class="sp-line1">
-                    <span class="sp-subject">{m.subject || '(no subject)'}</span>
+                    <span class="sp-subject">{m.subject || t('common.noSubject')}</span>
                     <span class="sp-date">{smartDate(m.date)}</span>
                   </div>
                   <div class="sp-line2">
@@ -440,7 +443,7 @@ export function SenderPane() {
           </For>
           <Show when={total() > rows().length}>
             <button class="link-btn sp-more" onClick={() => who && void load(who, rows().length + PAGE, true)}>
-              Show more ({fmtNum(total() - rows().length)} older)
+              {t('senderPane.showMore', { count: total() - rows().length })}
             </button>
           </Show>
         </div>

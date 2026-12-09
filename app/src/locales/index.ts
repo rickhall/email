@@ -29,6 +29,10 @@ export const language: Language = (() => {
 // The page says its language: the system picks fonts for it (Chinese characters' own).
 if (typeof document !== 'undefined') document.documentElement.lang = language;
 
+/** For `Intl`'s dates and numbers: the chosen language's, so a list in Danish says "torsdag" and
+ *  "oktober"; in English (the default) the system's own, as before a language could be chosen. */
+export const intlLocale: string | undefined = language === 'en' ? undefined : language;
+
 const catalogs: Record<Language, Catalog> = { en, da, 'zh-CN': zhCN };
 
 /** The UI's text (#92): `t('tags.menu.manage')`, `t('tags.removeNamed', { name })`, in the

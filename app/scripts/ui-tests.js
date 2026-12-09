@@ -5718,6 +5718,56 @@ describe('language', () => {
       await close();
     }
   });
+
+  test('Danish: the sidebar, the list’s groups, View options and the shortcuts are in it', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      const started = page.waitForEvent('load');
+      await choose(page.locator('.sel.st-language'), 'Dansk');
+      await started;
+      await page.waitForSelector('.folder-layer .row');
+      // The list's groups by date: their names, not English's.
+      const heads = () => page.locator('.folder-layer .group-head .group-label').allTextContents();
+      const dated = await heads();
+      assert.ok(dated.some((h) => ['I dag', 'I går', 'Sidste uge'].includes(h)), `Danish periods among ${dated}`);
+      assert.ok(!dated.some((h) => ['Today', 'Yesterday', 'Last week', 'Older'].includes(h)), `no English periods: ${dated}`);
+      // Weekdays and months by the app's language too, not the system's.
+      const english = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December)$/;
+      const older = new Set(dated);
+      for (let i = 0; i < 40; i++) {
+        const done = await page.locator('.folder-layer .list-scroll').evaluate((el) => {
+          el.scrollTop += el.clientHeight;
+          return el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+        });
+        await page.waitForTimeout(50);
+        for (const h of await heads()) older.add(h);
+        if (done) break;
+      }
+      assert.ok(older.size > 3, `the older groups too: ${[...older]}`);
+      assert.ok(![...older].some((h) => english.test(h)), `no English weekdays or months: ${[...older]}`);
+      assert.ok([...older].some((h) => /^(Mandag|Tirsdag|Onsdag|Torsdag|Fredag|Lørdag|Søndag|Januar|Februar|Marts|April|Maj|Juni|Juli|August|September|Oktober|November|December)$/.test(h)), `Danish weekdays or months, as headings: ${[...older]}`);
+      await page.locator('.folder-layer .list-scroll').evaluate((el) => (el.scrollTop = 0));
+      // View options, and by size: the core's size groups by their Danish names.
+      await page.click('.view-menu-btn');
+      assert.equal(await page.locator('.view-menu .vm-section').first().textContent(), 'Sorter efter');
+      await page.locator('.view-menu .vm-item', { hasText: 'Størrelse' }).click();
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => /^(Kæmpestor|Meget stor|Stor|Mellem|Lille|Meget lille) \(/.test(document.querySelector('.folder-layer .group-head .group-label')?.textContent ?? ''));
+      // The sidebar's Favorites (the folder's menu isn't translated yet).
+      await page.locator('.sidebar .account .folder', { hasText: 'Receipts' }).first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Add to favorites' }).click();
+      assert.equal(await page.locator('.sidebar .fav-head').textContent(), 'Favoritter');
+      // Settings › Keyboard: the shortcuts' descriptions.
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'Tastatur' }).click();
+      await page.locator('.st-row', { hasText: 'Tjek for ny mail' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe('notifications of each account', () => {

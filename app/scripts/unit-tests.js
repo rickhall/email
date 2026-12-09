@@ -234,7 +234,7 @@ test('a plain-http picture that failed gets one more try through the app', () =>
 
 test('date periods: today, yesterday, this week by name, weeks, months, years', () => {
   // Saturday 21 November 2026, weeks starting on Monday.
-  const p = datePeriods(new Date(2026, 10, 21, 15, 30), 1, 'en-US');
+  const p = datePeriods(new Date(2026, 10, 21, 15, 30), en.list.groups, 1, 'en-US');
   assert.deepEqual(
     p.slice(0, 12).map((x) => x.label),
     ['Today', 'Yesterday', 'Thursday', 'Wednesday', 'Tuesday', 'Monday', 'Last week', 'Two weeks ago', 'Three weeks ago', 'October', 'September', 'August'],
@@ -248,15 +248,15 @@ test('date periods: today, yesterday, this week by name, weeks, months, years', 
 
 test('date periods early in a week and a year', () => {
   // Monday 4 January 2027: no weekday names; the weeks reach into 2026, then years.
-  const p = datePeriods(new Date(2027, 0, 4, 9), 1, 'en-US');
+  const p = datePeriods(new Date(2027, 0, 4, 9), en.list.groups, 1, 'en-US');
   assert.deepEqual(p.slice(0, 6).map((x) => x.label), ['Today', 'Yesterday', 'Last week', 'Two weeks ago', 'Three weeks ago', '2026']);
   // Sunday-first weeks: on a Sunday nothing but Today/Yesterday before the weeks.
-  const s = datePeriods(new Date(2026, 10, 22, 9), 0, 'en-US');
+  const s = datePeriods(new Date(2026, 10, 22, 9), en.list.groups, 0, 'en-US');
   assert.deepEqual(s.slice(0, 3).map((x) => x.label), ['Today', 'Yesterday', 'Last week']);
 });
 
 test('groups: where they start, and keeping them right through removes and undo', () => {
-  const g = layoutGroups(labelDateCounts([{ label: 'Today', from: 0 }, { label: 'Yesterday', from: 0 }], [2, 0, 3]));
+  const g = layoutGroups(labelDateCounts([{ label: 'Today', from: 0 }, { label: 'Yesterday', from: 0 }], [2, 0, 3], en.list.groups.older));
   assert.deepEqual(g, [
     { label: 'Today', count: 2, start: 0 },
     { label: 'Older', count: 3, start: 2 },

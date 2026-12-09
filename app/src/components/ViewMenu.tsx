@@ -21,10 +21,10 @@ import {
 } from '../state';
 
 const SORTS: { id: ListSort; label: string; title: string }[] = [
-  { id: 'received', label: 'Received', title: 'Newest first, grouped by day, week and month' },
-  { id: 'from', label: 'From', title: 'By sender, A to Z, grouped by sender' },
-  { id: 'to', label: 'To', title: 'By recipient, A to Z, grouped by recipient' },
-  { id: 'size', label: 'Size', title: 'Largest first, grouped by size' },
+  { id: 'received', label: t('viewMenu.sorts.received.label'), title: t('viewMenu.sorts.received.title') },
+  { id: 'from', label: t('viewMenu.sorts.from.label'), title: t('viewMenu.sorts.from.title') },
+  { id: 'to', label: t('viewMenu.sorts.to.label'), title: t('viewMenu.sorts.to.title') },
+  { id: 'size', label: t('viewMenu.sorts.size.label'), title: t('viewMenu.sorts.size.title') },
 ];
 import { CheckIcon, SlidersIcon } from './Icons';
 import { senderPictures, setSenderPictures } from '../lib/senderIcons';
@@ -33,12 +33,13 @@ import { openShortcuts } from './ShortcutsSheet';
 import { openSettings } from './Settings';
 import { foldAllGroups } from '../lib/groupFolding';
 import { platform } from '../lib/platform';
+import { t } from '../locales';
 
 /** Collapse / expand all groups from a group's arrow. */
-const ALT_CLICK = platform === 'macos' ? '⌥-click' : 'Alt-click';
+const ALT_CLICK = t('viewMenu.altClick', { alt: platform === 'macos' ? '⌥' : 'Alt' });
 
 /** Why the conversation choices are off while searching. */
-const SEARCH_ORDER = 'Search results are single messages';
+const SEARCH_ORDER = t('viewMenu.searchOrder');
 
 // Module-level so the menu stays open while the list remounts on "Group by conversation".
 const [open, setOpen] = createSignal(false);
@@ -62,8 +63,8 @@ export function ViewMenuButton() {
       classList={{ open: open() }}
       aria-haspopup="menu"
       aria-expanded={open()}
-      title="View options"
-      aria-label="View options"
+      title={t('viewMenu.label')}
+      aria-label={t('viewMenu.label')}
       onClick={(e) => {
         anchor = e.currentTarget;
         place();
@@ -120,10 +121,10 @@ export function ViewMenuPopover() {
           ref={el}
           class="view-menu"
           role="menu"
-          aria-label="View options"
+          aria-label={t('viewMenu.label')}
           style={{ top: `${pos().top}px`, right: `${pos().right}px` }}
         >
-          <div class="vm-section">Sort by</div>
+          <div class="vm-section">{t('viewMenu.sortBy')}</div>
           <For each={SORTS}>
             {(s) => (
               <button
@@ -140,14 +141,14 @@ export function ViewMenuPopover() {
           </For>
           {/* The list's group headers, all at once (one: its arrow; all: ⌥-click one). */}
           <div class="vm-sep" />
-          <button role="menuitem" class="vm-item" title={`Show only the group headers (or ${ALT_CLICK} an open group's arrow)`} onClick={() => foldAllGroups(true)}>
+          <button role="menuitem" class="vm-item" title={t('viewMenu.collapseAllTitle', { click: ALT_CLICK })} onClick={() => foldAllGroups(true)}>
             <span class="vm-check" aria-hidden="true" />
-            <span class="vm-label">Collapse all groups</span>
+            <span class="vm-label">{t('viewMenu.collapseAll')}</span>
             <kbd>{ALT_CLICK}</kbd>
           </button>
-          <button role="menuitem" class="vm-item" title={`Show every group's messages (or ${ALT_CLICK} a collapsed group's arrow)`} onClick={() => foldAllGroups(false)}>
+          <button role="menuitem" class="vm-item" title={t('viewMenu.expandAllTitle', { click: ALT_CLICK })} onClick={() => foldAllGroups(false)}>
             <span class="vm-check" aria-hidden="true" />
-            <span class="vm-label">Expand all groups</span>
+            <span class="vm-label">{t('viewMenu.expandAll')}</span>
             <kbd>{ALT_CLICK}</kbd>
           </button>
           <div class="vm-sep" />
@@ -155,14 +156,14 @@ export function ViewMenuPopover() {
             role="menuitemcheckbox"
             aria-checked={senderPictures()}
             class="vm-item"
-            title="The sender's logo or website icon beside each message (looked up once per domain)"
+            title={t('viewMenu.senderPicturesTitle')}
             onClick={() => setSenderPictures(!senderPictures())}
           >
             <Check on={senderPictures()} />
-            <span class="vm-label">Sender pictures</span>
+            <span class="vm-label">{t('viewMenu.senderPictures')}</span>
           </button>
           <div class="vm-sep" />
-          <div class="vm-section">Show</div>
+          <div class="vm-section">{t('viewMenu.show')}</div>
           <For each={[null, false, true] as const}>
             {(read) => (
               <button
@@ -172,7 +173,7 @@ export function ViewMenuPopover() {
                 onClick={() => setListFilter({ ...listFilter(), read })}
               >
                 <Check on={listFilter().read === read} radio />
-                <span class="vm-label">{read == null ? 'Read and unread' : read ? 'Read only' : 'Unread only'}</span>
+                <span class="vm-label">{read == null ? t('viewMenu.readAndUnread') : read ? t('viewMenu.readOnly') : t('viewMenu.unreadOnly')}</span>
               </button>
             )}
           </For>
@@ -183,7 +184,7 @@ export function ViewMenuPopover() {
             onClick={() => setListFilter({ ...listFilter(), flagged: !listFilter().flagged })}
           >
             <Check on={listFilter().flagged} />
-            <span class="vm-label">Starred only</span>
+            <span class="vm-label">{t('viewMenu.starredOnly')}</span>
           </button>
           <button
             role="menuitemcheckbox"
@@ -192,12 +193,12 @@ export function ViewMenuPopover() {
             onClick={() => setListFilter({ ...listFilter(), attachments: !listFilter().attachments })}
           >
             <Check on={listFilter().attachments} />
-            <span class="vm-label">With attachments only</span>
+            <span class="vm-label">{t('viewMenu.attachmentsOnly')}</span>
           </button>
           <Show when={filterOn()}>
             <button role="menuitem" class="vm-item" onClick={() => setListFilter(NO_FILTER)}>
               <span class="vm-check" aria-hidden="true" />
-              <span class="vm-label">Show all</span>
+              <span class="vm-label">{t('viewMenu.showAll')}</span>
             </button>
           </Show>
           <div class="vm-sep" />
@@ -211,17 +212,17 @@ export function ViewMenuPopover() {
               searchActive()
                 ? SEARCH_ORDER
                 : listSort() !== 'received'
-                ? 'Conversations are sorted by date: sort by Received to group them'
+                ? t('viewMenu.threadedOff')
                 : undefined
             }
             onClick={() => listSort() === 'received' && !searchActive() && setThreaded(!threadedPref())}
           >
             <Check on={threaded()} />
-            <span class="vm-label">Group by conversation</span>
+            <span class="vm-label">{t('viewMenu.threaded')}</span>
             <kbd>{hint('threaded')}</kbd>
           </button>
           <div class="vm-sep" />
-          <div class="vm-section">Conversations show</div>
+          <div class="vm-section">{t('viewMenu.conversationsShow')}</div>
           <button
             role="menuitemradio"
             aria-checked={conversationScope() === 'folder'}
@@ -232,7 +233,7 @@ export function ViewMenuPopover() {
             onClick={() => !searchActive() && setConversationScope('folder')}
           >
             <Check on={conversationScope() === 'folder'} radio />
-            <span class="vm-label">This folder</span>
+            <span class="vm-label">{t('viewMenu.thisFolder')}</span>
             <kbd>{hint('scope')}</kbd>
           </button>
           <button
@@ -245,7 +246,7 @@ export function ViewMenuPopover() {
             onClick={() => !searchActive() && setConversationScope('all')}
           >
             <Check on={conversationScope() === 'all'} radio />
-            <span class="vm-label">All mail</span>
+            <span class="vm-label">{t('viewMenu.allMail')}</span>
           </button>
           <button
             role="menuitemcheckbox"
@@ -253,22 +254,22 @@ export function ViewMenuPopover() {
             aria-disabled={searchActive()}
             class="vm-item"
             classList={{ disabled: searchActive() }}
-            title={searchActive() ? SEARCH_ORDER : 'Also show messages from conversations that are in Trash or Spam'}
+            title={searchActive() ? SEARCH_ORDER : t('viewMenu.includeTrashTitle')}
             onClick={() => !searchActive() && setIncludeTrash(!includeTrash())}
           >
             <Check on={includeTrash()} />
-            <span class="vm-label">Include Trash</span>
+            <span class="vm-label">{t('viewMenu.includeTrash')}</span>
           </button>
           <div class="vm-sep" />
           <button
             role="menuitemcheckbox"
             aria-checked={senderPane()}
             class="vm-item"
-            title="Everything from the sender of the message on screen, to clear out at once"
+            title={t('viewMenu.senderPanelTitle')}
             onClick={() => setSenderPane(!senderPane())}
           >
             <Check on={senderPane()} />
-            <span class="vm-label">Sender panel</span>
+            <span class="vm-label">{t('viewMenu.senderPanel')}</span>
             <kbd>{hint('sender')}</kbd>
           </button>
           <div class="vm-sep" />
@@ -281,7 +282,7 @@ export function ViewMenuPopover() {
             }}
           >
             <span class="vm-check" aria-hidden="true" />
-            <span class="vm-label">Keyboard shortcuts</span>
+            <span class="vm-label">{t('viewMenu.shortcuts')}</span>
             <kbd>{hint('shortcuts')}</kbd>
           </button>
           <button
@@ -293,7 +294,7 @@ export function ViewMenuPopover() {
             }}
           >
             <span class="vm-check" aria-hidden="true" />
-            <span class="vm-label">Settings…</span>
+            <span class="vm-label">{t('viewMenu.settings')}</span>
             <kbd>{hint('settings')}</kbd>
           </button>
           <Show when={platform !== 'macos'}>
@@ -307,7 +308,7 @@ export function ViewMenuPopover() {
               }}
             >
               <span class="vm-check" aria-hidden="true" />
-              <span class="vm-label">Quit</span>
+              <span class="vm-label">{t('viewMenu.quit')}</span>
               <kbd>{hint('quit')}</kbd>
             </button>
           </Show>

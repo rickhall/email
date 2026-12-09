@@ -19,8 +19,12 @@ import { toggleSidebar } from '../lib/layout';
 import { DRAG, platform } from '../lib/platform';
 import { msgDrag } from '../lib/messageDrag';
 import { folderLayout, isInboxPath, ROLE_ORDER, roleFolders, type TreeNode } from '../lib/folderLayout';
+import { t } from '../locales';
 
 export { isInboxPath, ROLE_ORDER, roleFolders };
+
+/** The end of a favorite's and an account's tooltip. */
+const dragToReorder = () => t('sidebar.dragToReorder', { keys: `${platform === 'macos' ? '⌥' : 'Alt'}+↑/↓` });
 
 /** Roles whose unread count isn't interesting. Drafts show their total instead. */
 const NO_BADGE = new Set<FolderRole>(['sent', 'trash', 'junk', 'all', 'archive', 'important']);
@@ -83,26 +87,26 @@ const ACTIVE_PHASES = new Set(['connecting', 'folders', 'headers', 'bodies', 'of
 function syncLabel(s: SyncStatus): string {
   switch (s.phase) {
     case 'connecting':
-      return s.message || 'Connecting…';
+      return s.message || t('sync.connecting');
     case 'folders': {
       // the folder being checked or counted, when the core says (the first pass after connecting, or a check for new mail)
       const f = s.folderId != null ? folderById(s.folderId) : undefined;
-      return f ? `Updating ${f.displayName}…` : 'Updating folders…';
+      return f ? t('sync.updatingFolder', { folder: f.displayName }) : t('sync.updatingFolders');
     }
     case 'headers':
-      return s.total > 0 ? `Syncing ${fmtNum(s.done)} / ${fmtNum(s.total)}` : 'Syncing…';
+      return s.total > 0 ? t('sync.syncingProgress', { done: s.done, total: s.total }) : t('sync.syncing');
     case 'bodies':
-      return s.total > 0 ? `Downloading ${fmtNum(s.done)} / ${fmtNum(s.total)}` : 'Downloading…';
+      return s.total > 0 ? t('sync.downloadingProgress', { done: s.done, total: s.total }) : t('sync.downloading');
     case 'error':
-      return 'Sync error';
+      return t('sync.error');
     case 'auth':
-      return (accounts()?.find((a) => a.id === s.accountId)?.auth ?? 'password') !== 'password' ? 'Sign-in needed' : 'Password needed';
+      return (accounts()?.find((a) => a.id === s.accountId)?.auth ?? 'password') !== 'password' ? t('sync.signInNeeded') : t('sync.passwordNeeded');
     case 'limited':
-      return 'Connection limit · retrying';
+      return t('sync.limited');
     case 'offline':
-      return 'Reconnecting…';
+      return t('sync.reconnecting');
     default:
-      return 'Up to date';
+      return t('sync.upToDate');
   }
 }
 
@@ -198,10 +202,10 @@ function SyncPopoverRow(props: { account: Account; status: SyncStatus | undefine
         </span>
         <span class="sf-status sp-status">
           <StatusGlyph phase={phase()} />
-          <span class="sf-text">{props.status ? syncLabel(props.status) : 'Up to date'}</span>
+          <span class="sf-text">{props.status ? syncLabel(props.status) : t('sync.upToDate')}</span>
           <Show when={phase() === 'auth'}>
             <button class="link-btn sf-fix" onClick={() => props.onFix()}>
-              Fix…
+              {t('sync.fix')}
             </button>
           </Show>
         </span>
@@ -211,7 +215,7 @@ function SyncPopoverRow(props: { account: Account; status: SyncStatus | undefine
         <div class="sp-error" classList={{ warn: phase() !== 'error' }}>{props.status?.message}</div>
       </Show>
       <Show when={props.waiting > 0}>
-        <div class="sp-waiting">{`${fmtNum(props.waiting)} ${props.waiting === 1 ? 'change' : 'changes'} to send`}</div>
+        <div class="sp-waiting">{changesLabel(props.waiting)}</div>
       </Show>
     </div>
   );
@@ -239,7 +243,7 @@ function watchPending(): () => void {
     if (--pendingUsers === 0) clearInterval(pendingTimer);
   };
 }
-const changesLabel = (n: number) => `${fmtNum(n)} ${n === 1 ? 'change' : 'changes'} to send`;
+const changesLabel = (n: number) => t('sync.changesToSend', { count: n });
 
 /**
  * One fixed-height summary row pinned to the sidebar bottom; clicking it opens a popover
@@ -267,7 +271,7 @@ export function SyncFooter(props: { compact?: boolean }) {
     if (attention > 0) {
       return {
         phase: list.find((x) => x.status?.phase === 'auth') ? 'auth' : 'error',
-        text: attention === 1 ? '1 account needs attention' : `${attention} accounts need attention`,
+        text: t('sync.needAttention', { count: attention }),
         active: false,
         pct: null as number | null,
       };
@@ -276,7 +280,7 @@ export function SyncFooter(props: { compact?: boolean }) {
     if (limited > 0) {
       return {
         phase: 'limited',
-        text: limited === 1 ? 'Connection limit · retrying' : `${limited} accounts at connection limit`,
+        text: t('sync.atLimit', { count: limited }),
         active: false,
         pct: null as number | null,
       };
@@ -287,22 +291,22 @@ export function SyncFooter(props: { compact?: boolean }) {
       return { phase: 'headers', text: exportLabel(ex), active: true, pct: ex.total > 0 ? ex.done / ex.total : null };
     }
     // A check for new mail (the button, F5): until every account has answered it.
-    if (activeList.length === 0 && checking()) return { phase: 'headers', text: 'Updating…', active: true, pct: null };
-    if (activeList.length === 0) return { phase: 'idle', text: 'All accounts up to date', active: false, pct: null };
+    if (activeList.length === 0 && checking()) return { phase: 'headers', text: t('sync.updating'), active: true, pct: null };
+    if (activeList.length === 0) return { phase: 'idle', text: t('sync.allUpToDate'), active: false, pct: null };
     const counted = activeList.filter((x) => (x.status!.phase === 'headers' || x.status!.phase === 'bodies') && x.status!.total > 0);
     const done = counted.reduce((n, x) => n + x.status!.done, 0);
     const total = counted.reduce((n, x) => n + x.status!.total, 0);
     const pct = total > 0 ? Math.max(0, Math.min(1, done / total)) : null;
     let text: string;
     if (activeList.every((x) => x.status!.phase === 'offline')) {
-      text = 'Reconnecting…';
+      text = t('sync.reconnecting');
     } else if (activeList.length === 1) {
       const st = activeList[0]!.status!;
-      text = st.phase === 'connecting' ? 'Updating…' : syncLabel(st);
+      text = st.phase === 'connecting' ? t('sync.updating') : syncLabel(st);
     } else if (total > 0) {
-      text = `Syncing ${activeList.length} accounts · ${fmtNum(done)} / ${fmtNum(total)}`;
+      text = t('sync.syncingAccounts', { count: activeList.length, done, total });
     } else {
-      text = 'Updating…';
+      text = t('sync.updating');
     }
     return { phase: 'headers', text, active: true, pct };
   });
@@ -348,13 +352,13 @@ export function SyncFooter(props: { compact?: boolean }) {
   return (
     <footer class="sync-footer" classList={{ compact: !!props.compact }}>
       <Show when={open()}>
-        <div class="sync-popover" classList={{ 'in-rail': !!props.compact }} ref={popEl} role="dialog" aria-label="Account sync status">
+        <div class="sync-popover" classList={{ 'in-rail': !!props.compact }} ref={popEl} role="dialog" aria-label={t('sync.popover')}>
           <Show when={exportNow()}>
             {(ex) => (
               <div class="sp-export">
                 <span class="sp-export-text">{exportLabel(ex())}</span>
                 <button class="link-btn" onClick={cancelExport}>
-                  Stop
+                  {t('sync.stop')}
                 </button>
               </div>
             )}
@@ -362,14 +366,14 @@ export function SyncFooter(props: { compact?: boolean }) {
           <For each={snap()}>
             {(x) => <SyncPopoverRow account={x.account} status={x.status} waiting={pending()[x.account.id] ?? 0} onFix={() => setFixFor(x.account)} />}
           </For>
-          <div class="sp-version">{appVersion() ? `Email ${appVersion()}` : '\u00a0'}</div>
+          <div class="sp-version">{appVersion() ? t('sync.version', { version: appVersion()! }) : '\u00a0'}</div>
         </div>
       </Show>
       <Show when={updateStatus()?.ready}>
         {(v) => (
           <button
             class="sf-row sf-update"
-            title={`Email ${v()} is downloaded: restart to use it`}
+            title={t('sync.updateReady', { version: v() })}
             onClick={() => restartToUpdate().catch((e) => showToast({ kind: 'error', text: errorMessage(e) }))}
           >
             <span class="sf-icon" aria-hidden="true">
@@ -379,7 +383,7 @@ export function SyncFooter(props: { compact?: boolean }) {
               </svg>
             </span>
             <Show when={!props.compact}>
-              <span class="sf-text">Restart to update</span>
+              <span class="sf-text">{t('sync.restart')}</span>
             </Show>
           </button>
         )}
@@ -390,7 +394,7 @@ export function SyncFooter(props: { compact?: boolean }) {
         class="sf-row sf-summary"
         classList={{ error: isAttention(shown().phase), warn: isWarning(shown().phase), active: shown().active, open: open() }}
         aria-expanded={open()}
-        aria-label={`Sync status: ${shown().text}`}
+        aria-label={t('sync.status', { status: shown().text })}
         title={shown().text}
         onClick={() => setOpen((v) => !v)}
       >
@@ -415,8 +419,8 @@ export function SyncFooter(props: { compact?: boolean }) {
         <button
           class="sf-check"
           classList={{ spinning: checking() }}
-          title={hint('check-mail') ? `Check for new mail (${hint('check-mail')})` : 'Check for new mail'}
-          aria-label="Check for new mail"
+          title={hint('check-mail') ? `${t('sync.checkMail')} (${hint('check-mail')})` : t('sync.checkMail')}
+          aria-label={t('sync.checkMail')}
           disabled={checking()}
           onClick={checkNow}
         >
@@ -481,7 +485,7 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
       onContextMenu={(e) => folderMenu(e, props.folder)}
       title={
         props.fav
-          ? `${props.folder.path.join(' / ')}\n${acct() ? accountTitle(acct()!) : ''}\nDrag (or ${platform === 'macos' ? '⌥' : 'Alt'}+↑/↓) to reorder`
+          ? `${props.folder.path.join(' / ')}\n${acct() ? accountTitle(acct()!) : ''}\n${dragToReorder()}`
           : props.folder.path.join(' / ')
       }
     >
@@ -523,8 +527,10 @@ function SavedSearchRow(props: { search: SavedSearch }) {
   const empty = () => count()?.total === 0;
   const tip = () => {
     const c = count();
-    const n = c ? `\n${c.total === 0 ? 'Nothing matches now' : `${fmtNum(c.total)} ${c.total === 1 ? 'message' : 'messages'}${c.unread ? `, ${fmtNum(c.unread)} unread` : ''}`}` : '';
-    return `${props.search.query}\n${savedSearchWhere(props.search)}${n}\nDrag (or ${platform === 'macos' ? '⌥' : 'Alt'}+↑/↓) to reorder`;
+    const n = c
+      ? `\n${c.total === 0 ? t('sidebar.nothingMatches') : c.unread ? t('sidebar.matchesUnread', { count: c.total, unread: c.unread }) : t('sidebar.matches', { count: c.total })}`
+      : '';
+    return `${props.search.query}\n${savedSearchWhere(props.search)}${n}\n${dragToReorder()}`;
   };
   return (
     <button
@@ -836,7 +842,7 @@ function AccountSection(props: { account: Account; index: number }) {
         }}
         onContextMenu={(e) => accountMenu(e, props.account)}
         aria-expanded={!collapsed()}
-        title={`${accountTitle(props.account)}\nDrag (or ${platform === 'macos' ? '⌥' : 'Alt'}+↑/↓) to reorder`}
+        title={`${accountTitle(props.account)}\n${dragToReorder()}`}
       >
         <span class="disclosure" classList={{ open: !collapsed() }}>
           <ChevronIcon size={12} />
@@ -852,7 +858,7 @@ function AccountSection(props: { account: Account; index: number }) {
             <AlertIcon size={12} />
           </Show>
           <Show when={status()?.phase === 'limited'}>
-            <span class="acct-flag-warn" title="Connection limit reached · retrying">
+            <span class="acct-flag-warn" title={t('sidebar.connectionLimit')}>
               <AlertIcon size={12} />
             </span>
           </Show>
@@ -888,18 +894,18 @@ export function Sidebar(props: { flyout?: boolean }) {
   // Mail or the address book: the sidebar lists the mailboxes' folders, or whose contacts.
   const contacts = () => mainView() === 'contacts';
   return (
-    <nav class="sidebar" classList={{ flyout: !!props.flyout }} aria-label={contacts() ? 'Contacts' : 'Mailboxes'}>
+    <nav class="sidebar" classList={{ flyout: !!props.flyout }} aria-label={contacts() ? t('sidebar.contacts') : t('sidebar.mailboxes')}>
       <div class="sidebar-top" data-tauri-drag-region={DRAG}>
         <span class="sidebar-title" data-tauri-drag-region={DRAG}>
-          {contacts() ? 'Contacts' : 'Mailboxes'}
+          {contacts() ? t('sidebar.contacts') : t('sidebar.mailboxes')}
         </span>
         <span class="sidebar-top-btns">
           <button
             class="icon-btn"
             classList={{ on: !contacts() }}
             onClick={() => setMainView('mail')}
-            title="Mail"
-            aria-label="Mail"
+            title={t('sidebar.mail')}
+            aria-label={t('sidebar.mail')}
             aria-pressed={!contacts()}
           >
             <MailIcon />
@@ -908,8 +914,8 @@ export function Sidebar(props: { flyout?: boolean }) {
             class="icon-btn"
             classList={{ on: contacts() }}
             onClick={() => setMainView(contacts() ? 'mail' : 'contacts')}
-            title={`Address book (${hint('contacts')})`}
-            aria-label="Address book"
+            title={`${t('sidebar.addressBook')} (${hint('contacts')})`}
+            aria-label={t('sidebar.addressBook')}
             aria-pressed={contacts()}
           >
             <PeopleIcon />
@@ -917,8 +923,8 @@ export function Sidebar(props: { flyout?: boolean }) {
           <button
             class="icon-btn"
             onClick={() => toggleSidebar()}
-            title={`${props.flyout ? 'Keep sidebar open' : 'Collapse sidebar'} (${hint('rail')})`}
-            aria-label={props.flyout ? 'Keep sidebar open' : 'Collapse sidebar'}
+            title={`${props.flyout ? t('sidebar.keepOpen') : t('sidebar.collapse')} (${hint('rail')})`}
+            aria-label={props.flyout ? t('sidebar.keepOpen') : t('sidebar.collapse')}
           >
             <SidebarIcon />
           </button>
@@ -930,8 +936,8 @@ export function Sidebar(props: { flyout?: boolean }) {
           fallback={
             <>
               <Show when={favorites().length > 0}>
-                <section class="favorites" classList={{ pinned: pinFavorites() }} aria-label="Favorites">
-                  <div class="fav-head">Favorites</div>
+                <section class="favorites" classList={{ pinned: pinFavorites() }} aria-label={t('sidebar.favorites')}>
+                  <div class="fav-head">{t('sidebar.favorites')}</div>
                   <For each={favorites()}>
                     {(x) => (x.folder ? <FolderRow folder={x.folder} depth={0} role={!!x.folder.role || isInboxPath(x.folder)} fav /> : <SavedSearchRow search={x.search!} />)}
                   </For>

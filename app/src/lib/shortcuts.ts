@@ -32,92 +32,94 @@ export interface CommandSection {
 
 const c = (id: string, desc: string, fixed?: Key[]): Command => ({ id, desc, fixed });
 
+// (Their text is in the window's language, read as it starts, before this runs: a change of
+// language starts the window again.)
 export const COMMANDS: CommandSection[] = [
   {
-    title: 'Navigation',
+    title: t('shortcuts.sections.navigation'),
     items: [
-      c('next', 'Next message', ['ArrowDown']),
-      c('prev', 'Previous message', ['ArrowUp']),
-      c('next-unread', 'Next unread message'),
-      c('prev-unread', 'Previous unread message'),
-      c('open', 'Move focus to message', ['Enter']),
-      c('first', 'First message', ['Home']),
-      c('last', 'Last message', ['End']),
-      c('page-up', 'Page up', ['PageUp']),
-      c('page-down', 'Page down', ['PageDown']),
-      c('parent', 'Parent folder'),
-      c('goto', 'Go to folder…', ['Mod+G']),
-      c('rail', 'Sidebar ↔ rail', ['Mod+1']),
-      c('flyout', 'All folders (rail)', ['Mod+Shift+1']),
-      c('escape', 'Close popup / back to the list', ['Escape']),
+      c('next', t('shortcuts.next'), ['ArrowDown']),
+      c('prev', t('shortcuts.prev'), ['ArrowUp']),
+      c('next-unread', t('shortcuts.nextUnread')),
+      c('prev-unread', t('shortcuts.prevUnread')),
+      c('open', t('shortcuts.open'), ['Enter']),
+      c('first', t('shortcuts.first'), ['Home']),
+      c('last', t('shortcuts.last'), ['End']),
+      c('page-up', t('shortcuts.pageUp'), ['PageUp']),
+      c('page-down', t('shortcuts.pageDown'), ['PageDown']),
+      c('parent', t('shortcuts.parent')),
+      c('goto', t('shortcuts.goto'), ['Mod+G']),
+      c('rail', t('shortcuts.rail'), ['Mod+1']),
+      c('flyout', t('shortcuts.flyout'), ['Mod+Shift+1']),
+      c('escape', t('shortcuts.escape'), ['Escape']),
     ],
   },
   {
-    title: 'Conversation',
+    title: t('shortcuts.sections.conversation'),
     items: [
-      c('msg-head', 'Onto the message in view (from the reader)', ['Enter']),
-      c('msg-step', 'Previous / next message (on a message)', ['ArrowUp', 'ArrowDown']),
-      c('msg-toggle', 'Expand / collapse it', ['Enter', ' ']),
-      c('msg-back', 'Back to scrolling the reader (on a message)', ['Escape']),
-      c('expand-all', 'Expand / collapse all messages'),
+      c('msg-head', t('shortcuts.msgHead'), ['Enter']),
+      c('msg-step', t('shortcuts.msgStep'), ['ArrowUp', 'ArrowDown']),
+      c('msg-toggle', t('shortcuts.msgToggle'), ['Enter', ' ']),
+      c('msg-back', t('shortcuts.msgBack'), ['Escape']),
+      c('expand-all', t('shortcuts.expandAll')),
     ],
   },
   {
-    title: 'Messages',
+    title: t('shortcuts.sections.messages'),
     items: [
-      c('compose', 'New message'),
-      c('reply', 'Reply'),
-      c('reply-all', 'Reply all'),
-      c('forward', 'Forward'),
-      c('archive', 'Archive'),
-      c('delete', 'Delete'),
-      c('move', 'Move to…'),
-      c('spam', 'Spam / not spam'),
-      c('unread', 'Mark read / unread'),
-      c('star', 'Star / unstar'),
-      c('snooze', 'Snooze (remind me later)…'),
-      c('undo', 'Undo'),
-      c('mark-all-read', 'Mark everything in the folder read'),
+      c('compose', t('shortcuts.compose')),
+      c('reply', t('shortcuts.reply')),
+      c('reply-all', t('shortcuts.replyAll')),
+      c('forward', t('shortcuts.forward')),
+      c('archive', t('shortcuts.archive')),
+      c('delete', t('shortcuts.delete')),
+      c('move', t('shortcuts.move')),
+      c('spam', t('shortcuts.spam')),
+      c('unread', t('shortcuts.unread')),
+      c('star', t('shortcuts.star')),
+      c('snooze', t('shortcuts.snooze')),
+      c('undo', t('shortcuts.undo')),
+      c('mark-all-read', t('shortcuts.markAllRead')),
     ],
   },
   {
-    title: 'Tags',
+    title: t('shortcuts.sections.tags'),
     items: [
-      c('tag-menu', 'Tags…'),
-      c('tag-n', 'Toggle the tag in that position', ['1 – 9']),
-      c('tag-clear', 'Remove all tags', ['0']),
+      c('tag-menu', t('shortcuts.tagMenu')),
+      c('tag-n', t('shortcuts.tagN'), ['1 – 9']),
+      c('tag-clear', t('shortcuts.tagClear'), ['0']),
     ],
   },
   {
-    title: 'View',
+    title: t('shortcuts.sections.view'),
     items: [
-      c('threaded', 'Group by conversation', ['Mod+T']),
-      c('sender', 'Messages from this sender (side panel)', ['Mod+2']),
-      c('contacts', 'Address book', ['Mod+Shift+B']),
-      c('source', 'Message source', ['Mod+Alt+U']),
-      c('scope', 'Conversations: this folder / all mail', ['Mod+Shift+A']),
-      c('check-mail', 'Check for new mail'),
-      c('shortcuts', 'Keyboard shortcuts', ['?']),
-      c('settings', 'Settings', ['Mod+,']),
+      c('threaded', t('shortcuts.threaded'), ['Mod+T']),
+      c('sender', t('shortcuts.sender'), ['Mod+2']),
+      c('contacts', t('shortcuts.contacts'), ['Mod+Shift+B']),
+      c('source', t('shortcuts.source'), ['Mod+Alt+U']),
+      c('scope', t('shortcuts.scope'), ['Mod+Shift+A']),
+      c('check-mail', t('shortcuts.checkMail')),
+      c('shortcuts', t('shortcuts.shortcuts'), ['?']),
+      c('settings', t('shortcuts.settings'), ['Mod+,']),
       c('minimize', t('shortcuts.minimize'), ['Mod+M']),
-      c('quit', 'Quit', ['Mod+Q']),
+      c('quit', t('shortcuts.quit'), ['Mod+Q']),
     ],
   },
   {
-    title: 'Search',
+    title: t('shortcuts.sections.search'),
     items: [
-      c('search', 'Focus search'),
-      c('search-help', 'Search help (in an empty search field)', ['?']),
-      c('search-clear', 'Clear search', ['Escape']),
-      c('find', 'Find in the message (Enter / Shift+Enter: next / previous)', ['Mod+F']),
+      c('search', t('shortcuts.search')),
+      c('search-help', t('shortcuts.searchHelp'), ['?']),
+      c('search-clear', t('shortcuts.searchClear'), ['Escape']),
+      c('find', t('shortcuts.find'), ['Mod+F']),
     ],
   },
   {
-    title: 'Attachments',
+    title: t('shortcuts.sections.attachments'),
     items: [
-      c('att-open', 'Open', ['Enter']),
-      c('att-save', 'Save to Downloads', ['Shift+Enter', 'Mod+S']),
-      c('att-save-all', 'Save all', ['Mod+Shift+S']),
+      c('att-open', t('shortcuts.attOpen'), ['Enter']),
+      c('att-save', t('shortcuts.attSave'), ['Shift+Enter', 'Mod+S']),
+      c('att-save-all', t('shortcuts.attSaveAll'), ['Mod+Shift+S']),
     ],
   },
 ];
@@ -266,14 +268,14 @@ export type Recorded = { ok: true; key: Key } | { ok: false; reason: string } | 
 export function recordKey(e: KeyboardEvent): Recorded {
   if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Dead', 'Unidentified'].includes(e.key)) return null;
   const k = keyOf(e);
-  if (!k) return { ok: false, reason: `Use a single key, or one with ${MOD}` };
+  if (!k) return { ok: false, reason: t('shortcuts.record.useOne', { mod: MOD }) };
   if (k.startsWith('Mod+')) {
-    if (RESERVED_COMBOS.has(k)) return { ok: false, reason: `${label(k).join(' ')} is reserved` };
+    if (RESERVED_COMBOS.has(k)) return { ok: false, reason: t('shortcuts.record.reserved', { keys: label(k).join(' ') }) };
     return { ok: true, key: k };
   }
-  if (RESERVED.has(k)) return { ok: false, reason: `${label(k).join(' ')} is reserved` };
+  if (RESERVED.has(k)) return { ok: false, reason: t('shortcuts.record.reserved', { keys: label(k).join(' ') }) };
   if (k.length === 1 || NAMED_OK.has(k)) return { ok: true, key: k };
-  return { ok: false, reason: `${k} can't be used` };
+  return { ok: false, reason: t('shortcuts.record.cantUse', { key: k }) };
 }
 
 /** The command a key is bound to (remappable keys only). */
@@ -329,7 +331,7 @@ export function commandFor(e: KeyboardEvent): string | null {
 // ------------------------------------------------------------- display
 
 const NAMES: Record<string, string> = {
-  ArrowDown: '↓', ArrowUp: '↑', ArrowLeft: '←', ArrowRight: '→', Escape: 'Esc', ' ': 'Space',
+  ArrowDown: '↓', ArrowUp: '↑', ArrowLeft: '←', ArrowRight: '→', Escape: 'Esc', ' ': t('shortcuts.keys.space'),
   Mod: MOD, Shift: SHIFT, Alt: platform === 'macos' ? '⌥' : 'Alt',
 };
 

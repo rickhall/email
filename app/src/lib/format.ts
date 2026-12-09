@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { hash } from './accountMarks';
+import { intlLocale, t } from '../locales';
 
 // ------------------------------------------------------------- the clock
 
@@ -18,12 +19,12 @@ export function clock(o: Intl.DateTimeFormatOptions): Intl.DateTimeFormatOptions
 
 // ------------------------------------------------------------- smart dates
 
-const timeFmt = new Intl.DateTimeFormat(undefined, clock({ hour: 'numeric', minute: '2-digit' }));
-const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
-const monthDayFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-const fullDateFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const timeFmt = new Intl.DateTimeFormat(intlLocale, clock({ hour: 'numeric', minute: '2-digit' }));
+const weekdayFmt = new Intl.DateTimeFormat(intlLocale, { weekday: 'long' });
+const monthDayFmt = new Intl.DateTimeFormat(intlLocale, { month: 'short', day: 'numeric' });
+const fullDateFmt = new Intl.DateTimeFormat(intlLocale, { month: 'short', day: 'numeric', year: 'numeric' });
 const longFmt = new Intl.DateTimeFormat(
-  undefined,
+  intlLocale,
   clock({
     weekday: 'long',
     month: 'long',
@@ -59,7 +60,7 @@ export function smartDate(ts: number): string {
   const d = new Date(ts * 1000);
   let out: string;
   if (ts >= today) out = timeFmt.format(d);
-  else if (ts >= today - 86400) out = 'Yesterday';
+  else if (ts >= today - 86400) out = t('list.yesterday');
   else if (ts >= today - 6 * 86400) out = weekdayFmt.format(d);
   else if (d.getFullYear() === new Date(today * 1000).getFullYear()) out = monthDayFmt.format(d);
   else out = fullDateFmt.format(d);
@@ -74,7 +75,7 @@ export function longDate(ts: number): string {
 
 // ------------------------------------------------------------- numbers / sizes
 
-const numFmt = new Intl.NumberFormat();
+const numFmt = new Intl.NumberFormat(intlLocale);
 export const fmtNum = (n: number) => numFmt.format(n);
 
 export function fmtSize(bytes: number): string {

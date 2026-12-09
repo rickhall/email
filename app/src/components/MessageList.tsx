@@ -14,10 +14,10 @@ import {
   removeRows,
   startsGroup,
   startsThrough,
-  sizeRangeLabel,
   type Group,
   type Period,
 } from '../lib/listGroups';
+import { GROUP_NAMES, intlLocale, sizeGroup, sizeGroupOf } from '../lib/groupNames';
 import { highlightParts, highlightRegex, parseQuery } from '../lib/query';
 import {
   accounts,
@@ -576,7 +576,7 @@ export function MessageList(props: {
   function refreshGroups() {
     const g = ++groupsGen;
     const by = sortNow();
-    periods = by === 'received' ? datePeriods(new Date(), FIRST_DAY) : [];
+    periods = by === 'received' ? datePeriods(new Date(), GROUP_NAMES, FIRST_DAY, intlLocale) : [];
     // Search results are grouped too, by the search's own counts.
     const sp = search ? untrack(applied) : undefined;
     const counts = sp
@@ -590,8 +590,8 @@ export function MessageList(props: {
         if (g !== groupsGen) return;
         const named =
           by === 'received'
-            ? labelDateCounts(periods, res.map((r) => r.count))
-            : res.map((r) => ({ label: r.label || (by === 'from' ? '(no sender)' : '(no recipients)'), count: r.count }));
+            ? labelDateCounts(periods, res.map((r) => r.count), GROUP_NAMES.older)
+            : res.map((r) => ({ label: by === 'size' && r.label ? sizeGroup(r.label) : r.label || (by === 'from' ? '(no sender)' : '(no recipients)'), count: r.count }));
         applyGroups(layoutGroups(named));
       })
       .catch((e) => console.error(search ? 'search_groups' : 'list_groups', e));
@@ -600,8 +600,8 @@ export function MessageList(props: {
   function groupLabel(it: Item): string | undefined {
     const sort = sortNow();
     if (sort === 'from') return (it as MessageSummary).fromName || (it as MessageSummary).fromAddr;
-    if (sort === 'size') return sizeRangeLabel((it as MessageSummary).size ?? 0);
-    if (sort === 'received') return periods.find((p) => it.date >= p.from)?.label ?? 'Older';
+    if (sort === 'size') return sizeGroupOf((it as MessageSummary).size ?? 0);
+    if (sort === 'received') return periods.find((p) => it.date >= p.from)?.label ?? GROUP_NAMES.older;
     return undefined;
   }
 

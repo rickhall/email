@@ -1,7 +1,19 @@
 // The folder list's groups: by date, periods like Outlook's (Today, Yesterday, the other days of
 // this week by name, Last week, Two and Three weeks ago, then months of this year, then years);
 // by sender or recipient, one per person (named by the core). Also where each group starts in
-// the list, for the headers drawn above those rows. Import-free, for the unit tests.
+// the list, for the headers drawn above those rows. Import-free, for the unit tests: the
+// groups' names come in (`GroupNames`, from the catalog: lib/groupNames.ts).
+
+/** The groups' names, in the window's language (`list.groups` in the catalog). */
+export interface GroupNames {
+  today: string;
+  yesterday: string;
+  lastWeek: string;
+  twoWeeksAgo: string;
+  threeWeeksAgo: string;
+  older: string;
+  size: Record<SizeRange, string>;
+}
 
 export interface Period {
   label: string;
@@ -13,9 +25,11 @@ export interface Period {
  * Periods of a list sorted newest first, newest first: each starts at `from`; anything older
  * than the last is "Older". `firstDay`: the week's first day (0 Sunday, 1 Monday).
  */
-export function datePeriods(now: Date, firstDay = 1, locale?: string): Period[] {
+export function datePeriods(now: Date, names: GroupNames, firstDay = 1, locale?: string): Period[] {
   const weekday = new Intl.DateTimeFormat(locale, { weekday: 'long' });
   const month = new Intl.DateTimeFormat(locale, { month: 'long' });
+  // A heading starts with a capital, in languages that write weekdays and months in lowercase too.
+  const heading = (name: string) => name.charAt(0).toLocaleUpperCase(locale) + name.slice(1);
   const at = (y: number, m: number, d: number) => new Date(y, m, d).getTime() / 1000;
   const y = now.getFullYear();
   const today = at(y, now.getMonth(), now.getDate());
@@ -25,21 +39,21 @@ export function datePeriods(now: Date, firstDay = 1, locale?: string): Period[] 
     const last = out[out.length - 1];
     if (!last || from < last.from) out.push({ label, from });
   };
-  add('Today', today);
+  add(names.today, today);
   const dayBack = (n: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n);
-  add('Yesterday', dayBack(1).getTime() / 1000);
+  add(names.yesterday, dayBack(1).getTime() / 1000);
   const back = (now.getDay() - firstDay + 7) % 7; // days since the week began
-  for (let n = 2; n <= back; n++) add(weekday.format(dayBack(n)), dayBack(n).getTime() / 1000);
+  for (let n = 2; n <= back; n++) add(heading(weekday.format(dayBack(n))), dayBack(n).getTime() / 1000);
   const weekStart = dayBack(back);
   const weeksBack = (w: number) =>
     new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 7 * w).getTime() / 1000;
-  add('Last week', weeksBack(1));
-  add('Two weeks ago', weeksBack(2));
-  add('Three weeks ago', weeksBack(3));
+  add(names.lastWeek, weeksBack(1));
+  add(names.twoWeeksAgo, weeksBack(2));
+  add(names.threeWeeksAgo, weeksBack(3));
   // Then this year's months, back to January (a month partly in the weeks above is the rest
   // of it); early in January the weeks reach into last year, which the years below take on.
   const d = new Date((out[out.length - 1]!.from - 1) * 1000);
-  for (let m = d.getMonth(); d.getFullYear() === y && m >= 0; m--) add(month.format(new Date(y, m, 1)), at(y, m, 1));
+  for (let m = d.getMonth(); d.getFullYear() === y && m >= 0; m--) add(heading(month.format(new Date(y, m, 1))), at(y, m, 1));
   // Then years.
   for (let yr = y - 1; yr >= 1995; yr--) add(String(yr), at(yr, 0, 1));
   return out;
@@ -67,9 +81,9 @@ export function layoutGroups(groups: { label: string; count: number }[]): Group[
   return out;
 }
 
-/** Labels for the core's date counts (one per period, then "Older"). */
-export function labelDateCounts(periods: Period[], counts: number[]): { label: string; count: number }[] {
-  return counts.map((count, i) => ({ label: periods[i]?.label ?? 'Older', count }));
+/** Labels for the core's date counts (one per period, then `older`). */
+export function labelDateCounts(periods: Period[], counts: number[], older: string): { label: string; count: number }[] {
+  return counts.map((count, i) => ({ label: periods[i]?.label ?? older, count }));
 }
 
 /** How many groups start at or before row `i` (so: the index of row i's group, plus one). */
@@ -115,16 +129,25 @@ export function insertRow(groups: Group[], index: number, label?: string): Group
   return layoutGroups(groups.map((g, j) => ({ label: g.label, count: g.count + (j === k ? 1 : 0) })));
 }
 
-/** Size ranges when sorted by size, largest first: (smallest size in it, label). The core's
- *  (sort.rs SIZE_RANGES): its groups come labelled; this places a row put back by undo. */
-export const SIZE_RANGES: [number, string][] = [
-  [10 * 2 ** 20, 'Huge (over 10 MB)'],
-  [5 * 2 ** 20, 'Very large (5–10 MB)'],
-  [2 ** 20, 'Large (1–5 MB)'],
-  [100 * 2 ** 10, 'Medium (100 KB–1 MB)'],
-  [25 * 2 ** 10, 'Small (25–100 KB)'],
-  [0, 'Tiny (under 25 KB)'],
-];
+/** Size ranges when sorted by size, largest first: (smallest size in it, the core's label, its
+ *  name's key in `GroupNames.size`). The core's (sort.rs SIZE_RANGES): its groups come labeled,
+ *  in English, which tells them apart; they're shown by their names (`sizeGroupName`). This
+ *  also places a row put back by undo. */
+export const SIZE_RANGES = [
+  [10 * 2 ** 20, 'Huge (over 10 MB)', 'huge'],
+  [5 * 2 ** 20, 'Very large (5–10 MB)', 'veryLarge'],
+  [2 ** 20, 'Large (1–5 MB)', 'large'],
+  [100 * 2 ** 10, 'Medium (100 KB–1 MB)', 'medium'],
+  [25 * 2 ** 10, 'Small (25–100 KB)', 'small'],
+  [0, 'Tiny (under 25 KB)', 'tiny'],
+] as const;
+export type SizeRange = (typeof SIZE_RANGES)[number][2];
+/** The core's label for the range `size` is in. */
 export function sizeRangeLabel(size: number): string {
   return (SIZE_RANGES.find(([min]) => size >= min) ?? SIZE_RANGES[SIZE_RANGES.length - 1]!)[1];
+}
+/** A size group's name, from the core's label (a label it doesn't know: as it is). */
+export function sizeGroupName(label: string, names: GroupNames): string {
+  const range = SIZE_RANGES.find(([, l]) => l === label);
+  return range ? names.size[range[2]] : label;
 }

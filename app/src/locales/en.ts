@@ -6,6 +6,9 @@ export const en = {
   common: {
     close: 'Close',
     cancel: 'Cancel',
+    undo: 'Undo',
+    /** In a subject's place. */
+    noSubject: '(no subject)',
   },
   settingsTransfer: {
     /** The message's subject, and the bar above it. */
@@ -277,9 +280,281 @@ export const en = {
       open: 'Open',
     },
   },
-  /** Keyboard shortcuts (the sheet, Settings › Keyboard). */
+  /** The sidebar: Favorites and the accounts' folders (its sync status is `sync`). */
+  sidebar: {
+    mailboxes: 'Mailboxes',
+    contacts: 'Contacts',
+    mail: 'Mail',
+    addressBook: 'Address book',
+    collapse: 'Collapse sidebar',
+    keepOpen: 'Keep sidebar open',
+    favorites: 'Favorites',
+    /** In a favorite's and an account's tooltip; {keys} is ⌥+↑/↓ (Alt+↑/↓ elsewhere). */
+    dragToReorder: 'Drag (or {keys}) to reorder',
+    /** A saved search's tooltip: what it finds now. */
+    nothingMatches: 'Nothing matches now',
+    matches: { one: '{count} message', other: '{count} messages' },
+    matchesUnread: { one: '{count} message, {unread} unread', other: '{count} messages, {unread} unread' },
+    /** Beside an account's name. */
+    connectionLimit: 'Connection limit reached · retrying',
+  },
+  /** The sync status at the foot of the sidebar (and the rail), and its popover. */
+  sync: {
+    connecting: 'Connecting…',
+    updatingFolder: 'Updating {folder}…',
+    updatingFolders: 'Updating folders…',
+    syncing: 'Syncing…',
+    syncingProgress: 'Syncing {done} / {total}',
+    downloading: 'Downloading…',
+    downloadingProgress: 'Downloading {done} / {total}',
+    error: 'Sync error',
+    signInNeeded: 'Sign-in needed',
+    passwordNeeded: 'Password needed',
+    limited: 'Connection limit · retrying',
+    reconnecting: 'Reconnecting…',
+    upToDate: 'Up to date',
+    /** Beside "Sign-in needed": opens the sign-in. */
+    fix: 'Fix…',
+    changesToSend: { one: '{count} change to send', other: '{count} changes to send' },
+    /** The summary, for all accounts. */
+    needAttention: { one: '{count} account needs attention', other: '{count} accounts need attention' },
+    atLimit: { one: 'Connection limit · retrying', other: '{count} accounts at connection limit' },
+    updating: 'Updating…',
+    allUpToDate: 'All accounts up to date',
+    syncingAccounts: { other: 'Syncing {count} accounts · {done} / {total}' },
+    status: 'Sync status: {status}',
+    popover: 'Account sync status',
+    /** Stops the export under way. */
+    stop: 'Stop',
+    version: 'Email {version}',
+    updateReady: 'Email {version} is downloaded: restart to use it',
+    restart: 'Restart to update',
+    checkMail: 'Check for new mail',
+  },
+  /** The message list. */
+  list: {
+    /** A message's date, the day before today (other days are a time, a weekday or a date). */
+    yesterday: 'Yesterday',
+    /** The groups' names, sorted by date (the other days of this week, the months and the years
+     *  are named by the system) and by size (the core names those in English: lib/groupNames.ts). */
+    groups: {
+      today: 'Today',
+      yesterday: 'Yesterday',
+      lastWeek: 'Last week',
+      twoWeeksAgo: 'Two weeks ago',
+      threeWeeksAgo: 'Three weeks ago',
+      older: 'Older',
+      size: {
+        huge: 'Huge (over 10 MB)',
+        veryLarge: 'Very large (5–10 MB)',
+        large: 'Large (1–5 MB)',
+        medium: 'Medium (100 KB–1 MB)',
+        small: 'Small (25–100 KB)',
+        tiny: 'Tiny (under 25 KB)',
+      },
+    },
+  },
+  /** In the reader's place while several messages are selected. */
+  multiPane: {
+    label: 'Several selected',
+    messages: { one: '{count} message selected', other: '{count} messages selected' },
+    conversations: { one: '{count} conversation selected', other: '{count} conversations selected' },
+    /** With conversations selected, before their size. */
+    messagesIn: { one: '{count} message · ', other: '{count} messages · ' },
+    /** {esc} is the Esc key; {mod} is ⌘ (Ctrl elsewhere). */
+    hint: 'The buttons above act on all of them. {esc} or a click on one row picks just that one; {mod}-click adds or takes away one, ⇧-click a range, {mod}A all.',
+    /** After the first subjects listed. */
+    more: '…and {count} more',
+    clear: 'Clear selection',
+  },
+  /** The sender panel: everything from the sender of the message on screen. */
+  senderPane: {
+    label: 'Messages from this sender',
+    sender: 'Sender',
+    addToContacts: '+ Add to contacts',
+    inContacts: 'In contacts',
+    openInAddressBook: 'Open in the address book',
+    close: 'Close sender panel',
+    empty: 'Select a message to see everything from its sender.',
+    messages: { one: '{count} message', other: '{count} messages' },
+    picked: '{picked} of {total} selected',
+    selectAll: 'Select all',
+    /** All of them, more than the panel has loaded. */
+    selectAllCount: 'Select all {count}',
+    forward: 'Forward as attachments',
+    markRead: 'Mark read',
+    moveTo: 'Move to…',
+    moveToFolder: 'Move to folder',
+    archive: 'Archive',
+    delete: 'Delete',
+    showMore: 'Show more ({count} older)',
+    deleteConfirm: { one: 'Delete {count} message from {name}?', other: 'Delete {count} messages from {name}?' },
+    deleteButton: { one: 'Delete {count} message', other: 'Delete {count} messages' },
+    alreadyIn: 'Already in {folder}',
+    /** What was done, in a toast. */
+    deleted: { one: 'Deleted {count} message', other: 'Deleted {count} messages' },
+    archived: { one: 'Archived {count} message', other: 'Archived {count} messages' },
+    spam: { one: 'Marked as spam', other: 'Marked {count} messages as spam' },
+    moved: { one: 'Moved {count} message to {folder}', other: 'Moved {count} messages to {folder}' },
+    /** After `moved`. */
+    alreadyThere: { one: ' ({count} already there)', other: ' ({count} already there)' },
+  },
+  /** View options: the menu behind the sliders over the list. */
+  viewMenu: {
+    label: 'View options',
+    sortBy: 'Sort by',
+    sorts: {
+      received: { label: 'Received', title: 'Newest first, grouped by day, week and month' },
+      from: { label: 'From', title: 'By sender, A to Z, grouped by sender' },
+      to: { label: 'To', title: 'By recipient, A to Z, grouped by recipient' },
+      size: { label: 'Size', title: 'Largest first, grouped by size' },
+    },
+    /** {alt} is ⌥ (Alt elsewhere). */
+    altClick: '{alt}-click',
+    collapseAll: 'Collapse all groups',
+    /** {click} is `altClick`. */
+    collapseAllTitle: "Show only the group headers (or {click} an open group's arrow)",
+    expandAll: 'Expand all groups',
+    expandAllTitle: "Show every group's messages (or {click} a collapsed group's arrow)",
+    senderPictures: 'Sender pictures',
+    senderPicturesTitle: "The sender's logo or website icon beside each message (looked up once per domain)",
+    show: 'Show',
+    readAndUnread: 'Read and unread',
+    readOnly: 'Read only',
+    unreadOnly: 'Unread only',
+    starredOnly: 'Starred only',
+    attachmentsOnly: 'With attachments only',
+    showAll: 'Show all',
+    threaded: 'Group by conversation',
+    threadedOff: 'Conversations are sorted by date: sort by Received to group them',
+    /** Why the conversation choices are off while searching. */
+    searchOrder: 'Search results are single messages',
+    conversationsShow: 'Conversations show',
+    thisFolder: 'This folder',
+    allMail: 'All mail',
+    includeTrash: 'Include Trash',
+    includeTrashTitle: 'Also show messages from conversations that are in Trash or Spam',
+    senderPanel: 'Sender panel',
+    senderPanelTitle: 'Everything from the sender of the message on screen, to clear out at once',
+    shortcuts: 'Keyboard shortcuts',
+    settings: 'Settings…',
+    quit: 'Quit',
+  },
+  /** Search options: the menu behind the funnel after the search field. */
+  searchOptions: {
+    label: 'Search options',
+    /** The funnel's tooltip: where a search looks ({scope}), then `someFields`, `headersToo`. */
+    title: 'Search options: {scope}',
+    someFields: ', some fields',
+    headersToo: ', headers',
+    searchIn: 'Search in',
+    allAccounts: 'All accounts',
+    allAccountsTitle: "Every account's mail",
+    allFolders: 'All folders',
+    allFoldersTitle: "This account's folders",
+    thisFolder: 'This folder',
+    thisFolderTitle: 'Only this folder',
+    /** After `allAccounts` or `allFolders`, while Trash and Spam are searched too. */
+    withTrash: ' · with Trash and Spam',
+    trash: 'Trash and Spam',
+    trashTitle: "Also find what's only in Trash or Spam (a search of one folder always looks through all of it)",
+    matchIn: 'Match in',
+    everything: 'Everything',
+    everythingTitle: 'Look for plain words in all of these but the headers (again: in none, to tick one or two)',
+    fields: {
+      subject: 'Subject',
+      sender: 'Sender',
+      recipients: 'Recipients',
+      body: 'Text',
+      attachments: 'Attachments',
+      headers: 'Headers',
+    },
+    /** With most fields ticked, those that aren't. */
+    allBut: 'All but {fields}',
+    andHeaders: '{fields}, Headers',
+    nothing: 'Nothing',
+    /** {field} is a field's name in lower case; {alt} is ⌥ (Alt elsewhere). */
+    fieldTitle: 'Match plain words in {field} · {alt}-click: only {field}',
+    headersTitle: "Also match plain words in the headers, as X-Mailer or a calendar's (not signatures or servers' trail) · {alt}-click: only the headers",
+    /** The search field's, before typing: {where} is the folder, or `allFolders`… in lower case;
+     *  {fields} what's matched, in lower case. */
+    placeholder: 'Search {where} · {fields}',
+  },
+  /** Keyboard shortcuts (the sheet, Settings › Keyboard): sections, then each command. */
   shortcuts: {
+    sections: {
+      navigation: 'Navigation',
+      conversation: 'Conversation',
+      messages: 'Messages',
+      tags: 'Tags',
+      view: 'View',
+      search: 'Search',
+      attachments: 'Attachments',
+    },
+    next: 'Next message',
+    prev: 'Previous message',
+    nextUnread: 'Next unread message',
+    prevUnread: 'Previous unread message',
+    open: 'Move focus to message',
+    first: 'First message',
+    last: 'Last message',
+    pageUp: 'Page up',
+    pageDown: 'Page down',
+    parent: 'Parent folder',
+    goto: 'Go to folder…',
+    /** The rail: the narrow strip of folder icons the sidebar folds into. */
+    rail: 'Sidebar ↔ rail',
+    flyout: 'All folders (rail)',
+    escape: 'Close popup / back to the list',
+    msgHead: 'Onto the message in view (from the reader)',
+    msgStep: 'Previous / next message (on a message)',
+    msgToggle: 'Expand / collapse it',
+    msgBack: 'Back to scrolling the reader (on a message)',
+    expandAll: 'Expand / collapse all messages',
+    compose: 'New message',
+    reply: 'Reply',
+    replyAll: 'Reply all',
+    forward: 'Forward',
+    archive: 'Archive',
+    delete: 'Delete',
+    move: 'Move to…',
+    spam: 'Spam / not spam',
+    unread: 'Mark read / unread',
+    star: 'Star / unstar',
+    snooze: 'Snooze (remind me later)…',
+    undo: 'Undo',
+    markAllRead: 'Mark everything in the folder read',
+    tagMenu: 'Tags…',
+    tagN: 'Toggle the tag in that position',
+    tagClear: 'Remove all tags',
+    threaded: 'Group by conversation',
+    sender: 'Messages from this sender (side panel)',
+    contacts: 'Address book',
+    source: 'Message source',
+    scope: 'Conversations: this folder / all mail',
+    checkMail: 'Check for new mail',
+    shortcuts: 'Keyboard shortcuts',
+    settings: 'Settings',
     minimize: 'Minimize the window',
+    quit: 'Quit',
+    search: 'Focus search',
+    searchHelp: 'Search help (in an empty search field)',
+    searchClear: 'Clear search',
+    find: 'Find in the message (Enter / Shift+Enter: next / previous)',
+    attOpen: 'Open',
+    attSave: 'Save to Downloads',
+    attSaveAll: 'Save all',
+    /** A key's name on its keycap. */
+    keys: {
+      space: 'Space',
+    },
+    /** Why a key pressed in Settings › Keyboard can't be added. */
+    record: {
+      /** {mod} is ⌘ (Ctrl elsewhere). */
+      useOne: 'Use a single key, or one with {mod}',
+      reserved: '{keys} is reserved',
+      cantUse: "{key} can't be used",
+    },
   },
   /** An account's Notifications tab (Settings › Accounts › its page). */
   accountNotifications: {

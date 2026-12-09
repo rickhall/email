@@ -22,6 +22,7 @@ import { platform } from '../lib/platform';
 import { placeNear, useDismiss } from './Actions';
 import type { SearchField } from '../api';
 import { CheckIcon, FunnelIcon } from './Icons';
+import { t } from '../locales';
 
 // The search options, in one menu behind an icon after the search field: where to look (All
 // accounts, All folders, the current folder; with Trash and Spam or not), what plain words are matched in (Match in: any
@@ -36,31 +37,34 @@ const ALT = platform === 'macos' ? '⌥' : 'Alt';
 
 const multi = () => (accounts()?.length ?? 0) > 1;
 const scope = (): SearchScope => (searchScopeNow() === 'accounts' && !multi() ? 'all' : searchScopeNow());
-const folderName = () => folderById(activeSearchView()?.folderId ?? selectedFolderId())?.displayName ?? 'This folder';
+const folderName = () => folderById(activeSearchView()?.folderId ?? selectedFolderId())?.displayName ?? t('searchOptions.thisFolder');
 /** The fields plain words are matched in now (a saved search's own, else as chosen). */
 const fieldsShown = (): SearchField[] => searchFieldsNow() ?? ALL_SEARCH_FIELDS;
 /** Where a search looks: "All folders", with " · with Trash and Spam" while they're in (a
  *  folder's search has all of its own, so it doesn't say). */
 export const scopeLabel = () =>
-  (scope() === 'accounts' ? 'All accounts' : scope() === 'all' ? 'All folders' : folderName()) +
-  (scope() !== 'folder' && searchTrashNow() ? ' · with Trash and Spam' : '');
+  (scope() === 'accounts' ? t('searchOptions.allAccounts') : scope() === 'all' ? t('searchOptions.allFolders') : folderName()) +
+  (scope() !== 'folder' && searchTrashNow() ? t('searchOptions.withTrash') : '');
 const allFields = () => ALL_SEARCH_FIELDS.every((f) => fieldsShown().includes(f));
 /** Match in › Headers is ticked: a saved search's own, while one is open. */
 const headersShown = () => (searchFieldsNow() ?? []).includes('headers');
 /** The fields that stay ticked when Headers is ticked or unticked (a saved search's become the
  *  search's, as ticking another box does). */
 const fieldsBesideHeaders = () => fieldsShown().filter((f) => f !== 'headers');
+/** A field's name (Subject, Sender…). */
+const fieldName = (f: SearchField): string => t(`searchOptions.fields.${f}`);
 /** What plain words are matched in: "Everything", the fields ticked ("Subject, Sender"), or
  *  with most of them ticked, those that aren't ("All but Text"); "Nothing". */
 export const fieldsLabel = (): string => {
-  const on = SEARCH_FIELDS.filter((f) => fieldsShown().includes(f.field)).map((f) => f.label);
-  const off = SEARCH_FIELDS.filter((f) => !fieldsShown().includes(f.field)).map((f) => f.label);
-  const fields = !off.length ? 'Everything' : !on.length ? '' : on.length > off.length ? `All but ${off.join(', ')}` : on.join(', ');
-  if (headersShown()) return fields ? `${fields}, Headers` : 'Headers';
-  return fields || 'Nothing';
+  const on = SEARCH_FIELDS.filter((f) => fieldsShown().includes(f.field)).map((f) => fieldName(f.field));
+  const off = SEARCH_FIELDS.filter((f) => !fieldsShown().includes(f.field)).map((f) => fieldName(f.field));
+  const fields = !off.length ? t('searchOptions.everything') : !on.length ? '' : on.length > off.length ? t('searchOptions.allBut', { fields: off.join(', ') }) : on.join(', ');
+  if (headersShown()) return fields ? t('searchOptions.andHeaders', { fields }) : fieldName('headers');
+  return fields || t('searchOptions.nothing');
 };
 /** The search field's placeholder: what a search will look through, before typing. */
-export const searchPlaceholder = () => `Search ${scope() === 'folder' ? folderName() : scopeLabel().toLowerCase()} · ${fieldsLabel().toLowerCase()}`;
+export const searchPlaceholder = () =>
+  t('searchOptions.placeholder', { where: scope() === 'folder' ? folderName() : scopeLabel().toLowerCase(), fields: fieldsLabel().toLowerCase() });
 /** Match in isn't the usual (Everything, no headers): the funnel is accent-colored (the line
  *  over the results and the placeholder say how). */
 const narrowed = () => !allFields() || headersShown();
@@ -72,10 +76,10 @@ export function SearchOptions() {
       <button
         class="icon-btn search-opts"
         classList={{ 'menu-target': !!anchor(), narrowed: narrowed() }}
-        aria-label="Search options"
+        aria-label={t('searchOptions.label')}
         aria-haspopup="menu"
         aria-expanded={!!anchor()}
-        title={`Search options: ${scopeLabel()}${allFields() ? '' : ', some fields'}${headersShown() ? ', headers' : ''}`}
+        title={t('searchOptions.title', { scope: scopeLabel() }) + (allFields() ? '' : t('searchOptions.someFields')) + (headersShown() ? t('searchOptions.headersToo') : '')}
         onClick={(e) => setAnchor(anchor() ? null : e.currentTarget)}
       >
         <FunnelIcon />
@@ -140,7 +144,7 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
         ref={el}
         class="view-menu match-menu search-opts-menu"
         role="menu"
-        aria-label="Search options"
+        aria-label={t('searchOptions.label')}
         style={{ left: `${pos().left}px`, top: `${pos().top}px`, right: 'auto', width: `${MENU_W}px` }}
         onKeyDown={(e) => {
           e.stopPropagation();
@@ -155,30 +159,30 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
           }
         }}
       >
-        <div class="vm-section">Search in</div>
-        <Show when={multi()}>{radio('accounts', 'All accounts', "Every account's mail")}</Show>
-        {radio('all', 'All folders', "This account's folders")}
-        {radio('folder', folderName, 'Only this folder')}
+        <div class="vm-section">{t('searchOptions.searchIn')}</div>
+        <Show when={multi()}>{radio('accounts', t('searchOptions.allAccounts'), t('searchOptions.allAccountsTitle'))}</Show>
+        {radio('all', t('searchOptions.allFolders'), t('searchOptions.allFoldersTitle'))}
+        {radio('folder', folderName, t('searchOptions.thisFolderTitle'))}
         {/* A folder's search has all of its own: only every folder's leaves these out. */}
         {check(
           searchTrash,
-          'Trash and Spam',
-          "Also find what's only in Trash or Spam (a search of one folder always looks through all of it)",
+          t('searchOptions.trash'),
+          t('searchOptions.trashTitle'),
           () => setSearchTrash(!searchTrash()),
           () => scope() === 'folder',
         )}
         <div class="vm-sep" />
-        <div class="vm-section">Match in</div>
+        <div class="vm-section">{t('searchOptions.matchIn')}</div>
         {/* The usual five: Headers is asked for on its own (it stays as it is). */}
-        {check(allFields, 'Everything', 'Look for plain words in all of these but the headers (again: in none, to tick one or two)', () =>
+        {check(allFields, t('searchOptions.everything'), t('searchOptions.everythingTitle'), () =>
           setSearchFields(allFields() ? [] : ALL_SEARCH_FIELDS),
         )}
         <For each={SEARCH_FIELDS}>
           {(f) =>
             check(
               () => fieldsShown().includes(f.field),
-              f.label,
-              `Match plain words in ${f.label.toLowerCase()} · ${ALT}-click: only ${f.label.toLowerCase()}`,
+              fieldName(f.field),
+              t('searchOptions.fieldTitle', { field: fieldName(f.field).toLowerCase(), alt: ALT }),
               (e) => {
                 if (e.altKey) setSearchHeaders(false);
                 toggleSearchField(f.field, e.altKey);
@@ -188,8 +192,8 @@ function OptionsMenu(props: { anchor: HTMLElement; onClose: (refocus: boolean) =
         </For>
         {check(
           headersShown,
-          'Headers',
-          `Also match plain words in the headers, as X-Mailer or a calendar's (not signatures or servers' trail) · ${ALT}-click: only the headers`,
+          fieldName('headers'),
+          t('searchOptions.headersTitle', { alt: ALT }),
           (e) => {
             const on = !headersShown();
             setSearchFields(e.altKey ? [] : fieldsBesideHeaders());
