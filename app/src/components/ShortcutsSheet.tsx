@@ -3,6 +3,7 @@ import { allKeys, COMMANDS, label } from '../lib/shortcuts';
 import { openSettings } from './Settings';
 import { CloseIcon } from './Icons';
 import { Modal } from './Modal';
+import { t } from '../locales';
 
 const [open, setOpen] = createSignal(false);
 let returnFocus: HTMLElement | null = null;
@@ -46,10 +47,10 @@ function Sheet() {
     }
   };
   return (
-    <Modal label="Keyboard shortcuts" class="shortcuts-sheet" ref={(el) => (card = el)} onClose={close} onKeyDown={onKeyDown}>
+    <Modal label={t('shortcutsSheet.title')} class="shortcuts-sheet" ref={(el) => (card = el)} onClose={close} onKeyDown={onKeyDown}>
       <div class="modal-head">
-        <h2>Keyboard shortcuts</h2>
-        <button class="icon-btn" onClick={close} aria-label="Close">
+        <h2>{t('shortcutsSheet.title')}</h2>
+        <button class="icon-btn" onClick={close} aria-label={t('common.close')}>
           <CloseIcon />
         </button>
       </div>
@@ -92,7 +93,7 @@ function Sheet() {
             queueMicrotask(() => openSettings('keyboard'));
           }}
         >
-          Customize…
+          {t('shortcutsSheet.customize')}
         </button>
       </div>
     </Modal>

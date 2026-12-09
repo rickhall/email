@@ -480,6 +480,337 @@ export const en = {
      *  {fields} what's matched, in lower case. */
     placeholder: 'Search {where} · {fields}',
   },
+  /** The message list: its header, rows, groups and what it says when empty. */
+  messageList: {
+    /** For screen readers; {folder} is the folder's name. */
+    label: 'Messages',
+    searchLabel: 'Search results',
+    folderLabel: '{folder} messages',
+    snoozedUntil: 'Snoozed until {when}',
+    /** In the date's place, for our own outgoing mail. */
+    notSent: 'Not sent',
+    sending: 'Sending…',
+    /** Before the recipients, in the sender's place (Sent, Drafts). */
+    to: 'To:',
+    /** The user, among a conversation's people. */
+    me: 'me',
+    noSender: '(no sender)',
+    noRecipients: '(no recipients)',
+    /** Under the search field: where it looks ({scope}), what it matches in ({fields}). */
+    scope: '{scope} · Match in: {fields}',
+    scopeTitle: '{scope} · Match in: {fields} (change in Search options, the funnel beside the search field)',
+    searching: 'Searching…',
+    nothingTicked: 'Nothing ticked in Match in',
+    noResults: 'No results',
+    results: { one: '{count} result', other: '{count} results' },
+    trashLeftOut: '{count} more in Trash and Spam',
+    trashLeftOutTitle: '{count} more found only in Trash or Spam: show them for this search (Search options › Trash and Spam: always)',
+    excludeTrash: 'Exclude Trash and Spam',
+    excludeTrashTitle: "Leave out what's only in Trash or Spam again",
+    /** Over a list View options › Show filters: {filter} is what it shows (`filter`). */
+    showing: 'Showing: {filter}',
+    showAll: 'Show all',
+    showAllResults: 'Show all results',
+    showAllMessages: 'Show all messages',
+    showUnread: 'Show only unread messages',
+    /** The folder's counts, in its header. */
+    messages: { one: '{count} message', other: '{count} messages' },
+    conversations: { one: '{count} conversation', other: '{count} conversations' },
+    /** While they're counted. */
+    conversationsCounting: 'Conversations',
+    unread: '{count} unread',
+    /** What View options › Show keeps, joined by " · ". */
+    filter: {
+      unread: 'Unread',
+      read: 'Read',
+      starred: 'Starred',
+      attachments: 'With attachments',
+    },
+    empty: 'No messages',
+    emptyFolder: 'This folder is empty.',
+    nothingHere: 'Nothing here',
+    /** {filter} is `filter`'s, in lower case. */
+    noneFiltered: 'No {filter} messages in this folder.',
+    nothingToMatch: 'Nothing to match in',
+    tickMatchIn: 'Tick where to look for words in Match in.',
+    searchingAll: 'Searching everything and the headers.',
+    /** {fields}: the fields' names in lower case, joined by `and`. */
+    onlySearching: 'Only searching {fields}.',
+    and: ' and ',
+    showingOnly: 'Showing only: {filter}.',
+    /** Examples of search syntax: {from}, {to}, {subject} and {tag} are the syntax itself. */
+    try: 'Try {from}, {to}, {subject}, {phrase} or {exclude}, {tag}',
+    phrase: '"exact phrase"',
+    exclude: '-exclude',
+    loadFailed: 'Couldn’t load messages',
+    /** Under `loadFailed`, when no reason is given. */
+    couldNotLoad: 'Could not load messages',
+    /** A group's header ({name} is the group's); {click} is View options' `altClick`. */
+    selectGroup: 'Select all {count} in “{name}”',
+    showGroup: 'Show “{name}” ({click}: all groups)',
+    hideGroup: 'Hide “{name}” ({click}: all groups)',
+    showGroupLabel: 'Show {name}',
+    hideGroupLabel: 'Hide {name}',
+    deleteGroup: 'Delete all {count} in “{name}”…',
+    deleteGroupLabel: 'Delete all in {name}',
+    deleteGroupConfirm: { one: 'Delete {count} message in “{name}”?', other: 'Delete {count} messages in “{name}”?' },
+    deleteGroupForever: { one: "Delete {count} message in “{name}” forever? This can't be undone.", other: "Delete {count} messages in “{name}” forever? This can't be undone." },
+    deleteButton: { one: 'Delete {count} message', other: 'Delete {count} messages' },
+    deleteForever: 'Delete forever',
+    /** N or P with nothing unread anywhere. */
+    noUnread: 'No unread messages',
+    /** {key} is N (or P), {where} the next folder with unread mail, {count} its unread. */
+    noMoreUnread: 'No more unread here. {key} again for {where} ({count})',
+    go: 'Go',
+    /** A message opened from elsewhere (a notification) that's no longer there. */
+    gone: 'That message isn’t here anymore: it was moved or deleted, maybe in another app.',
+  },
+  /** The buttons over a message or conversation (and on a conversation's cards), and their toasts. */
+  actions: {
+    toolbar: 'Message actions',
+    reply: 'Reply',
+    replyAll: 'Reply all',
+    forward: 'Forward',
+    forwardAttachments: 'Forward as attachments',
+    /** Over a conversation: what Reply, Reply all and Forward answer. */
+    replyLatest: 'Reply to the latest message (from {name})',
+    replyAllLatest: 'Reply all to the latest message (from {name})',
+    forwardLatest: 'Forward the latest message (from {name})',
+    /** {action} is `reply`, `replyAll` or `forward`. */
+    noMessage: '{action}: no message to answer here',
+    archive: 'Archive',
+    archiveConversation: 'Archive the conversation',
+    delete: 'Delete',
+    deleteConversation: 'Delete the conversation',
+    deleteForever: 'Delete forever',
+    deleteConversationForever: 'Delete the conversation forever',
+    move: 'Move to…',
+    moveConversation: 'Move the conversation to…',
+    spam: 'Spam',
+    spamConversation: 'Mark the conversation as spam',
+    notSpam: 'Not spam',
+    notSpamConversation: 'The conversation isn’t spam',
+    markRead: 'Mark as read',
+    markUnread: 'Mark as unread',
+    star: 'Star',
+    unstar: 'Unstar',
+    snooze: 'Snooze: remind me later…',
+    /** Off: {why} is `graphOff`, `noKeywords` or `noSnoozeDeleted`. */
+    snoozeOff: 'Snooze: {why}',
+    tag: 'Tag',
+    tagsOff: 'Tags: {why}',
+    noKeywords: "This account's mail server doesn't keep tags or snooze times. For a Microsoft account, turn them on in Settings › Accounts.",
+    graphOff: 'not on for this account on this computer (turn it on…)',
+    noSnoozeDeleted: 'Deleted mail and spam can’t be snoozed: move it back first.',
+    /** A card's menu. */
+    more: 'More actions',
+    tagMenu: 'Tag…',
+    snoozeMenu: 'Snooze…',
+    deleteSeveral: { one: 'Delete {count} message?', other: 'Delete {count} messages?' },
+    deleteSeveralButton: { one: 'Delete {count} message', other: 'Delete {count} messages' },
+    deleteForeverConfirm: { one: "Delete {count} message forever? This can't be undone.", other: "Delete {count} messages forever? This can't be undone." },
+    severalAccounts: 'Move to… takes the mail of one account at a time: these are in several. Archive, Delete and Spam work on all of them.',
+    /** Move to…'s list of folders. */
+    picker: {
+      label: 'Move to folder',
+      filter: 'Filter folders',
+      folders: 'Folders',
+      noMatch: 'No matching folder',
+      fromSender: '{count} from this sender here',
+    },
+    /** What was done, in the toast that offers Undo. */
+    done: {
+      archived: { one: 'Archived', other: 'Archived {count} messages' },
+      deleted: { one: 'Deleted', other: 'Deleted {count} messages' },
+      deletedForever: { one: 'Deleted forever', other: 'Deleted {count} messages forever' },
+      spam: { one: 'Marked as spam', other: 'Marked {count} messages as spam' },
+      notSpam: { one: 'Moved to Inbox', other: 'Moved {count} messages to Inbox' },
+      moved: { one: 'Moved to {folder}', other: 'Moved {count} messages to {folder}' },
+      /** In {folder}'s place when its name isn't known. */
+      folder: 'folder',
+      snoozed: { one: 'Snoozed: back {when}', other: 'Snoozed {count} messages: back {when}' },
+      unsnoozed: { one: 'Unsnoozed', other: 'Unsnoozed {count} messages' },
+      generic: 'Done',
+    },
+  },
+  /** A folder's right-click menu (sidebar, rail), an account's and a saved search's, and what they do. */
+  folderMenu: {
+    addFavorite: 'Add to favorites',
+    removeFavorite: 'Remove from favorites',
+    moveUp: 'Move up in favorites',
+    moveDown: 'Move down in favorites',
+    markAllRead: 'Mark all as read',
+    emptyTrash: 'Empty Trash…',
+    emptySpam: 'Empty Spam…',
+    newSubfolder: 'New subfolder…',
+    renameFolder: 'Rename folder…',
+    deleteFolder: 'Delete folder…',
+    newFolder: 'New folder…',
+    rename: 'Rename…',
+    /** Mark all as read, done. */
+    nothingUnread: 'Nothing unread',
+    markedRead: { one: 'Marked {count} message as read', other: 'Marked {count} messages as read' },
+    /** Emptying: {folder} is `trash` or `spam`. */
+    trash: 'Trash',
+    spam: 'Spam',
+    emptyConfirm: { one: "Delete the message in {folder} for good? This can't be undone.", other: "Delete all {count} messages in {folder} for good? This can't be undone." },
+    emptyButton: 'Empty {folder}',
+    alreadyEmpty: '{folder} is already empty',
+    emptied: { one: 'Emptied {folder}: deleted {count} message', other: 'Emptied {folder}: deleted {count} messages' },
+    /** Making a folder, and where it goes. */
+    newFolderTitle: 'New folder',
+    newSubfolderTitle: 'New subfolder',
+    inFolder: 'In “{name}”.',
+    inAccount: 'In {name}.',
+    thisAccount: 'this account',
+    name: 'Name',
+    create: 'Create',
+    renameFolderTitle: 'Rename folder',
+    renameButton: 'Rename',
+    /** Deleting a folder: into Trash, with its mail. */
+    movingToTrash: 'Moving “{name}” to Trash…',
+    mailMovedToTrash: 'Moved the mail in “{name}” to Trash',
+    movedToTrash: 'Moved “{name}” to Trash',
+    /** Or for good, asked first. */
+    deleteConfirm: 'Delete the folder “{name}”?',
+    deleteConfirmForGood: 'Delete the folder “{name}” for good?',
+    deleteWithSubfolders: { one: 'Delete the folder “{name}” and the {count} folder in it?', other: 'Delete the folder “{name}” and the {count} folders in it?' },
+    deleteWithSubfoldersForGood: { one: 'Delete the folder “{name}” and the {count} folder in it for good?', other: 'Delete the folder “{name}” and the {count} folders in it for good?' },
+    /** After the question: what becomes of its mail. */
+    mailLosesLabel: { one: 'The {count} message in it loses this label and stays in All Mail.', other: 'The {count} messages in it lose this label and stay in All Mail.' },
+    mailDeleted: { one: 'The message in it will be deleted from the server for good.', other: 'All {count} messages in it will be deleted from the server for good.' },
+    mailDeletedNoTrash: { one: 'The message in it will be deleted from the server for good (this account has no Trash).', other: 'All {count} messages in it will be deleted from the server for good (this account has no Trash).' },
+    delete: 'Delete',
+    deleting: 'Deleting “{name}”…',
+    deleted: 'Deleted “{name}”',
+    /** A saved search's. */
+    renameSearchTitle: 'Rename saved search',
+    searchNameTaken: 'Another saved search is called “{name}”. Choose another name, or remove that one first.',
+  },
+  /** Snooze's menu: when the message comes back. */
+  snooze: {
+    laterToday: 'Later today',
+    thisEvening: 'This evening',
+    tomorrow: 'Tomorrow',
+    thisWeekend: 'This weekend',
+    nextWeek: 'Next week',
+    remindMe: 'Remind me',
+    remindMeTitle: 'At that time it comes back unread at the top of the Inbox',
+    unsnooze: 'Unsnooze',
+    setFor: 'set for {when}',
+    /** A day and time of one's own. */
+    previousMonth: 'Previous month',
+    nextMonth: 'Next month',
+    day: 'Day',
+    time: 'Time (↑/↓ to change)',
+    timeTitle: 'Type a time (9, 2pm, 14:15) or use ↑/↓',
+    snooze: 'Snooze',
+    notATime: 'Not a time: try 9, 2pm or 14:15',
+    passed: 'That time has passed',
+    /** The day and time chosen. */
+    dayAt: '{day} at {time}',
+  },
+  /** The ☆ in the search results' header: a search into Favorites. */
+  saveSearch: {
+    add: 'Add search to favorites',
+    remove: 'Remove search from favorites',
+    title: 'Add to favorites',
+    text: 'This search goes in Favorites, and looks where it looks now and matches what it matches now.',
+    name: 'Name',
+    ok: 'Add',
+    needsName: 'A saved search needs a name.',
+    /** Saved under a name another has. */
+    replace: "There's already a saved search called “{name}” ({query}). Replace it with this search? It keeps its place in Favorites.",
+    replaceButton: 'Replace',
+    /** Where a saved search looks, in its tooltip. */
+    allAccounts: 'All accounts',
+  },
+  /** The folder's name over the list, and the Go to folder box it opens. */
+  folderSwitcher: {
+    goTo: 'Go to {folder}',
+    switch: 'Switch folder',
+    /** {keys} is its shortcut. */
+    switchKeys: 'Switch folder ({keys})',
+    placeholder: 'Go to folder…',
+    filter: 'Filter folders',
+    folders: 'Folders',
+    noMatch: 'No matching folder',
+  },
+  /** The search field over the list, and its help. {keys} is a shortcut. */
+  searchBar: {
+    field: 'Search messages',
+    help: 'Search help',
+    helpKeys: 'Search help ({keys})',
+    clear: 'Clear search',
+    clearKeys: 'Clear ({keys})',
+    compose: 'New message',
+    composeKeys: 'New message ({keys})',
+    syntax: 'Search syntax',
+    insert: 'Insert into the search field',
+    /** What each example finds (the examples are search syntax). */
+    examples: {
+      words: 'both words, anywhere',
+      phrase: 'exact phrase',
+      exclude: 'exclude a word',
+      from: 'sender only',
+      to: 'recipients only',
+      subject: 'subject only',
+      body: "the message's text only",
+      attachment: 'attachments only',
+      header: "headers only (a calendar invitation's)",
+      tag: 'tagged Work',
+      tagSpaces: 'tag with spaces',
+      starred: 'starred',
+      unread: 'unread',
+      attachments: 'with attachments',
+    },
+    prefixes: 'Words match prefixes as you type (inv → invoice).',
+    matchIn: '"Match in" limits plain words: to the subject, sender, recipients, text (of messages downloaded to this computer) or attachments, any of them together; All folders / the folder name sets the scope.',
+    attachmentText: 'Attachments: their names, and the text in PDFs and text files on this computer.',
+    attachmentNames: 'Attachments: their names. The text inside PDFs and text files too: turn it on in Settings › General › Privacy.',
+    allShortcuts: 'All keyboard shortcuts',
+  },
+  /** The rail: the narrow strip of folder icons the sidebar folds into. {keys} is a shortcut. */
+  rail: {
+    expand: 'Expand sidebar',
+    expandKeys: 'Expand sidebar ({keys})',
+    allFolders: 'Show all folders',
+    allFoldersKeys: 'All folders ({keys})',
+    addressBookKeys: 'Address book ({keys})',
+    /** A folder's and a saved search's tooltip, joined by " · ". */
+    unread: '{count} unread',
+    total: '{count} total',
+    nothingMatches: 'nothing matches now',
+    /** An account's marker: its name, then this. */
+    showFolders: 'Show its folders',
+    hideFolders: 'Hide its folders',
+    showFoldersLabel: '{account}: show folders',
+    hideFoldersLabel: '{account}: hide folders',
+  },
+  /** The sheet ? opens. */
+  shortcutsSheet: {
+    title: 'Keyboard shortcuts',
+    customize: 'Customize…',
+  },
+  /** An account's mail exported to mbox files (Settings › Accounts › Export…). */
+  exports: {
+    /** In {account}'s place when it's gone. */
+    theAccount: 'the account',
+    exporting: 'Exporting {account}…',
+    exportingProgress: 'Exporting {account} · {done} / {total}',
+    failed: 'The export of {account} failed: {error}',
+    stopped: { one: 'Export stopped: {count} message in “{file}”', other: 'Export stopped: {count} messages in “{file}”' },
+    exported: { one: 'Exported {count} message to “{file}”', other: 'Exported {count} messages to “{file}”' },
+    /** After `exported`. */
+    incomplete: ' · {count} incomplete (see its README)',
+    /** Asked on quitting, or on closing the window, while one runs; {progress} is `progress` or nothing. */
+    runningQuit: 'An export of {account} is still running{progress}. Quitting stops it; what’s written so far is kept, in a folder marked “incomplete”.',
+    runningClose: 'An export of {account} is still running{progress}. Closing Email’s window stops it; what’s written so far is kept, in a folder marked “incomplete”.',
+    progress: ' ({done} of {total} messages)',
+    stopQuit: 'Stop export and quit',
+    stopClose: 'Stop export and close',
+    keep: 'Keep exporting',
+  },
   /** Keyboard shortcuts (the sheet, Settings › Keyboard): sections, then each command. */
   shortcuts: {
     sections: {

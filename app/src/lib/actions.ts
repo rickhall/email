@@ -18,6 +18,7 @@ import { hideToast, showToast } from '../components/Toast';
 import { commandFor } from './shortcuts';
 import { clock } from './format';
 import { coreMessage } from './coreMessages';
+import { intlLocale, t } from '../locales';
 
 // ------------------------------------------------------------- list navigation registry
 
@@ -89,28 +90,27 @@ export const UNDO_WINDOW_MS = 5000;
 const REMOVING = new Set<ActionKind>(['archive', 'trash', 'deleteForever', 'move', 'spam', 'notSpam']);
 
 function describe(a: Action, n: number, targetName?: string): string {
-  const many = n > 1 ? ` ${n} messages` : '';
   switch (a.kind) {
     case 'archive':
-      return `Archived${many}`;
+      return t('actions.done.archived', { count: n });
     case 'trash':
-      return `Deleted${many}`;
+      return t('actions.done.deleted', { count: n });
     case 'deleteForever':
-      return n > 1 ? `Deleted ${n} messages forever` : 'Deleted forever';
+      return t('actions.done.deletedForever', { count: n });
     case 'spam':
-      return n > 1 ? `Marked ${n} messages as spam` : 'Marked as spam';
+      return t('actions.done.spam', { count: n });
     case 'notSpam':
-      return `Moved${many} to Inbox`;
+      return t('actions.done.notSpam', { count: n });
     case 'move':
-      return `Moved${many} to ${targetName ?? 'folder'}`;
+      return t('actions.done.moved', { count: n, folder: targetName ?? t('actions.done.folder') });
     case 'snooze': {
-      const when = new Date(a.until * 1000).toLocaleString(undefined, clock({ weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }));
-      return `Snoozed${many}: back ${when}`;
+      const when = new Date(a.until * 1000).toLocaleString(intlLocale, clock({ weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }));
+      return t('actions.done.snoozed', { count: n, when });
     }
     case 'unsnooze':
-      return `Unsnoozed${many}`;
+      return t('actions.done.unsnoozed', { count: n });
     default:
-      return 'Done';
+      return t('actions.done.generic');
   }
 }
 
@@ -223,7 +223,7 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
       entry.toastId = showToast({
         kind: 'ok',
         text: describe(action, o.ids.length, target),
-        action: { label: 'Undo', run: () => void undo(entry) },
+        action: { label: t('common.undo'), run: () => void undo(entry) },
         ms: UNDO_WINDOW_MS,
       });
       lastUndo = entry;

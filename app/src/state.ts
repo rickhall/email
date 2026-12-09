@@ -6,6 +6,7 @@ import { loadPref, savePref } from './lib/format';
 import { localSetting, onChanged, onUnlessOff, tellChanged } from './lib/settings';
 import { isComposeWindow } from './lib/windows';
 import { showToast } from './components/Toast';
+import { t } from './locales';
 
 // ------------------------------------------------------------- accounts & folders
 
@@ -181,11 +182,11 @@ const [searchScope, setSearchScopeSig] = createSignal<SearchScope>(
 export const ALL_SEARCH_FIELDS: SearchField[] = ['sender', 'recipients', 'subject', 'body', 'attachments'];
 /** What plain words can be looked for in, in the order "Match in" lists them. */
 export const SEARCH_FIELDS: { field: SearchField; label: string }[] = [
-  { field: 'subject', label: 'Subject' },
-  { field: 'sender', label: 'Sender' },
-  { field: 'recipients', label: 'Recipients' },
-  { field: 'body', label: 'Text' },
-  { field: 'attachments', label: 'Attachments' },
+  { field: 'subject', label: t('searchOptions.fields.subject') },
+  { field: 'sender', label: t('searchOptions.fields.sender') },
+  { field: 'recipients', label: t('searchOptions.fields.recipients') },
+  { field: 'body', label: t('searchOptions.fields.body') },
+  { field: 'attachments', label: t('searchOptions.fields.attachments') },
 ];
 /** The fields among `v` (a saved choice), none twice; null when none are. */
 const fieldsOf = (v: unknown): SearchField[] | null => {
@@ -468,7 +469,11 @@ export function setListFilter(f: QuickFilter): void {
 }
 /** "Unread · Starred · With attachments" */
 export function filterLabel(f: QuickFilter = listFilter()): string {
-  return [f.read === false ? 'Unread' : f.read === true ? 'Read' : null, f.flagged ? 'Starred' : null, f.attachments ? 'With attachments' : null]
+  return [
+    f.read === false ? t('messageList.filter.unread') : f.read === true ? t('messageList.filter.read') : null,
+    f.flagged ? t('messageList.filter.starred') : null,
+    f.attachments ? t('messageList.filter.attachments') : null,
+  ]
     .filter(Boolean)
     .join(' · ');
 }
@@ -714,7 +719,7 @@ export async function initApp(): Promise<void> {
     }),
     events.onOpenMessage(({ folderId, id, gone }) => {
       revealMessage(folderId, id);
-      if (gone) showToast({ kind: 'ok', text: 'That message isn’t here anymore: it was moved or deleted, maybe in another app.' });
+      if (gone) showToast({ kind: 'ok', text: t('messageList.gone') });
     }),
   ];
   pushNotifySettings();

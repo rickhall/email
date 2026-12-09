@@ -1,6 +1,7 @@
 import { batch, onCleanup } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { api, events, type MessageSummary } from '../api';
+import { t } from '../locales';
 
 export const PAGE_SIZE = 200;
 
@@ -74,7 +75,7 @@ export function createPagedList<T extends { id: number }>(
     } catch (e) {
       if (!disposed && g === gen) {
         console.error('list_messages failed', e);
-        setState('error', typeof e === 'string' ? e : 'Could not load messages');
+        setState('error', typeof e === 'string' ? e : t('messageList.couldNotLoad'));
       }
     } finally {
       if (inflight.get(p) === g) {
@@ -158,7 +159,7 @@ export function createPagedList<T extends { id: number }>(
         resetting = false;
         console.error('list reset failed', e);
         batch(() => {
-          setState('error', typeof e === 'string' ? e : 'Could not load messages');
+          setState('error', typeof e === 'string' ? e : t('messageList.couldNotLoad'));
           setState('pending', false);
         });
       },

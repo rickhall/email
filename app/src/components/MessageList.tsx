@@ -17,7 +17,7 @@ import {
   type Group,
   type Period,
 } from '../lib/listGroups';
-import { GROUP_NAMES, intlLocale, sizeGroup, sizeGroupOf } from '../lib/groupNames';
+import { GROUP_NAMES, sizeGroup, sizeGroupOf } from '../lib/groupNames';
 import { highlightParts, highlightRegex, parseQuery } from '../lib/query';
 import {
   accounts,
@@ -65,12 +65,13 @@ import { confirmDialog } from './Actions';
 import { openContextMenu } from './ContextMenu';
 import { messageItems } from './BodyMenu';
 import { fieldsLabel, scopeLabel } from './SearchOptions';
+import { intlLocale, t, parts } from '../locales';
 
 /** A clock among the row's markers while a snooze is waiting to go off (its time on hover). */
 function SnoozeMark(props: { until?: number | null }) {
   return (
     <Show when={(props.until ?? 0) > Date.now() / 1000}>
-      <span class="snooze-mark" title={`Snoozed until ${new Date(props.until! * 1000).toLocaleString(undefined, clock({ dateStyle: 'medium', timeStyle: 'short' }))}`}>
+      <span class="snooze-mark" title={t('messageList.snoozedUntil', { when: new Date(props.until! * 1000).toLocaleString(intlLocale, clock({ dateStyle: 'medium', timeStyle: 'short' })) })}>
         <ClockIcon size={12} class="icon marker" />
       </span>
     </Show>
@@ -161,7 +162,7 @@ export function SendState(props: { m: { sending: boolean; sendFailed: boolean };
   return (
     <Show when={props.m.sending || props.m.sendFailed} fallback={props.fallback}>
       <span class={`send-state ${props.class ?? 'row-date'}`} classList={{ failed: props.m.sendFailed }}>
-        {props.m.sendFailed ? 'Not sent' : 'Sending…'}
+        {props.m.sendFailed ? t('messageList.notSent') : t('messageList.sending')}
       </span>
     </Show>
   );
@@ -181,7 +182,7 @@ function recipientNames(to: Addr[]): string {
 function ToLine(props: { to: Addr[]; re?: RegExp | null }) {
   return (
     <>
-      <span class="row-to">To:</span> <Hl text={recipientNames(props.to)} re={props.re ?? null} />
+      <span class="row-to">{t('messageList.to')}</span> <Hl text={recipientNames(props.to)} re={props.re ?? null} />
     </>
   );
 }
@@ -258,7 +259,7 @@ function RowContent(props: {
       </div>
       <div class="row-line2">
         <span class="row-subject">
-          <Hl text={props.m.subject || '(no subject)'} re={props.subjRe ?? props.re ?? null} />
+          <Hl text={props.m.subject || t('common.noSubject')} re={props.subjRe ?? props.re ?? null} />
         </span>
         <Show when={props.m.snippet}>
           <span class="row-snippet"> — {props.m.snippet}</span>
@@ -268,7 +269,7 @@ function RowContent(props: {
   );
 }
 
-const FIELD_LABEL: Record<SearchField, string> = { sender: 'Sender', recipients: 'Recipients', subject: 'Subject', body: 'Text', attachments: 'Attachments', headers: 'Headers' };
+const FIELD_LABEL = (f: SearchField): string => t(`searchOptions.fields.${f}`);
 
 /** The groups collapsed in each list (see `foldKey` in MessageList), while the app runs. */
 const foldedGroups = new Map<string, Set<string>>();
@@ -292,10 +293,10 @@ export interface SearchSpec {
 function ThreadRowContent(props: { t: ThreadSummary; me: { name: string; email: string } | undefined; spam?: boolean; folderTag?: string }) {
   const people = () =>
     props.t.participants
-      .map((p) => (props.me && (p === props.me.name || p.toLowerCase() === props.me.email.toLowerCase()) ? 'me' : p))
+      .map((p) => (props.me && (p === props.me.name || p.toLowerCase() === props.me.email.toLowerCase()) ? t('messageList.me') : p))
       .join(', ');
   // All of it ours (a conversation in Sent nobody answered yet): who it went to.
-  const to = () => (people() === 'me' && props.t.to?.length ? props.t.to : null);
+  const to = () => (people() === t('messageList.me') && props.t.to?.length ? props.t.to : null);
   return (
     <div
       class="row-inner"
@@ -315,7 +316,7 @@ function ThreadRowContent(props: { t: ThreadSummary; me: { name: string; email: 
       </Show>
       <div class="row-line1">
         <span class="row-from">
-          <Show when={to()} fallback={people() || '(no sender)'}>
+          <Show when={to()} fallback={people() || t('messageList.noSender')}>
             {(t) => <ToLine to={t()} />}
           </Show>
         </span>
@@ -344,7 +345,7 @@ function ThreadRowContent(props: { t: ThreadSummary; me: { name: string; email: 
         <SendState m={props.t} fallback={<span class="row-date">{smartDate(props.t.date)}</span>} />
       </div>
       <div class="row-line2">
-        <span class="row-subject">{props.t.subject || '(no subject)'}</span>
+        <span class="row-subject">{props.t.subject || t('common.noSubject')}</span>
         <Show when={props.t.snippet}>
           <span class="row-snippet"> — {props.t.snippet}</span>
         </Show>
@@ -591,7 +592,7 @@ export function MessageList(props: {
         const named =
           by === 'received'
             ? labelDateCounts(periods, res.map((r) => r.count), GROUP_NAMES.older)
-            : res.map((r) => ({ label: by === 'size' && r.label ? sizeGroup(r.label) : r.label || (by === 'from' ? '(no sender)' : '(no recipients)'), count: r.count }));
+            : res.map((r) => ({ label: by === 'size' && r.label ? sizeGroup(r.label) : r.label || (by === 'from' ? t('messageList.noSender') : t('messageList.noRecipients')), count: r.count }));
         applyGroups(layoutGroups(named));
       })
       .catch((e) => console.error(search ? 'search_groups' : 'list_groups', e));
@@ -878,11 +879,10 @@ export function MessageList(props: {
     const n = info.ids.length;
     if (n === 0) return;
     const forever = props.folder.role === 'trash' || props.folder.role === 'junk';
-    const what = n === 1 ? '1 message' : `${fmtNum(n)} messages`;
     if (forever || n > 1) {
       const ok = await confirmDialog(
-        forever ? `Delete ${what} in “${g.label}” forever? This can't be undone.` : `Delete ${what} in “${g.label}”?`,
-        forever ? 'Delete forever' : `Delete ${what}`,
+        forever ? t('messageList.deleteGroupForever', { count: n, name: g.label }) : t('messageList.deleteGroupConfirm', { count: n, name: g.label }),
+        forever ? t('messageList.deleteForever') : t('messageList.deleteButton', { count: n }),
       );
       if (!ok) return;
     }
@@ -975,7 +975,7 @@ export function MessageList(props: {
     }
     if (!next) {
       crossing = null;
-      showToast({ kind: 'ok', text: 'No unread messages', ms: 2500 });
+      showToast({ kind: 'ok', text: t('messageList.noUnread'), ms: 2500 });
       return;
     }
     const target = next;
@@ -993,8 +993,8 @@ export function MessageList(props: {
     const key = hint(back ? 'prev-unread' : 'next-unread').split(' / ')[0] || (back ? 'P' : 'N');
     const toast = showToast({
       kind: 'ok',
-      text: `No more unread here. ${key} again for ${where} (${fmtNum(target.unread)})`,
-      action: { label: 'Go', run: go },
+      text: t('messageList.noMoreUnread', { key, where, count: target.unread }),
+      action: { label: t('messageList.go'), run: go },
       ms: CROSS_CONFIRM_MS,
     });
     crossing = { folderId: target.id, back, until: Date.now() + CROSS_CONFIRM_MS, toast };
@@ -1274,7 +1274,7 @@ export function MessageList(props: {
 
 
   return (
-    <section class="list" aria-label={search ? 'Search results' : 'Messages'}>
+    <section class="list" aria-label={search ? t('messageList.searchLabel') : t('messageList.label')}>
       <Show when={props.search}>
         {(sp) => (
           // As a folder's header, with the count where its name is (the query is in the search field).
@@ -1285,18 +1285,18 @@ export function MessageList(props: {
               <div
                 class="list-sub search-scope"
                 data-tauri-drag-region={DRAG}
-                title={`${scopeLabel()} · Match in: ${fieldsLabel()} (change in Search options, the funnel beside the search field)`}
+                title={t('messageList.scopeTitle', { scope: scopeLabel(), fields: fieldsLabel() })}
               >
-                {scopeLabel()} · Match in: {fieldsLabel()}
+                {t('messageList.scope', { scope: scopeLabel(), fields: fieldsLabel() })}
               </div>
               <h2 class="search-count" data-tauri-drag-region={DRAG}>
                 <span>
-                  <Show when={model.state.total != null} fallback="Searching…">
+                  <Show when={model.state.total != null} fallback={t('messageList.searching')}>
                     {model.state.total === 0
                       ? noFields(applied())
-                        ? 'Nothing ticked in Match in'
-                        : 'No results'
-                      : `${fmtNum(model.state.total ?? 0)} ${model.state.total === 1 ? 'result' : 'results'}`}
+                        ? t('messageList.nothingTicked')
+                        : t('messageList.noResults')
+                      : t('messageList.results', { count: model.state.total ?? 0 })}
                   </Show>
                 </span>
                 {/* What a search of every folder left out: only in Trash or Spam. (The spinner after it
@@ -1304,10 +1304,10 @@ export function MessageList(props: {
                 <Show when={model.state.total != null && trashLeftOut() > 0}>
                   <button
                     class="search-trash"
-                    title={`${fmtNum(trashLeftOut())} more found only in Trash or Spam: show them for this search (Search options › Trash and Spam: always)`}
+                    title={t('messageList.trashLeftOutTitle', { count: trashLeftOut() })}
                     onClick={() => setSearchTrashOnce(true)}
                   >
-                    {fmtNum(trashLeftOut())} more in Trash and Spam
+                    {t('messageList.trashLeftOut', { count: trashLeftOut() })}
                   </button>
                 </Show>
                 {/* They're in by that link, for this search: the way back, in the same place. (In by
@@ -1315,10 +1315,10 @@ export function MessageList(props: {
                 <Show when={model.state.total != null && applied()?.folderId == null && applied()?.trash && searchTrashOnce() && !searchTrash()}>
                   <button
                     class="search-trash"
-                    title="Leave out what's only in Trash or Spam again"
+                    title={t('messageList.excludeTrashTitle')}
                     onClick={() => setSearchTrashOnce(false)}
                   >
-                    Exclude Trash and Spam
+                    {t('messageList.excludeTrash')}
                   </button>
                 </Show>
                 {/* Reserved slot: visible while a newer query is pending, no layout shift. */}
@@ -1338,9 +1338,9 @@ export function MessageList(props: {
       </Show>
       <Show when={search && filterOn(applied()?.filter ?? NO_FILTER)}>
         <div class="filter-bar" role="status">
-          <span class="filter-what">Showing: {filterLabel(applied()!.filter)}</span>
-          <button class="filter-clear" title="Show all results" aria-label="Show all results" onClick={() => setListFilter(NO_FILTER)}>
-            Show all
+          <span class="filter-what">{t('messageList.showing', { filter: filterLabel(applied()!.filter) })}</span>
+          <button class="filter-clear" title={t('messageList.showAllResults')} aria-label={t('messageList.showAllResults')} onClick={() => setListFilter(NO_FILTER)}>
+            {t('messageList.showAll')}
           </button>
         </div>
       </Show>
@@ -1352,14 +1352,14 @@ export function MessageList(props: {
             {/* The counts are the quick filter's shortcuts: unread shows only unread (again: all),
                 the others show everything. */}
             <Show when={threaded}>
-              <button class="count-btn" title="Show all messages" onClick={() => setListFilter(NO_FILTER)}>
-                {fmtNum(props.folder.syncedCount)} {props.folder.syncedCount === 1 ? 'message' : 'messages'}
+              <button class="count-btn" title={t('messageList.showAllMessages')} onClick={() => setListFilter(NO_FILTER)}>
+                {t('messageList.messages', { count: props.folder.syncedCount })}
               </button>
               <span class="dot-sep">·</span>
             </Show>
-            <button class="count-btn" title="Show all messages" onClick={() => setListFilter(NO_FILTER)}>
-              <Show when={model.state.total != null} fallback={threaded ? 'Conversations' : `${fmtNum(count())} messages`}>
-                {fmtNum(model.state.total ?? 0)} {threaded ? (model.state.total === 1 ? 'conversation' : 'conversations') : 'messages'}
+            <button class="count-btn" title={t('messageList.showAllMessages')} onClick={() => setListFilter(NO_FILTER)}>
+              <Show when={model.state.total != null} fallback={threaded ? t('messageList.conversationsCounting') : t('messageList.messages', { count: count() })}>
+                {t(threaded ? 'messageList.conversations' : 'messageList.messages', { count: model.state.total ?? 0 })}
               </Show>
             </button>
             <Show when={props.folder.unread > 0}>
@@ -1368,10 +1368,10 @@ export function MessageList(props: {
                 class="count-btn count-unread"
                 classList={{ on: listFilter().read === false }}
                 aria-pressed={listFilter().read === false}
-                title={listFilter().read === false ? 'Show all messages' : 'Show only unread messages'}
+                title={listFilter().read === false ? t('messageList.showAllMessages') : t('messageList.showUnread')}
                 onClick={() => setListFilter({ ...listFilter(), read: listFilter().read === false ? null : false })}
               >
-                {fmtNum(props.folder.unread)} unread
+                {t('messageList.unread', { count: props.folder.unread })}
               </button>
             </Show>
           </div>
@@ -1380,9 +1380,9 @@ export function MessageList(props: {
       </header>
       <Show when={filtered}>
         <div class="filter-bar" role="status">
-          <span class="filter-what">Showing: {filterLabel(quick)}</span>
-          <button class="filter-clear" title="Show all messages" aria-label="Show all messages" onClick={() => setListFilter(NO_FILTER)}>
-            Show all
+          <span class="filter-what">{t('messageList.showing', { filter: filterLabel(quick) })}</span>
+          <button class="filter-clear" title={t('messageList.showAllMessages')} aria-label={t('messageList.showAllMessages')} onClick={() => setListFilter(NO_FILTER)}>
+            {t('messageList.showAll')}
           </button>
         </div>
       </Show>
@@ -1393,7 +1393,7 @@ export function MessageList(props: {
         tabIndex={0}
         role="listbox"
         aria-multiselectable={true}
-        aria-label={`${props.folder.displayName} messages`}
+        aria-label={t('messageList.folderLabel', { folder: props.folder.displayName })}
         aria-activedescendant={selIndex() >= 0 ? `${rowPrefix}-${selIndex()}` : undefined}
         onFocusIn={() => setListFocused(true)}
         onFocusOut={(e) => {
@@ -1408,17 +1408,17 @@ export function MessageList(props: {
                 when={filtered}
                 fallback={
                   <div class="list-empty">
-                    <div class="list-empty-title">No messages</div>
-                    <div class="list-empty-sub">This folder is empty.</div>
+                    <div class="list-empty-title">{t('messageList.empty')}</div>
+                    <div class="list-empty-sub">{t('messageList.emptyFolder')}</div>
                   </div>
                 }
               >
                 <div class="list-empty">
-                  <div class="list-empty-title">Nothing here</div>
+                  <div class="list-empty-title">{t('messageList.nothingHere')}</div>
                   <div class="list-empty-sub">
-                    No {filterLabel(quick).toLowerCase()} messages in this folder.{' '}
+                    {t('messageList.noneFiltered', { filter: filterLabel(quick).toLowerCase() })}{' '}
                     <button class="link-btn" onClick={() => setListFilter(NO_FILTER)}>
-                      Show all
+                      {t('messageList.showAll')}
                     </button>
                   </div>
                 </div>
@@ -1429,26 +1429,32 @@ export function MessageList(props: {
               when={!noFields(applied())}
               fallback={
                 <div class="list-empty">
-                  <div class="list-empty-title">Nothing to match in</div>
-                  <div class="list-empty-sub">Tick where to look for words in Match in.</div>
+                  <div class="list-empty-title">{t('messageList.nothingToMatch')}</div>
+                  <div class="list-empty-sub">{t('messageList.tickMatchIn')}</div>
                 </div>
               }
             >
               <div class="list-empty">
-                <div class="list-empty-title">No results</div>
+                <div class="list-empty-title">{t('messageList.noResults')}</div>
                 <div class="list-empty-sub search-hint">
                   <Show when={applied()?.fields}>
                     <div class="search-hint-fields">
                       {ALL_SEARCH_FIELDS.every((f) => applied()!.fields!.includes(f))
-                        ? 'Searching everything and the headers.'
-                        : `Only searching ${applied()!.fields!.map((f) => FIELD_LABEL[f].toLowerCase()).join(' and ')}.`}
+                        ? t('messageList.searchingAll')
+                        : t('messageList.onlySearching', { fields: applied()!.fields!.map((f) => FIELD_LABEL(f).toLowerCase()).join(t('messageList.and')) })}
                     </div>
                   </Show>
                   <Show when={filterOn(applied()?.filter ?? NO_FILTER)}>
-                    <div class="search-hint-fields">Showing only: {filterLabel(applied()!.filter).toLowerCase()}.</div>
+                    <div class="search-hint-fields">{t('messageList.showingOnly', { filter: filterLabel(applied()!.filter).toLowerCase() })}</div>
                   </Show>
-                  Try <code>from:</code>, <code>to:</code>, <code>subject:</code>, <code>"exact phrase"</code> or{' '}
-                  <code>-exclude</code>, <code>tag:work</code>
+                  {parts('messageList.try', {
+                    from: <code>{'from:'}</code>,
+                    to: <code>{'to:'}</code>,
+                    subject: <code>{'subject:'}</code>,
+                    phrase: <code>{t('messageList.phrase')}</code>,
+                    exclude: <code>{t('messageList.exclude')}</code>,
+                    tag: <code>{'tag:work'}</code>,
+                  })}
                 </div>
               </div>
             </Show>
@@ -1456,7 +1462,7 @@ export function MessageList(props: {
         </Show>
         <Show when={model.state.error && model.state.total == null}>
           <div class="list-empty">
-            <div class="list-empty-title">Couldn’t load messages</div>
+            <div class="list-empty-title">{t('messageList.loadFailed')}</div>
             <div class="list-empty-sub">{model.state.error}</div>
           </div>
         </Show>
@@ -1476,7 +1482,7 @@ export function MessageList(props: {
                       class="group-head"
                       classList={{ folded: folded() }}
                       role="button"
-                      title={`Select all ${fmtNum(g().count)} in “${g().label}”`}
+                      title={t('messageList.selectGroup', { count: g().count, name: g().label })}
                       style={{ transform: `translateY(${item.start}px)` }}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => void pickGroup(g())}
@@ -1484,8 +1490,8 @@ export function MessageList(props: {
                       <button
                         class="group-fold"
                         classList={{ open: !folded() }}
-                        title={`${folded() ? 'Show' : 'Hide'} “${g().label}” (${platform === 'macos' ? '⌥' : 'Alt'}-click: all groups)`}
-                        aria-label={`${folded() ? 'Show' : 'Hide'} ${g().label}`}
+                        title={t(folded() ? 'messageList.showGroup' : 'messageList.hideGroup', { name: g().label, click: t('viewMenu.altClick', { alt: platform === 'macos' ? '⌥' : 'Alt' }) })}
+                        aria-label={t(folded() ? 'messageList.showGroupLabel' : 'messageList.hideGroupLabel', { name: g().label })}
                         aria-expanded={!folded()}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1503,8 +1509,8 @@ export function MessageList(props: {
                       <Show when={!search}>
                       <button
                         class="group-del"
-                        title={`Delete all ${fmtNum(g().count)} in “${g().label}”…`}
-                        aria-label={`Delete all in ${g().label}`}
+                        title={t('messageList.deleteGroup', { count: g().count, name: g().label })}
+                        aria-label={t('messageList.deleteGroupLabel', { name: g().label })}
                         onClick={(e) => {
                           e.stopPropagation();
                           void deleteGroup(g());

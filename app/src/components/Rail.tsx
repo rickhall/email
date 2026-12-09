@@ -3,7 +3,6 @@ import { accountLogo } from '../lib/accountLogos';
 import { folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import type { Account, Folder } from '../api';
-import { fmtNum } from '../lib/format';
 import { flyout, setFlyout, toggleSidebar } from '../lib/layout';
 import { DRAG } from '../lib/platform';
 import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle } from '../state';
@@ -13,6 +12,7 @@ import { tagInfo } from '../lib/tags';
 import { SavedSearchIcon } from './SaveSearch';
 import { badgeFor, isAccountCollapsed, isInboxPath, roleFolders, SyncFooter, toggleAccount } from './Sidebar';
 import { msgDrag } from '../lib/messageDrag';
+import { t } from '../locales';
 
 const compact = (n: number) => (n > 99 ? '99+' : String(n));
 
@@ -21,8 +21,8 @@ function RailFolder(props: { f: Folder; acct?: string }) {
   const tip = () => {
     const f = props.f;
     const parts = [f.displayName];
-    if (f.unread > 0) parts.push(`${fmtNum(f.unread)} unread`);
-    parts.push(`${fmtNum(f.total)} total`);
+    if (f.unread > 0) parts.push(t('rail.unread', { count: f.unread }));
+    parts.push(t('rail.total', { count: f.total }));
     if (props.acct) parts.push(props.acct);
     return parts.join(' · ');
   };
@@ -53,8 +53,8 @@ function RailSearch(props: { s: SavedSearch }) {
   const tip = () => {
     const n = c();
     const parts = [props.s.name];
-    if (n?.unread) parts.push(`${fmtNum(n.unread)} unread`);
-    if (n) parts.push(n.total === 0 ? 'nothing matches now' : `${fmtNum(n.total)} total`);
+    if (n?.unread) parts.push(t('rail.unread', { count: n.unread }));
+    if (n) parts.push(n.total === 0 ? t('rail.nothingMatches') : t('rail.total', { count: n.total }));
     parts.push(savedSearchWhere(props.s));
     return parts.join(' · ');
   };
@@ -90,14 +90,14 @@ function RailAccount(props: { account: Account }) {
   // the marker is selected if the open folder is in this account.
   const inboxUnread = () => roles().find((f) => f.role === 'inbox' || isInboxPath(f))?.unread ?? 0;
   const holdsSelection = () => folderById(selectedFolderId())?.accountId === props.account.id;
-  const tip = () => `${accountTitle(props.account)}\n${collapsed() ? 'Show' : 'Hide'} its folders`;
+  const tip = () => `${accountTitle(props.account)}\n${collapsed() ? t('rail.showFolders') : t('rail.hideFolders')}`;
   return (
     <div class="rail-acct">
       <button
         class="rail-marker"
         classList={{ selected: collapsed() && holdsSelection() }}
         title={tip()}
-        aria-label={`${accountName(props.account)}: ${collapsed() ? 'show' : 'hide'} folders`}
+        aria-label={t(collapsed() ? 'rail.showFoldersLabel' : 'rail.hideFoldersLabel', { account: accountName(props.account) })}
         aria-expanded={!collapsed()}
         onClick={() => toggleAccount(props.account.id)}
       >
@@ -127,15 +127,15 @@ function RailAccount(props: { account: Account }) {
  */
 export function Rail() {
   return (
-    <nav class="rail" aria-label="Mailboxes">
+    <nav class="rail" aria-label={t('sidebar.mailboxes')}>
       <div class="rail-top" data-tauri-drag-region={DRAG}>
-        <button class="rail-btn" title={`Expand sidebar (${hint('rail')})`} aria-label="Expand sidebar" onClick={() => toggleSidebar()}>
+        <button class="rail-btn" title={t('rail.expandKeys', { keys: hint('rail') })} aria-label={t('rail.expand')} onClick={() => toggleSidebar()}>
           <SidebarIcon size={17} />
         </button>
         <button
           class="rail-btn"
-          title={`All folders (${hint('flyout')})`}
-          aria-label="Show all folders"
+          title={t('rail.allFoldersKeys', { keys: hint('flyout') })}
+          aria-label={t('rail.allFolders')}
           onClick={(e) => {
             if (flyout()) {
               setFlyout(false);
@@ -149,8 +149,8 @@ export function Rail() {
         <button
           class="rail-btn"
           classList={{ on: mainView() === 'contacts' }}
-          title={`Address book (${hint('contacts')})`}
-          aria-label="Address book"
+          title={t('rail.addressBookKeys', { keys: hint('contacts') })}
+          aria-label={t('sidebar.addressBook')}
           aria-pressed={mainView() === 'contacts'}
           onClick={() => setMainView(mainView() === 'contacts' ? 'mail' : 'contacts')}
         >
@@ -159,7 +159,7 @@ export function Rail() {
       </div>
       <div class="rail-scroll">
         <Show when={favorites().length > 0}>
-          <div class="rail-favs" classList={{ pinned: pinFavorites() }} aria-label="Favorites">
+          <div class="rail-favs" classList={{ pinned: pinFavorites() }} aria-label={t('sidebar.favorites')}>
             <For each={favorites()}>
               {(x) => {
                 if (x.search) return <RailSearch s={x.search} />;

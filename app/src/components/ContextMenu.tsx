@@ -5,10 +5,10 @@ import { accountName, accounts, foldersByAccount, refreshFolders, selectedFolder
 import { confirmDialog, promptDialog } from './Actions';
 import { revealFolder } from './Sidebar';
 import { favKey, favoriteIndex, favorites, isFavorite, moveFavorite, removeSavedSearch, renameSavedSearch, savedSearchNamed, searchKey, toggleFavorite, type SavedSearch } from '../lib/favorites';
-import { fmtNum } from '../lib/format';
 import { hideToast, showToast } from './Toast';
 import { UNDO_WINDOW_MS } from '../lib/actions';
 import { CheckIcon } from './Icons';
+import { t } from '../locales';
 
 // A right-click menu: the webview's own (Reload, Inspect…) is replaced by the app's, at the
 // pointer. One at a time; any click elsewhere, Escape, scrolling or leaving the window closes it.
@@ -51,7 +51,7 @@ export function closeContextMenu(): void {
 /** Mark everything in a folder read (its menu, or the key), saying how many. */
 export function markFolderRead(f: Folder): void {
   void api.markFolderRead(f.id).then(
-    (n) => showToast({ kind: 'ok', text: n === 0 ? 'Nothing unread' : `Marked ${fmtNum(n)} ${n === 1 ? 'message' : 'messages'} as read`, ms: 3000 }),
+    (n) => showToast({ kind: 'ok', text: n === 0 ? t('folderMenu.nothingUnread') : t('folderMenu.markedRead', { count: n }), ms: 3000 }),
     (err) => showToast({ kind: 'error', text: errorMessage(err) }),
   );
 }
@@ -60,11 +60,8 @@ export function markFolderRead(f: Folder): void {
  *  it waits a few seconds before going to the server, so the toast offers Undo meanwhile. */
 export async function emptyFolder(f: Folder): Promise<void> {
   const n = Math.max(f.total, f.syncedCount);
-  const what = f.role === 'junk' ? 'Spam' : 'Trash';
-  const ok = await confirmDialog(
-    `Delete ${n === 1 ? 'the message' : `all ${fmtNum(n)} messages`} in ${what} for good? This can't be undone.`,
-    `Empty ${what}`,
-  );
+  const what = f.role === 'junk' ? t('folderMenu.spam') : t('folderMenu.trash');
+  const ok = await confirmDialog(t('folderMenu.emptyConfirm', { count: n, folder: what }), t('folderMenu.emptyButton', { folder: what }));
   if (!ok) return;
   const started = Date.now();
   let r;
@@ -75,7 +72,7 @@ export async function emptyFolder(f: Folder): Promise<void> {
     return;
   }
   if (r.count === 0) {
-    showToast({ kind: 'ok', text: `${what} is already empty`, ms: 3000 });
+    showToast({ kind: 'ok', text: t('folderMenu.alreadyEmpty', { folder: what }), ms: 3000 });
     return;
   }
   const opId = r.opId;
@@ -83,12 +80,12 @@ export async function emptyFolder(f: Folder): Promise<void> {
   const undoLeft = opId != null && r.undoable ? started + UNDO_WINDOW_MS - 300 - Date.now() : 0;
   const toast = showToast({
     kind: 'ok',
-    text: `Emptied ${what}: deleted ${r.count === 1 ? '1 message' : `${fmtNum(r.count)} messages`}`,
+    text: t('folderMenu.emptied', { count: r.count, folder: what }),
     ms: undoLeft >= 1000 ? undoLeft : 5000,
     action:
       undoLeft >= 1000
         ? {
-            label: 'Undo',
+            label: t('common.undo'),
             run: () => {
               hideToast(toast);
               void api.undoAction(opId!).catch((err) => showToast({ kind: 'error', text: errorMessage(err) }));
@@ -115,12 +112,11 @@ const withSubfolders = (f: Folder) =>
  *  one on screen. */
 export function newFolder(accountId: number, parent: Folder | null): void {
   const account = (accounts() ?? []).find((a) => a.id === accountId);
-  const where = parent ? `“${parent.displayName}”` : account ? accountName(account) : 'this account';
   promptDialog({
-    title: parent ? 'New subfolder' : 'New folder',
-    text: `In ${where}.`,
-    label: 'Name',
-    ok: 'Create',
+    title: parent ? t('folderMenu.newSubfolderTitle') : t('folderMenu.newFolderTitle'),
+    text: parent ? t('folderMenu.inFolder', { name: parent.displayName }) : t('folderMenu.inAccount', { name: account ? accountName(account) : t('folderMenu.thisAccount') }),
+    label: t('folderMenu.name'),
+    ok: t('folderMenu.create'),
     submit: async (name) => {
       try {
         const id = await api.createFolder(accountId, parent?.id ?? null, name.trim());
@@ -140,9 +136,9 @@ export function newFolder(accountId: number, parent: Folder | null): void {
 export function renameFolder(f: Folder): void {
   const moved = withSubfolders(f).map((g) => ({ id: g.id, fav: isFavorite(g), was: { ...g, path: [...g.path] } }));
   promptDialog({
-    title: 'Rename folder',
-    label: 'Name',
-    ok: 'Rename',
+    title: t('folderMenu.renameFolderTitle'),
+    label: t('folderMenu.name'),
+    ok: t('folderMenu.renameButton'),
     value: f.displayName,
     submit: async (name) => {
       try {
@@ -197,7 +193,7 @@ export async function deleteFolder(f: Folder): Promise<void> {
     const parentPath = f.path.slice(0, -1);
     const parent = parentPath.length ? (foldersByAccount[f.accountId] ?? []).find((g) => g.path.join('\u0001') === parentPath.join('\u0001')) : undefined;
     leave(doomed, f.accountId);
-    const shown = busy(`Moving “${f.displayName}” to Trash…`);
+    const shown = busy(t('folderMenu.movingToTrash', { name: f.displayName }));
     let r;
     try {
       r = await api.deleteFolder(f.id, 0);
@@ -210,15 +206,15 @@ export async function deleteFolder(f: Folder): Promise<void> {
     if (!r.kept) {
       // Trash takes no folders there: only the mail went, the folders are gone.
       for (const g of doomed) if (isFavorite(g)) toggleFavorite(g);
-      showToast({ kind: 'ok', text: `Moved the mail in “${f.displayName}” to Trash`, ms: 5000 });
+      showToast({ kind: 'ok', text: t('folderMenu.mailMovedToTrash', { name: f.displayName }), ms: 5000 });
       return;
     }
     showToast({
       kind: 'ok',
-      text: `Moved “${f.displayName}” to Trash`,
+      text: t('folderMenu.movedToTrash', { name: f.displayName }),
       ms: 8000,
       action: {
-        label: 'Undo',
+        label: t('common.undo'),
         run: () =>
           void api.moveFolder(f.id, parent?.id ?? null, name).then(
             () => void refreshFolders(f.accountId),
@@ -232,18 +228,22 @@ export async function deleteFolder(f: Folder): Promise<void> {
   let known = doomed.reduce((n, g) => n + Math.max(g.total, g.syncedCount), 0);
   for (;;) {
     if (known > 0 || subs > 0) {
-      const what = `Delete the folder “${f.displayName}”${subs > 0 ? ` and the ${fmtNum(subs)} ${subs === 1 ? 'folder' : 'folders'} in it` : ''}${inTrash ? ' for good' : ''}?`;
+      const name = f.displayName;
+      const what =
+        subs > 0
+          ? t(inTrash ? 'folderMenu.deleteWithSubfoldersForGood' : 'folderMenu.deleteWithSubfolders', { name, count: subs })
+          : t(inTrash ? 'folderMenu.deleteConfirmForGood' : 'folderMenu.deleteConfirm', { name });
       const mail =
         known === 0
           ? ''
           : gmail
-            ? ` The ${fmtNum(known)} ${known === 1 ? 'message' : 'messages'} in it lose this label and stay in All Mail.`
-            : ` ${known === 1 ? 'The message' : `All ${fmtNum(known)} messages`} in it will be deleted from the server for good${inTrash ? '' : ' (this account has no Trash)'}.`;
-      if (!(await confirmDialog(what + mail, 'Delete'))) return;
+            ? t('folderMenu.mailLosesLabel', { count: known })
+            : t(inTrash ? 'folderMenu.mailDeleted' : 'folderMenu.mailDeletedNoTrash', { count: known });
+      if (!(await confirmDialog(mail ? `${what} ${mail}` : what, t('folderMenu.delete')))) return;
     }
     leave(doomed, f.accountId);
     let r;
-    const shown = busy(`Deleting “${f.displayName}”…`);
+    const shown = busy(t('folderMenu.deleting', { name: f.displayName }));
     try {
       r = await api.deleteFolder(f.id, known);
     } catch (err) {
@@ -253,7 +253,7 @@ export async function deleteFolder(f: Folder): Promise<void> {
     hideToast(shown);
     if (r.deleted) {
       for (const g of doomed) if (isFavorite(g)) toggleFavorite(g);
-      showToast({ kind: 'ok', text: `Deleted “${f.displayName}”`, ms: 3000 });
+      showToast({ kind: 'ok', text: t('folderMenu.deleted', { name: f.displayName }), ms: 3000 });
       void refreshFolders(f.accountId);
       return;
     }
@@ -266,8 +266,8 @@ function favoriteMoves(key: string | null): MenuItem[] {
   if (favorites().length < 2) return [];
   const i = favoriteIndex(key);
   return [
-    { label: 'Move up in favorites', disabled: i <= 0, run: () => moveFavorite(key, i - 1) },
-    { label: 'Move down in favorites', disabled: i >= favorites().length - 1, run: () => moveFavorite(key, i + 1) },
+    { label: t('folderMenu.moveUp'), disabled: i <= 0, run: () => moveFavorite(key, i - 1) },
+    { label: t('folderMenu.moveDown'), disabled: i >= favorites().length - 1, run: () => moveFavorite(key, i + 1) },
   ];
 }
 
@@ -277,23 +277,23 @@ export function savedSearchMenu(e: MouseEvent, s: SavedSearch, about?: Element |
     e,
     [
       {
-        label: 'Rename…',
+        label: t('folderMenu.rename'),
         run: () =>
           promptDialog({
-            title: 'Rename saved search',
-            label: 'Name',
-            ok: 'Rename',
+            title: t('folderMenu.renameSearchTitle'),
+            label: t('folderMenu.name'),
+            ok: t('folderMenu.renameButton'),
             value: s.name,
             submit: async (name) => {
-              if (!name.trim()) return 'A saved search needs a name.';
-              if (savedSearchNamed(name, s.id)) return `Another saved search is called “${name.trim()}”. Choose another name, or remove that one first.`;
+              if (!name.trim()) return t('saveSearch.needsName');
+              if (savedSearchNamed(name, s.id)) return t('folderMenu.searchNameTaken', { name: name.trim() });
               renameSavedSearch(s.id, name);
               return null;
             },
           }),
       },
       ...favoriteMoves(searchKey(s)),
-      { label: 'Remove from favorites', separatorBefore: true, run: () => removeSavedSearch(s.id) },
+      { label: t('folderMenu.removeFavorite'), separatorBefore: true, run: () => removeSavedSearch(s.id) },
     ],
     about,
   );
@@ -306,29 +306,29 @@ export function folderMenu(e: MouseEvent, f: Folder): void {
   if (f.selectable) {
     items.push(
       {
-        label: isFavorite(f) ? 'Remove from favorites' : 'Add to favorites',
+        label: isFavorite(f) ? t('folderMenu.removeFavorite') : t('folderMenu.addFavorite'),
         run: () => toggleFavorite(f),
       },
       ...(isFavorite(f) ? favoriteMoves(favKey(f)) : []),
       {
-        label: 'Mark all as read',
+        label: t('folderMenu.markAllRead'),
         disabled: f.unread === 0,
         run: () => markFolderRead(f),
       },
     );
     if (f.role === 'trash' || f.role === 'junk') {
       items.push({
-        label: f.role === 'junk' ? 'Empty Spam…' : 'Empty Trash…',
+        label: f.role === 'junk' ? t('folderMenu.emptySpam') : t('folderMenu.emptyTrash'),
         disabled: Math.max(f.total, f.syncedCount) === 0,
         run: () => void emptyFolder(f),
       });
     }
   }
-  if (takesSubfolder(f)) items.push({ label: 'New subfolder…', separatorBefore: items.length > 0, run: () => newFolder(f.accountId, f) });
+  if (takesSubfolder(f)) items.push({ label: t('folderMenu.newSubfolder'), separatorBefore: items.length > 0, run: () => newFolder(f.accountId, f) });
   if (deletableFolder(f)) {
     items.push(
-      { label: 'Rename folder…', separatorBefore: !takesSubfolder(f) && items.length > 0, run: () => renameFolder(f) },
-      { label: 'Delete folder…', run: () => void deleteFolder(f) },
+      { label: t('folderMenu.renameFolder'), separatorBefore: !takesSubfolder(f) && items.length > 0, run: () => renameFolder(f) },
+      { label: t('folderMenu.deleteFolder'), run: () => void deleteFolder(f) },
     );
   }
   if (items.length) openContextMenu(e, items);
@@ -336,7 +336,7 @@ export function folderMenu(e: MouseEvent, f: Folder): void {
 
 /** An account's menu (its header in the sidebar). */
 export function accountMenu(e: MouseEvent, a: Account): void {
-  openContextMenu(e, [{ label: 'New folder…', run: () => newFolder(a.id, null) }], e.currentTarget as Element);
+  openContextMenu(e, [{ label: t('folderMenu.newFolder'), run: () => newFolder(a.id, null) }], e.currentTarget as Element);
 }
 
 export function ContextMenuHost() {

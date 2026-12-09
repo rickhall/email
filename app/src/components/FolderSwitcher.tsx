@@ -9,6 +9,7 @@ import { norm } from '../lib/query';
 import { accountMark, accounts, folderById, foldersByAccount, selectedFolderId, selectFolder, accountName, accountTitle } from '../state';
 import { ChevronIcon, RoleIcon } from './Icons';
 import { badgeFor, isInboxPath, ROLE_ORDER } from './Sidebar';
+import { t } from '../locales';
 
 // ------------------------------------------------------------- helpers
 
@@ -112,21 +113,21 @@ export function FolderCrumbs(props: { folder: Folder }) {
               fallback={
                 <Show when={s.folder} fallback={<span class="crumb muted" title={s.label}>{s.label}</span>}>
                   {(f) => (
-                    <button class="crumb link" title={`Go to ${folderPathLabel(f())}`} onClick={() => selectFolder(f().id)}>
+                    <button class="crumb link" title={t('folderSwitcher.goTo', { folder: folderPathLabel(f()) })} onClick={() => selectFolder(f().id)}>
                       {s.label}
                     </button>
                   )}
                 </Show>
               }
             >
-              <button class="crumb current" title={`Switch folder (${hint('goto')})`} onClick={() => openFolderSwitcher()}>
+              <button class="crumb current" title={t('folderSwitcher.switchKeys', { keys: hint('goto') })} onClick={() => openFolderSwitcher()}>
                 {s.label}
               </button>
             </Show>
           </>
         )}
       </For>
-      <button class="crumb-switch" title={`Switch folder (${hint('goto')})`} aria-label="Switch folder" aria-haspopup="dialog" aria-expanded={open()} onClick={() => openFolderSwitcher()}>
+      <button class="crumb-switch" title={t('folderSwitcher.switchKeys', { keys: hint('goto') })} aria-label={t('folderSwitcher.switch')} aria-haspopup="dialog" aria-expanded={open()} onClick={() => openFolderSwitcher()}>
         <ChevronIcon size={11} />
       </button>
     </h2>
@@ -214,7 +215,7 @@ function Switcher() {
       ref={el}
       class="move-picker folder-switcher"
       role="dialog"
-      aria-label="Switch folder"
+      aria-label={t('folderSwitcher.switch')}
       style={{ left: `${pos().left}px`, top: `${pos().top}px`, width: `${W}px`, 'max-height': `${MAX_H}px` }}
       onKeyDown={(e) => {
         e.stopPropagation();
@@ -240,15 +241,15 @@ function Switcher() {
         ref={input}
         class="mp-filter"
         type="text"
-        placeholder="Go to folder…"
-        aria-label="Filter folders"
+        placeholder={t('folderSwitcher.placeholder')}
+        aria-label={t('folderSwitcher.filter')}
         spellcheck={false}
         autocomplete="off"
         value={q()}
         onInput={(e) => setQ(e.currentTarget.value)}
       />
-      <div class="mp-list" role="listbox" aria-label="Folders">
-        <For each={entries()} fallback={<div class="mp-empty">No matching folder</div>}>
+      <div class="mp-list" role="listbox" aria-label={t('folderSwitcher.folders')}>
+        <For each={entries()} fallback={<div class="mp-empty">{t('folderSwitcher.noMatch')}</div>}>
           {(e) =>
             e.kind === 'group' ? (
               <div class="fs-group" title={e.account.email}>

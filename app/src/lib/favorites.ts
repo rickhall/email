@@ -19,6 +19,7 @@ import {
   type SearchView,
 } from '../state';
 import type { Folder, SearchField } from '../types';
+import { t } from '../locales';
 
 // Favorites, above the accounts: folders (right-click → Add to favorites) and saved searches
 // (the search's ☆ or "Add to favorites…"), mixed, in the order they were added or arranged,
@@ -295,7 +296,7 @@ export const openSavedSearchId = (): string | null => {
 
 /** Where it looks, in words ("All accounts", "john.doe@example.com", "Inbox (john.doe@…)"). */
 export function savedSearchWhere(s: SavedSearch): string {
-  if (s.scope === 'accounts') return 'All accounts';
+  if (s.scope === 'accounts') return t('saveSearch.allAccounts');
   if (s.scope === 'all') return s.account ?? '';
   return `${s.path?.join(' / ') ?? ''}${s.account ? ` (${s.account})` : ''}`;
 }

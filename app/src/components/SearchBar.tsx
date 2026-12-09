@@ -9,6 +9,7 @@ import { CloseIcon, ComposeIcon, HelpIcon, SearchIcon } from './Icons';
 import { DRAG } from '../lib/platform';
 import { SearchOptions, searchPlaceholder } from './SearchOptions';
 import { attachmentSearch } from '../lib/privacy';
+import { t } from '../locales';
 
 function isTypingTarget(t: EventTarget | null): boolean {
   if (!(t instanceof HTMLElement)) return false;
@@ -37,20 +38,20 @@ export function focusSearch() {
 // ------------------------------------------------------------- search help
 
 const EXAMPLES: [string, string][] = [
-  ['ada bob', 'both words, anywhere'],
-  ['"weekly report"', 'exact phrase'],
-  ['-draft', 'exclude a word'],
-  ['from:ada', 'sender only'],
-  ['to:bob@corp', 'recipients only'],
-  ['subject:invoice', 'subject only'],
-  ['body:refund', 'the message\'s text only'],
-  ['attachment:invoice', 'attachments only'],
-  ['header:eventCreated', 'headers only (a calendar invitation\'s)'],
-  ['tag:work', 'tagged Work'],
-  ['tag:"to do"', 'tag with spaces'],
-  ['is:starred', 'starred'],
-  ['-is:read', 'unread'],
-  ['has:attachment', 'with attachments'],
+  ['ada bob', t('searchBar.examples.words')],
+  ['"weekly report"', t('searchBar.examples.phrase')],
+  ['-draft', t('searchBar.examples.exclude')],
+  ['from:ada', t('searchBar.examples.from')],
+  ['to:bob@corp', t('searchBar.examples.to')],
+  ['subject:invoice', t('searchBar.examples.subject')],
+  ['body:refund', t('searchBar.examples.body')],
+  ['attachment:invoice', t('searchBar.examples.attachment')],
+  ['header:eventCreated', t('searchBar.examples.header')],
+  ['tag:work', t('searchBar.examples.tag')],
+  ['tag:"to do"', t('searchBar.examples.tagSpaces')],
+  ['is:starred', t('searchBar.examples.starred')],
+  ['-is:read', t('searchBar.examples.unread')],
+  ['has:attachment', t('searchBar.examples.attachments')],
 ];
 const HELP_W = 340;
 
@@ -70,7 +71,7 @@ function SearchHelp(props: { anchor: HTMLElement; onPick: (q: string) => void; o
         ref={el}
         class="search-help"
         role="dialog"
-        aria-label="Search help"
+        aria-label={t('searchBar.help')}
         style={{ left: `${pos().left}px`, top: `${pos().top}px`, width: `${HELP_W}px` }}
         onKeyDown={(e) => {
           e.stopPropagation();
@@ -80,12 +81,12 @@ function SearchHelp(props: { anchor: HTMLElement; onPick: (q: string) => void; o
           }
         }}
       >
-        <div class="sh-title">Search syntax</div>
+        <div class="sh-title">{t('searchBar.syntax')}</div>
         <div class="sh-table">
           <For each={EXAMPLES}>
             {([q, d]) => (
               <>
-                <button class="sh-ex" title="Insert into the search field" onClick={() => props.onPick(q)}>
+                <button class="sh-ex" title={t('searchBar.insert')} onClick={() => props.onPick(q)}>
                   <code>{q}</code>
                 </button>
                 <span class="sh-desc">{d}</span>
@@ -93,13 +94,9 @@ function SearchHelp(props: { anchor: HTMLElement; onPick: (q: string) => void; o
             )}
           </For>
         </div>
-        <p class="sh-note">Words match prefixes as you type (inv → invoice).</p>
-        <p class="sh-note">"Match in" limits plain words: to the subject, sender, recipients, text (of messages downloaded to this computer) or attachments, any of them together; All folders / the folder name sets the scope.</p>
-        <p class="sh-note">
-          {attachmentSearch()
-            ? 'Attachments: their names, and the text in PDFs and text files on this computer.'
-            : 'Attachments: their names. The text inside PDFs and text files too: turn it on in Settings › General › Privacy.'}
-        </p>
+        <p class="sh-note">{t('searchBar.prefixes')}</p>
+        <p class="sh-note">{t('searchBar.matchIn')}</p>
+        <p class="sh-note">{attachmentSearch() ? t('searchBar.attachmentText') : t('searchBar.attachmentNames')}</p>
         <div class="sh-foot">
           <button
             class="link-btn"
@@ -108,7 +105,7 @@ function SearchHelp(props: { anchor: HTMLElement; onPick: (q: string) => void; o
               openShortcuts();
             }}
           >
-            All keyboard shortcuts
+            {t('searchBar.allShortcuts')}
           </button>
           <kbd>?</kbd>
         </div>
@@ -167,7 +164,7 @@ export function SearchBar() {
           autocomplete="off"
           autocapitalize="off"
           placeholder={searchPlaceholder()}
-          aria-label="Search messages"
+          aria-label={t('searchBar.field')}
           value={searchQuery()}
           onInput={(e) => {
             // "?" as the whole query opens search help instead of searching for it.
@@ -187,9 +184,9 @@ export function SearchBar() {
             fallback={
               <button
                 class="search-help-btn"
-                aria-label="Search help"
+                aria-label={t('searchBar.help')}
                 aria-expanded={help()}
-                title={`Search help (${hint('search-help')})`}
+                title={t('searchBar.helpKeys', { keys: hint('search-help') })}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.preventDefault();
@@ -202,8 +199,8 @@ export function SearchBar() {
           >
             <button
               class="search-clear"
-              aria-label="Clear search"
-              title={`Clear (${hint('search-clear')})`}
+              aria-label={t('searchBar.clear')}
+              title={t('searchBar.clearKeys', { keys: hint('search-clear') })}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
@@ -217,7 +214,7 @@ export function SearchBar() {
         </span>
       </label>
       <SearchOptions />
-      <button class="icon-btn search-compose" title={`New message (${hint('compose')})`} aria-label="New message" onClick={() => newMessage()}>
+      <button class="icon-btn search-compose" title={t('searchBar.composeKeys', { keys: hint('compose') })} aria-label={t('searchBar.compose')} onClick={() => newMessage()}>
         <ComposeIcon />
       </button>
       <Show when={help()}>

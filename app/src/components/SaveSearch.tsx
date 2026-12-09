@@ -3,6 +3,7 @@ import { addSavedSearch, removeSavedSearch, replaceSavedSearch, savedSearchNamed
 import { searchQuery } from '../state';
 import { confirmDialog, promptDialog } from './Actions';
 import { PaperclipIcon, PersonIcon, SearchIcon, SentIcon, StarFilledIcon, StarIcon } from './Icons';
+import { t } from '../locales';
 
 // The one place a search goes into Favorites: the ☆ in the search results' header, beside View
 // options. ☆ asks for a name (a tag's name for a tag's search, else the query) and keeps the
@@ -19,8 +20,8 @@ export function SaveSearchButton() {
       classList={{ on: !!saved() }}
       disabled={!searchQuery().trim()}
       aria-pressed={!!saved()}
-      title={saved() ? 'Remove search from favorites' : 'Add search to favorites'}
-      aria-label={saved() ? 'Remove search from favorites' : 'Add search to favorites'}
+      title={saved() ? t('saveSearch.remove') : t('saveSearch.add')}
+      aria-label={saved() ? t('saveSearch.remove') : t('saveSearch.add')}
       onClick={() => {
         const s = saved();
         if (s) {
@@ -28,13 +29,13 @@ export function SaveSearchButton() {
           return;
         }
         promptDialog({
-          title: 'Add to favorites',
-          text: 'This search goes in Favorites, and looks where it looks now and matches what it matches now.',
-          label: 'Name',
-          ok: 'Add',
+          title: t('saveSearch.title'),
+          text: t('saveSearch.text'),
+          label: t('saveSearch.name'),
+          ok: t('saveSearch.ok'),
           value: suggestedName(),
           submit: async (name) => {
-            if (!name.trim()) return 'A saved search needs a name.';
+            if (!name.trim()) return t('saveSearch.needsName');
             const same = savedSearchNamed(name);
             if (!same) {
               addSavedSearch(name);
@@ -43,7 +44,7 @@ export function SaveSearchButton() {
             // Saved again under its name: most likely the search refined. Asked once this
             // dialog has closed (one dialog at a time); No leaves the old one as it was.
             setTimeout(async () => {
-              const ok = await confirmDialog(`There's already a saved search called “${same.name}” (${same.query}). Replace it with this search? It keeps its place in Favorites.`, 'Replace');
+              const ok = await confirmDialog(t('saveSearch.replace', { name: same.name, query: same.query }), t('saveSearch.replaceButton'));
               if (ok) replaceSavedSearch(same.id);
             });
             return null;

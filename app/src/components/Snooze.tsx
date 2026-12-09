@@ -3,6 +3,7 @@ import { monthGrid, parseTime, stepTime } from '../lib/clock';
 import { Portal } from 'solid-js/web';
 import { placeNear, useDismiss } from './Actions';
 import { clock } from '../lib/format';
+import { intlLocale, t } from '../locales';
 
 // Snooze is a reminder: the message stays where it is, and at the chosen time it comes back
 // unread at the top of the Inbox (out of the archive, if it went there), with a notification
@@ -22,13 +23,13 @@ export function snoozeChoices(now: Date): { label: string; until: number }[] {
   const later = new Date(now.getTime() + 3 * 3600_000);
   later.setMinutes(0, 0, 0);
   if (later.getDate() === now.getDate() && later.getHours() < 20) {
-    out.push({ label: 'Later today', until: Math.floor(later.getTime() / 1000) });
+    out.push({ label: t('snooze.laterToday'), until: Math.floor(later.getTime() / 1000) });
   }
-  if (h < 17 && at(now, 18) !== out[0]?.until) out.push({ label: 'This evening', until: at(now, 18) });
-  out.push({ label: 'Tomorrow', until: at(plusDays(now, 1), 8) });
+  if (h < 17 && at(now, 18) !== out[0]?.until) out.push({ label: t('snooze.thisEvening'), until: at(now, 18) });
+  out.push({ label: t('snooze.tomorrow'), until: at(plusDays(now, 1), 8) });
   const dow = now.getDay(); // 0 Sunday … 6 Saturday
-  if (dow >= 1 && dow <= 4) out.push({ label: 'This weekend', until: at(plusDays(now, 6 - dow), 8) });
-  out.push({ label: 'Next week', until: at(plusDays(now, ((8 - dow) % 7) || 7), 8) });
+  if (dow >= 1 && dow <= 4) out.push({ label: t('snooze.thisWeekend'), until: at(plusDays(now, 6 - dow), 8) });
+  out.push({ label: t('snooze.nextWeek'), until: at(plusDays(now, ((8 - dow) % 7) || 7), 8) });
   // On a Sunday next week is tomorrow: each time once.
   return out.filter((c, i) => out.findIndex((d) => d.until === c.until) === i);
 }
@@ -42,17 +43,17 @@ export function pendingSnooze(ms: { snoozedUntil?: number | null }[]): number | 
 /** When a snoozed message comes back: "14:00" today, "Tue 08:00" this week, else "21 Nov". */
 export function fmtWake(until: number, now = new Date()): string {
   const d = new Date(until * 1000);
-  const time = d.toLocaleTimeString(undefined, clock({ hour: 'numeric', minute: '2-digit' }));
+  const time = d.toLocaleTimeString(intlLocale, clock({ hour: 'numeric', minute: '2-digit' }));
   const days = Math.round((at(d, 0) - at(now, 0)) / 86400);
   if (days === 0) return time;
-  if (days > 0 && days < 7) return `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+  if (days > 0 && days < 7) return `${d.toLocaleDateString(intlLocale, { weekday: 'short' })} ${time}`;
+  return d.toLocaleDateString(intlLocale, { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 }
 
 /** The clock shows hours 0–23 here (else 1–12 with am/pm). */
 const H24 = (() => {
   try {
-    const c = new Intl.DateTimeFormat(undefined, clock({ hour: 'numeric' })).resolvedOptions().hourCycle;
+    const c = new Intl.DateTimeFormat(intlLocale, clock({ hour: 'numeric' })).resolvedOptions().hourCycle;
     return c === 'h23' || c === 'h24';
   } catch {
     return false;
@@ -68,7 +69,7 @@ const FIRST_DAY = (() => {
   }
 })();
 const fmtMinutes = (m: number) =>
-  new Date(2000, 0, 1, Math.floor(m / 60), m % 60).toLocaleTimeString(undefined, clock({ hour: 'numeric', minute: '2-digit' }));
+  new Date(2000, 0, 1, Math.floor(m / 60), m % 60).toLocaleTimeString(intlLocale, clock({ hour: 'numeric', minute: '2-digit' }));
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
 /** A date and time of the user's choosing: a month calendar (click a day, or arrow keys) and a
@@ -87,7 +88,7 @@ function CustomTime(props: { now: Date; onPick: (until: number) => void }) {
   const ok = () => !bad() && until() > Date.now() / 1000;
   const grid = createMemo(() => monthGrid(shown().getFullYear(), shown().getMonth(), FIRST_DAY));
   const weekdays = createMemo(() =>
-    grid().slice(0, 7).map((d) => d.toLocaleDateString(undefined, { weekday: 'narrow' })),
+    grid().slice(0, 7).map((d) => d.toLocaleDateString(intlLocale, { weekday: 'narrow' })),
   );
   /** The time a day starts with: 8 AM, or today, once that's gone, the quarter hour at least
    *  15 minutes off (2:07 PM: 2:30 PM). None left today: 8 AM, said to have passed. */
@@ -125,23 +126,23 @@ function CustomTime(props: { now: Date; onPick: (until: number) => void }) {
     setText(fmtMinutes(m));
   };
   const summary = () =>
-    `${day().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} at ${fmtMinutes(minutes())}`;
+    t('snooze.dayAt', { day: day().toLocaleDateString(intlLocale, { weekday: 'short', month: 'short', day: 'numeric' }), time: fmtMinutes(minutes()) });
   let calEl: HTMLDivElement | undefined;
   return (
     <div class="snz-custom">
       <div class="snz-month">
-        <button class="icon-btn snz-nav" aria-label="Previous month" disabled={shown() <= new Date(today.getFullYear(), today.getMonth(), 1)} onClick={() => moveMonth(-1)}>
+        <button class="icon-btn snz-nav" aria-label={t('snooze.previousMonth')} disabled={shown() <= new Date(today.getFullYear(), today.getMonth(), 1)} onClick={() => moveMonth(-1)}>
           ‹
         </button>
-        <span class="snz-month-name">{shown().toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</span>
-        <button class="icon-btn snz-nav" aria-label="Next month" onClick={() => moveMonth(1)}>
+        <span class="snz-month-name">{shown().toLocaleDateString(intlLocale, { month: 'long', year: 'numeric' })}</span>
+        <button class="icon-btn snz-nav" aria-label={t('snooze.nextMonth')} onClick={() => moveMonth(1)}>
           ›
         </button>
       </div>
       <div
         class="snz-cal"
         role="grid"
-        aria-label="Day"
+        aria-label={t('snooze.day')}
         ref={calEl}
         onKeyDown={(e) => {
           const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
@@ -166,7 +167,7 @@ function CustomTime(props: { now: Date; onPick: (until: number) => void }) {
               }}
               disabled={d < today}
               tabIndex={sameDay(d, day()) ? 0 : -1}
-              aria-label={d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
+              aria-label={d.toLocaleDateString(intlLocale, { weekday: 'long', month: 'long', day: 'numeric' })}
               aria-selected={sameDay(d, day())}
               onClick={() => pickDay(d)}
             >
@@ -181,8 +182,8 @@ function CustomTime(props: { now: Date; onPick: (until: number) => void }) {
           classList={{ invalid: bad() }}
           type="text"
           spellcheck={false}
-          aria-label="Time (↑/↓ to change)"
-          title="Type a time (9, 2pm, 14:15) or use ↑/↓"
+          aria-label={t('snooze.time')}
+          title={t('snooze.timeTitle')}
           value={text()}
           onInput={(e) => readText(e.currentTarget.value)}
           onBlur={takeText}
@@ -204,11 +205,11 @@ function CustomTime(props: { now: Date; onPick: (until: number) => void }) {
         {/* Off but still reachable with Tab (aria-disabled): a disabled button is skipped, and
             Tab would leave the menu, which closes it. */}
         <button class="btn primary small" aria-disabled={!ok()} onClick={() => ok() && props.onPick(until())}>
-          Snooze
+          {t('snooze.snooze')}
         </button>
       </div>
       <div class="snz-summary" aria-live="polite">
-        {bad() ? 'Not a time: try 9, 2pm or 14:15' : ok() ? summary() : 'That time has passed'}
+        {bad() ? t('snooze.notATime') : ok() ? summary() : t('snooze.passed')}
       </div>
     </div>
   );
@@ -240,7 +241,7 @@ export function SnoozeMenu(props: {
         ref={el}
         class="view-menu snooze-menu"
         role="menu"
-        aria-label="Remind me"
+        aria-label={t('snooze.remindMe')}
         style={{ left: `${pos().left}px`, top: `${pos().top}px`, right: 'auto', width: `${MENU_W}px` }}
         onKeyDown={(e) => {
           e.stopPropagation();
@@ -271,12 +272,14 @@ export function SnoozeMenu(props: {
           }
         }}
       >
-        <div class="vm-section" title="At that time it comes back unread at the top of the Inbox">Remind me</div>
+        <div class="vm-section" title={t('snooze.remindMeTitle')}>
+          {t('snooze.remindMe')}
+        </div>
         <Show when={props.snoozedUntil}>
-          {(t) => (
+          {(until) => (
             <button role="menuitem" class="vm-item" onClick={() => props.onUnsnooze()}>
-              <span class="vm-label">Unsnooze</span>
-              <span class="snooze-when">set for {fmtWake(t(), now)}</span>
+              <span class="vm-label">{t('snooze.unsnooze')}</span>
+              <span class="snooze-when">{t('snooze.setFor', { when: fmtWake(until(), now) })}</span>
             </button>
           )}
         </Show>

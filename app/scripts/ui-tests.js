@@ -5755,9 +5755,9 @@ describe('language', () => {
       await page.locator('.view-menu .vm-item', { hasText: 'Størrelse' }).click();
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => /^(Kæmpestor|Meget stor|Stor|Mellem|Lille|Meget lille) \(/.test(document.querySelector('.folder-layer .group-head .group-label')?.textContent ?? ''));
-      // The sidebar's Favorites (the folder's menu isn't translated yet).
+      // The sidebar's Favorites.
       await page.locator('.sidebar .account .folder', { hasText: 'Receipts' }).first().click({ button: 'right' });
-      await page.locator('.ctx-menu .vm-item', { hasText: 'Add to favorites' }).click();
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Føj til favoritter' }).click();
       assert.equal(await page.locator('.sidebar .fav-head').textContent(), 'Favoritter');
       // Settings › Keyboard: the shortcuts' descriptions.
       await page.keyboard.press('ControlOrMeta+,');
@@ -5811,6 +5811,48 @@ describe('language', () => {
       await page.locator('.ctx-menu .vm-item', { hasText: 'Kopier adresse' }).waitFor();
       assert.ok((await page.locator('.ctx-menu .vm-item').first().textContent()).startsWith('Ny besked til '));
       await page.keyboard.press('Escape');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Danish: the list, the message’s buttons, Snooze, a folder’s menu and search help are in it', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      const started = page.waitForEvent('load');
+      await choose(page.locator('.sel.st-language'), 'Dansk');
+      await started;
+      await page.waitForSelector('.folder-layer .row');
+      // The list's header counts.
+      await page.locator('.folder-layer .list-sub', { hasText: /\d+ beskeder/ }).waitFor();
+      await page.locator('.folder-layer .count-unread', { hasText: /\d+ ulæste/ }).waitFor();
+      // The buttons over a message, and Snooze's menu.
+      await page.locator('.folder-layer .row').nth(3).click();
+      await page.locator('.reader .act-bar [aria-label="Arkivér"]').waitFor();
+      await page.locator('.reader .act-bar [aria-label="Markér som læst"], .reader .act-bar [aria-label="Markér som ulæst"]').first().waitFor();
+      await page.locator('.reader [aria-label^="Udsæt"]').first().click();
+      assert.equal(await page.locator('.snooze-menu .vm-section').textContent(), 'Påmind mig');
+      await page.locator('.snooze-menu .vm-item', { hasText: 'I morgen' }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.snooze-menu', { state: 'detached' });
+      // Archived: the toast, and its Undo.
+      await page.locator('.reader .act-bar [aria-label="Arkivér"]').click();
+      await page.locator('.toast', { hasText: 'Arkiveret' }).waitFor();
+      await page.locator('.toast .toast-action', { hasText: 'Fortryd' }).waitFor();
+      // A folder's menu.
+      await page.locator('.sidebar .account .folder', { hasText: 'Receipts' }).first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Markér alle som læst' }).waitFor();
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Omdøb mappe…' }).waitFor();
+      assert.equal(await page.locator('.ctx-menu .vm-item', { hasText: 'Mark all as read' }).count(), 0);
+      await page.keyboard.press('Escape');
+      // Search help: "?" in the empty field.
+      await page.locator('.search-field input').click();
+      await page.keyboard.type('?');
+      assert.equal(await page.locator('.search-help .sh-title').textContent(), 'Søgesyntaks');
+      await page.locator('.search-help .sh-desc', { hasText: 'kun afsender' }).waitFor();
       assert.deepEqual(errors, []);
     } finally {
       await close();

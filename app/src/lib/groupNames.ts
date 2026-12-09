@@ -1,4 +1,4 @@
-import { intlLocale, t } from '../locales';
+import { t } from '../locales';
 import { sizeGroupName, sizeRangeLabel, type GroupNames } from './listGroups';
 
 // The list's group names in the window's language, for lib/listGroups.ts, which stays free of
@@ -26,6 +26,3 @@ export const sizeGroup = (coreLabel: string): string => sizeGroupName(coreLabel,
 
 /** The name of the size group a message of `size` bytes is in. */
 export const sizeGroupOf = (size: number): string => sizeGroup(sizeRangeLabel(size));
-
-/** For the date groups' weekday and month names (MessageList, which isn't converted yet). */
-export { intlLocale };

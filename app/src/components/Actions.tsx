@@ -12,6 +12,7 @@ import { foldersByAccount, folderById, keywordsOk } from '../state';
 import { graphMissing, offerGraph } from './GraphOffer';
 import { ArchiveIcon, ClockIcon, DeleteForeverIcon, ForwardIcon, InboxIcon, JunkIcon, MoreIcon, MoveIcon, ReadIcon, ReplyAllIcon, ReplyIcon, RoleIcon, StarFilledIcon, StarIcon, TagIcon, TrashIcon, UnreadIcon } from './Icons';
 import { startReply } from '../lib/compose';
+import { t } from '../locales';
 
 // ------------------------------------------------------------- popover placement
 
@@ -66,7 +67,7 @@ export function useDismiss(el: () => HTMLElement | undefined, anchor: HTMLElemen
 // ------------------------------------------------------------- confirm dialog
 
 const [confirmReq, setConfirmReq] = createSignal<{ text: string; ok: string; cancel: string; resolve: (v: boolean) => void } | null>(null);
-export function confirmDialog(text: string, ok: string, cancel = 'Cancel'): Promise<boolean> {
+export function confirmDialog(text: string, ok: string, cancel = t('common.cancel')): Promise<boolean> {
   return new Promise((resolve) => setConfirmReq({ text, ok, cancel, resolve }));
 }
 export function ConfirmHost() {
@@ -175,7 +176,7 @@ export function PromptHost() {
             </Show>
             <div class="form-actions">
               <button type="button" class="btn secondary" onClick={close} disabled={busy()}>
-                Cancel
+                {t('common.cancel')}
               </button>
               <button type="submit" class="btn primary" disabled={busy() || !value().trim()}>
                 <Show when={busy()} fallback={r().ok}>
@@ -269,7 +270,7 @@ export function MovePicker(props: {
         class="move-picker"
         classList={{ up: pos().up }}
         role="dialog"
-        aria-label="Move to folder"
+        aria-label={t('actions.picker.label')}
         style={{ left: `${pos().left}px`, top: `${pos().top}px`, width: `${PICK_W}px`, 'max-height': `${PICK_H}px` }}
         onKeyDown={(e) => {
           e.stopPropagation();
@@ -292,15 +293,15 @@ export function MovePicker(props: {
           ref={input}
           class="mp-filter"
           type="text"
-          placeholder="Move to…"
-          aria-label="Filter folders"
+          placeholder={t('actions.move')}
+          aria-label={t('actions.picker.filter')}
           spellcheck={false}
           autocomplete="off"
           value={q()}
           onInput={(e) => setQ(e.currentTarget.value)}
         />
-        <div class="mp-list" role="listbox" aria-label="Folders">
-          <For each={shown()} fallback={<div class="mp-empty">No matching folder</div>}>
+        <div class="mp-list" role="listbox" aria-label={t('actions.picker.folders')}>
+          <For each={shown()} fallback={<div class="mp-empty">{t('actions.picker.noMatch')}</div>}>
             {(f, i) => (
               <div
                 class="mp-row"
@@ -316,7 +317,7 @@ export function MovePicker(props: {
                 </span>
                 <span class="mp-name">{folderLabel(f)}</span>
                 <Show when={fromSender(f) > 0}>
-                  <span class="mp-count" title={`${fmtNum(fromSender(f))} from this sender here`}>
+                  <span class="mp-count" title={t('actions.picker.fromSender', { count: fromSender(f) })}>
                     {fmtNum(fromSender(f))}
                   </span>
                 </Show>
@@ -368,10 +369,10 @@ export interface ActionTarget {
 /** The folders a target's messages are in: one, or a search's several. */
 const foldersOf = (x: ActionTarget) => (x.spread ? x.spread.map(([f]) => f) : [x.folderId]);
 
-function useActions(t: () => ActionTarget | null) {
+function useActions(target: () => ActionTarget | null) {
   /** The role of the folder they're in (of all of them, if they're all alike). */
   const role = () => {
-    const x = t();
+    const x = target();
     if (!x) return null;
     const roles = new Set(foldersOf(x).map((f) => folderById(f)?.role ?? null));
     return roles.size === 1 ? [...roles][0]! : null;
@@ -380,12 +381,12 @@ function useActions(t: () => ActionTarget | null) {
   const inSpam = () => role() === 'junk';
   /** Tags and snooze need a server that keeps keywords of our own (not Outlook's). */
   const canKeywords = () => {
-    const x = t();
+    const x = target();
     return !!x && foldersOf(x).every((f) => keywordsOk(f));
   };
   /** A Microsoft account without Graph on this computer: tags and snooze offer to turn it on. */
   const missingGraph = () => {
-    const x = t();
+    const x = target();
     return x && !canKeywords() ? graphMissing(foldersOf(x)) : undefined;
   };
   /** Tags and snooze can be used, or offered (turned on, then used). */
@@ -393,21 +394,21 @@ function useActions(t: () => ActionTarget | null) {
   const noKeywords = () => {
     const a = missingGraph();
     if (a) offerGraph(a, 'needed');
-    else showToast({ kind: 'error', text: NO_KEYWORDS });
+    else showToast({ kind: 'error', text: t('actions.noKeywords') });
   };
   /** Snooze brings mail back to the Inbox; deleted or spam isn't (and isn't woken: see the
    *  core's `snoozed_due`), so it isn't offered for any of it. */
   const deletedOrSpam = () => {
-    const x = t();
+    const x = target();
     return !!x && foldersOf(x).some((f) => ['trash', 'junk'].includes(folderById(f)?.role ?? ''));
   };
   const canSnooze = () => keywordsReachable() && !deletedOrSpam();
-  const snoozeOff = () => (deletedOrSpam() ? NO_SNOOZE_DELETED : NO_KEYWORDS);
+  const snoozeOff = () => (deletedOrSpam() ? t('actions.noSnoozeDeleted') : t('actions.noKeywords'));
   const [picker, setPicker] = createSignal<HTMLElement | null>(null);
   const [snoozeMenu, setSnoozeMenu] = createSignal<HTMLElement | null>(null);
 
   async function command(c: BarCommand, anchor?: HTMLElement) {
-    const x = t();
+    const x = target();
     if (!x || x.ids.length === 0) return;
     const base = { ids: x.ids, folderId: x.folderId, advance: x.advance, items: x.items, spread: x.spread };
     /** for what takes the messages out of the folder */
@@ -419,11 +420,11 @@ function useActions(t: () => ActionTarget | null) {
         if (!inTrash() && x.items && out.ids.length > 1) {
           // Several picked together: say how many first.
           const n = out.ids.length;
-          if (!(await confirmDialog(`Delete ${n.toLocaleString()} messages?`, `Delete ${n.toLocaleString()} messages`))) return;
+          if (!(await confirmDialog(t('actions.deleteSeveral', { count: n }), t('actions.deleteSeveralButton', { count: n })))) return;
         }
         if (inTrash()) {
           const n = out.ids.length;
-          const ok = await confirmDialog(`Delete ${n === 1 ? '1 message' : `${n} messages`} forever? This can't be undone.`, 'Delete forever');
+          const ok = await confirmDialog(t('actions.deleteForeverConfirm', { count: n }), t('actions.deleteForever'));
           if (ok) return runAction({ kind: 'deleteForever' }, out);
           return;
         }
@@ -438,7 +439,7 @@ function useActions(t: () => ActionTarget | null) {
         return runAction({ kind: x.starred ? 'unflag' : 'flag' }, { ids: [x.starId], folderId: x.folderId, advance: false });
       case 'move':
         if (new Set(foldersOf(x).map((f) => folderById(f)?.accountId)).size > 1) {
-          showToast({ kind: 'error', text: 'Move to… takes the mail of one account at a time: these are in several. Archive, Delete and Spam work on all of them.' });
+          showToast({ kind: 'error', text: t('actions.severalAccounts') });
           return;
         }
         // The trigger toggles: a second press closes it.
@@ -452,7 +453,7 @@ function useActions(t: () => ActionTarget | null) {
         if (!canKeywords()) return noKeywords();
         return clearTags();
       case 'snooze':
-        if (deletedOrSpam()) return showToast({ kind: 'error', text: NO_SNOOZE_DELETED });
+        if (deletedOrSpam()) return showToast({ kind: 'error', text: t('actions.noSnoozeDeleted') });
         if (!canKeywords()) return noKeywords();
         if (anchor) setSnoozeMenu(snoozeMenu() ? null : anchor);
         return;
@@ -474,20 +475,20 @@ function useActions(t: () => ActionTarget | null) {
   const [tagMenu, setTagMenu] = createSignal<HTMLElement | null>(null);
   /** Read/star-like: applied at once, no undo toast. Only sends ids that change. */
   function toggleTag(keyword: string, on: boolean) {
-    const x = t();
+    const x = target();
     if (!x) return;
     const ids = x.ids.filter((_, i) => (x.tagSets[i]?.includes(keyword) ?? false) !== on);
     if (ids.length) void runAction({ kind: 'tag', keyword, on }, { ids, folderId: x.folderId, advance: false, spread: x.spread });
   }
   function clearTags() {
-    const x = t();
+    const x = target();
     if (!x) return;
     const all = new Set(x.tagSets.flat());
     for (const k of all) toggleTag(k, false);
   }
   const tagMenuEl = () => {
     const a = tagMenu();
-    const x = t();
+    const x = target();
     if (!a || !x) return null;
     return (
       <TagMenu
@@ -507,7 +508,7 @@ function useActions(t: () => ActionTarget | null) {
   };
   const snoozeMenuEl = () => {
     const a = snoozeMenu();
-    const x = t();
+    const x = target();
     if (!a || !x) return null;
     // Nothing moves: the messages stay where they are (and on screen).
     const base = { ids: x.ids, folderId: x.folderId, advance: false, spread: x.spread };
@@ -532,7 +533,7 @@ function useActions(t: () => ActionTarget | null) {
   };
   const pickerEl = () => {
     const a = picker();
-    const x = t();
+    const x = target();
     const f = x ? folderById(x.folderId) : undefined;
     if (!a || !x || !f) return null;
     return (
@@ -554,10 +555,6 @@ function useActions(t: () => ActionTarget | null) {
   };
   return { command, inTrash, inSpam, canKeywords, keywordsReachable, missingGraph, canSnooze, snoozeOff, pickerEl, tagMenuEl, snoozeMenuEl, toggleTag };
 }
-
-const NO_KEYWORDS = "This account's mail server doesn't keep tags or snooze times. For a Microsoft account, turn them on in Settings › Accounts.";
-const GRAPH_OFF = 'not on for this account on this computer (turn it on…)';
-const NO_SNOOZE_DELETED = 'Deleted mail and spam can’t be snoozed: move it back first.';
 
 function Btn(props: {
   label: string;
@@ -602,62 +599,62 @@ export function HeaderActions(props: { target: ActionTarget | null }) {
   const x = () => props.target;
   /** Over a conversation: what a button acts on, said in its tooltip. */
   const conv = () => x()?.conversation;
-  const latest = (plain: string, verb: string) => {
+  const latest = (plain: string, from: (name: string) => string) => {
     const c = conv();
     if (!c) return plain;
-    return c.replyFrom ? `${verb} the latest message (from ${c.replyFrom})` : `${plain}: no message to answer here`;
+    return c.replyFrom ? from(c.replyFrom) : t('actions.noMessage', { action: plain });
   };
   const whole = (plain: string, conversation: string) => (conv() ? conversation : plain);
   return (
-    <div class="act-bar" role="toolbar" aria-label="Message actions" classList={{ off: !x() }}>
+    <div class="act-bar" role="toolbar" aria-label={t('actions.toolbar')} classList={{ off: !x() }}>
       <Show when={!x()?.forwardAll}>
-        <Btn label={latest('Reply', 'Reply to')} key={hint('reply')} onClick={() => void a.command('reply')}>
+        <Btn label={latest(t('actions.reply'), (name) => t('actions.replyLatest', { name }))} key={hint('reply')} onClick={() => void a.command('reply')}>
           <ReplyIcon />
         </Btn>
-        <Btn label={latest('Reply all', 'Reply all to')} key={hint('reply-all')} onClick={() => void a.command('replyAll')}>
+        <Btn label={latest(t('actions.replyAll'), (name) => t('actions.replyAllLatest', { name }))} key={hint('reply-all')} onClick={() => void a.command('replyAll')}>
           <ReplyAllIcon />
         </Btn>
       </Show>
-      <Btn label={x()?.forwardAll ? 'Forward as attachments' : latest('Forward', 'Forward')} key={hint('forward')} onClick={() => void a.command('forward')}>
+      <Btn label={x()?.forwardAll ? t('actions.forwardAttachments') : latest(t('actions.forward'), (name) => t('actions.forwardLatest', { name }))} key={hint('forward')} onClick={() => void a.command('forward')}>
         <ForwardIcon />
       </Btn>
       <span class="act-sep" />
-      <Btn label={whole('Archive', 'Archive the conversation')} key={hint('archive')} onClick={() => void a.command('archive')}>
+      <Btn label={whole(t('actions.archive'), t('actions.archiveConversation'))} key={hint('archive')} onClick={() => void a.command('archive')}>
         <ArchiveIcon />
       </Btn>
       <Show
         when={a.inTrash()}
         fallback={
-          <Btn label={whole('Delete', 'Delete the conversation')} key={hint('delete')} onClick={() => void a.command('delete')}>
+          <Btn label={whole(t('actions.delete'), t('actions.deleteConversation'))} key={hint('delete')} onClick={() => void a.command('delete')}>
             <TrashIcon />
           </Btn>
         }
       >
-        <Btn label={whole('Delete forever', 'Delete the conversation forever')} key={hint('delete')} danger onClick={() => void a.command('delete')}>
+        <Btn label={whole(t('actions.deleteForever'), t('actions.deleteConversationForever'))} key={hint('delete')} danger onClick={() => void a.command('delete')}>
           <DeleteForeverIcon />
         </Btn>
       </Show>
-      <Btn label={whole('Move to…', 'Move the conversation to…')} key={hint('move')} ref={(e) => (moveBtn = e)} onClick={(el) => void a.command('move', el)}>
+      <Btn label={whole(t('actions.move'), t('actions.moveConversation'))} key={hint('move')} ref={(e) => (moveBtn = e)} onClick={(el) => void a.command('move', el)}>
         <MoveIcon />
       </Btn>
       <Show
         when={a.inSpam()}
         fallback={
-          <Btn label={whole('Spam', 'Mark the conversation as spam')} key={hint('spam')} onClick={() => void a.command('spam')}>
+          <Btn label={whole(t('actions.spam'), t('actions.spamConversation'))} key={hint('spam')} onClick={() => void a.command('spam')}>
             <JunkIcon />
           </Btn>
         }
       >
-        <Btn label={whole('Not spam', 'The conversation isn’t spam')} key={hint('spam')} onClick={() => void a.command('spam')}>
+        <Btn label={whole(t('actions.notSpam'), t('actions.notSpamConversation'))} key={hint('spam')} onClick={() => void a.command('spam')}>
           <InboxIcon />
         </Btn>
       </Show>
-      <Btn label={x()?.anyUnread ? 'Mark as read' : 'Mark as unread'} key={hint('unread')} onClick={() => void a.command('unread')}>
+      <Btn label={x()?.anyUnread ? t('actions.markRead') : t('actions.markUnread')} key={hint('unread')} onClick={() => void a.command('unread')}>
         <Show when={x()?.anyUnread} fallback={<UnreadIcon />}>
           <ReadIcon />
         </Show>
       </Btn>
-      <Btn label={x()?.starred ? 'Unstar' : 'Star'} key={hint('star')} onClick={() => void a.command('star')}>
+      <Btn label={x()?.starred ? t('actions.unstar') : t('actions.star')} key={hint('star')} onClick={() => void a.command('star')}>
         <Show when={x()?.starred} fallback={<StarIcon />}>
           <StarFilledIcon class="icon starred" />
         </Show>
@@ -667,10 +664,10 @@ export function HeaderActions(props: { target: ActionTarget | null }) {
       <Btn
         label={
           !x() || (a.canSnooze() && a.canKeywords())
-            ? 'Snooze: remind me later…'
+            ? t('actions.snooze')
             : a.canSnooze()
-              ? `Snooze: ${GRAPH_OFF}`
-              : `Snooze: ${a.snoozeOff()}`
+              ? t('actions.snoozeOff', { why: t('actions.graphOff') })
+              : t('actions.snoozeOff', { why: a.snoozeOff() })
         }
         key={!x() || a.canSnooze() ? hint('snooze') : undefined}
         disabled={!!x() && !a.canSnooze()}
@@ -680,7 +677,7 @@ export function HeaderActions(props: { target: ActionTarget | null }) {
         <ClockIcon />
       </Btn>
       <Btn
-        label={a.canKeywords() ? 'Tag' : a.keywordsReachable() ? `Tags: ${GRAPH_OFF}` : `Tags: ${NO_KEYWORDS}`}
+        label={a.canKeywords() ? t('actions.tag') : a.keywordsReachable() ? t('actions.tagsOff', { why: t('actions.graphOff') }) : t('actions.tagsOff', { why: t('actions.noKeywords') })}
         key={a.keywordsReachable() ? `${hint('tag-n')}, ${hint('tag-clear')}` : undefined}
         disabled={!!x() && !a.keywordsReachable()}
         ref={(e) => (tagBtn = e)}
@@ -702,18 +699,18 @@ export function CardActions(props: { target: ActionTarget }) {
   let moreBtn!: HTMLButtonElement;
   return (
     <span class="card-acts" onClick={(e) => e.stopPropagation()}>
-      <Btn label="Reply" onClick={() => void a.command('reply')}>
+      <Btn label={t('actions.reply')} onClick={() => void a.command('reply')}>
         <ReplyIcon size={14} />
       </Btn>
-      <Btn label="Archive" onClick={() => void a.command('archive')}>
+      <Btn label={t('actions.archive')} onClick={() => void a.command('archive')}>
         <ArchiveIcon size={14} />
       </Btn>
-      <Btn label={a.inTrash() ? 'Delete forever' : 'Delete'} danger={a.inTrash()} onClick={() => void a.command('delete')}>
+      <Btn label={a.inTrash() ? t('actions.deleteForever') : t('actions.delete')} danger={a.inTrash()} onClick={() => void a.command('delete')}>
         <Show when={a.inTrash()} fallback={<TrashIcon size={14} />}>
           <DeleteForeverIcon size={14} />
         </Show>
       </Btn>
-      <Btn label="More actions" ref={(e) => (moreBtn = e)} onClick={(el) => setMenu(menu() ? null : el)}>
+      <Btn label={t('actions.more')} ref={(e) => (moreBtn = e)} onClick={(el) => setMenu(menu() ? null : el)}>
         <MoreIcon size={14} />
       </Btn>
       <Show when={menu()}>
@@ -763,14 +760,14 @@ function CardMenu(props: {
     }),
   );
   const all: [BarCommand, () => string][] = [
-    ['replyAll', () => 'Reply all'],
-    ['forward', () => 'Forward'],
-    ['move', () => 'Move to…'],
-    ['tag-menu', () => 'Tag…'],
-    ['snooze', () => 'Snooze…'],
-    ['spam', () => (props.inSpam ? 'Not spam' : 'Spam')],
-    ['unread', () => (props.target.anyUnread ? 'Mark as read' : 'Mark as unread')],
-    ['star', () => (props.target.starred ? 'Unstar' : 'Star')],
+    ['replyAll', () => t('actions.replyAll')],
+    ['forward', () => t('actions.forward')],
+    ['move', () => t('actions.move')],
+    ['tag-menu', () => t('actions.tagMenu')],
+    ['snooze', () => t('actions.snoozeMenu')],
+    ['spam', () => (props.inSpam ? t('actions.notSpam') : t('actions.spam'))],
+    ['unread', () => (props.target.anyUnread ? t('actions.markRead') : t('actions.markUnread'))],
+    ['star', () => (props.target.starred ? t('actions.unstar') : t('actions.star'))],
   ];
   // Tags only where the server keeps them; snooze also not for deleted mail or spam.
   const items = all.filter(([c]) => (c === 'snooze' ? props.canSnooze : c !== 'tag-menu' || props.canKeywords));
