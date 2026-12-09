@@ -11,7 +11,8 @@
     "tauri": "node scripts/tauri.js",
     "screenshots": "node scripts/screenshots.js",
     "test:ui": "node --test --test-concurrency=1 scripts/ui-tests.js",
-    "test:unit": "node --test scripts/unit-tests.js"
+    "test:unit": "node --test scripts/unit-tests.js",
+    "i18n:check": "node scripts/i18n-check.js"
   },
   "dependencies": {
     "@tanstack/solid-virtual": "3.13.48",

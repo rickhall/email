@@ -39,9 +39,10 @@ These rules apply to every change, by people and by agents.
 ## Writing for the user
 
 - US spelling in UI text and docs: color, favorite, behavior, canceled, organize.
-- New UI text goes in `app/src/locales/en.ts` and is shown with `t()`, never written inline. A
-  component you work on that still has inline text: move what you touch, or the whole file if
-  it's small (see "UI text" in `docs/DEVELOPING.md`; the unit tests check converted files).
+- New UI text goes in `app/src/locales/en.ts` and is shown with `t()`, never written inline. It
+  also goes in each other catalog there, at the same place, or in `NOT_YET` in
+  `app/scripts/i18n-check.js` until it's translated. A component you work on that still has
+  inline text: move what you touch, or the whole file if it's small (see "UI text" in `docs/DEVELOPING.md`; the unit tests check converted files).
 - Don't name features or themes after another company's product. Naming a service the feature
   uses (Google Contacts, Microsoft Graph) is fine.
 - Markdown tables have real column headers. If a table doesn't need them, use a list.

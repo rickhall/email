@@ -20,6 +20,7 @@ import { en } from '../src/locales/en.ts';
 import { da } from '../src/locales/da.ts';
 import { zhCN } from '../src/locales/zh-CN.ts';
 import { uiTextProblems } from './ui-text-check.js';
+import { catalogProblems, i18nProblems } from './i18n-check.js';
 
 const a = (addr, name = null) => ({ name, addr });
 const addrs = (list) => list.map((x) => x.addr);
@@ -509,6 +510,19 @@ test('the English text has no group named other (that marks a count)', () => {
 
 test('UI text: US spelling, and none inline in a file that uses t() (scripts/ui-text-check.js)', () => {
   assert.deepEqual(uiTextProblems(), []);
+});
+
+test('each translation has every text English has, in en.ts\'s order, or lists it as not yet (scripts/i18n-check.js)', async () => {
+  assert.deepEqual(await i18nProblems(), []);
+});
+
+test('the translations check finds a missing text, one out of order, and a NOT_YET that was done', () => {
+  const en = { a: { one: 'One', two: 'Two', count: { one: '{count} day', other: '{count} days' } }, b: 'Bee' };
+  assert.deepEqual(catalogProblems('xx', { a: { one: 'Un', two: 'Deux', count: { one: '{count} jour', other: '{count} jours' } }, b: 'Abeille' }, en), []);
+  assert.deepEqual(catalogProblems('xx', { a: { one: 'Un', count: { other: '{count} jours' } } }, en), ['xx: a.two: not translated (English: "Two")', 'xx: b: not translated (English: "Bee")']);
+  assert.deepEqual(catalogProblems('xx', { a: { one: 'Un' } }, en, ['a.two', 'a.count', 'b']), []);
+  assert.deepEqual(catalogProblems('xx', { b: 'Abeille', a: { two: 'Deux', one: 'Un', count: { other: '{count} jours' } } }, en), ['xx: a.two: out of order (en.ts has a.one here)', 'xx: b: out of order (en.ts has a here)']);
+  assert.deepEqual(catalogProblems('xx', { a: { one: 'Un', two: 'Deux', count: { other: '{count} jours' } }, b: 'Abeille' }, en, ['b']), ['xx: b: translated, so out of NOT_YET']);
 });
 
 test('is: and has: terms are states, not words; one search doesn\'t know is text', () => {
