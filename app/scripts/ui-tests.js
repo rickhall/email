@@ -5693,6 +5693,31 @@ describe('language', () => {
       await close();
     }
   });
+
+  test('Settings › General › Language: Danish (a draft, English where it has no text yet)', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      const box = () => page.locator('.sel.st-language');
+      const started = page.waitForEvent('load');
+      await choose(box(), 'Dansk');
+      await started;
+      await page.waitForSelector('.folder-layer .row');
+      assert.equal(await page.evaluate(() => document.documentElement.lang), 'da');
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'Generelt' }).click();
+      assert.deepEqual((await page.locator('.st-nav-item').allTextContents()).slice(0, 3), ['Generelt', 'Konti', 'Signaturer']);
+      await page.getByText('Et udkast: det, der endnu ikke er oversat, vises på engelsk.').waitFor();
+      assert.equal((await box().textContent()).trim(), 'Dansk');
+      // What isn't translated yet is in English: the sidebar's folders.
+      await page.keyboard.press('Escape');
+      await page.locator('.sidebar .folder', { hasText: 'Inbox' }).first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe('notifications of each account', () => {

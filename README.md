@@ -221,7 +221,7 @@ as ⌘M does on macOS.
 ![Settings › Keyboard](docs/screenshots/keyboard.png)
 ![The keyboard shortcuts sheet](docs/screenshots/shortcuts.png)
 
-**And also:** Settings in English or Simplified Chinese (a draft, more of the app to come: Settings ›
+**And also:** Settings in English, Danish or Simplified Chinese (drafts, more of the app to come: Settings ›
 General › Language); notifications for new mail, which each account can show with less detail, play
 silently or not show at all; email links from your browser opening a new message
 (Settings › General › Make Email the default); your own order and markers for accounts;
