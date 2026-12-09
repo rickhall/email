@@ -32,6 +32,7 @@ import { t } from '../locales';
 import { commandFor } from '../lib/shortcuts';
 import { isTextInput } from './ShortcutsSheet';
 import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
+import { UnsubscribeButton } from './Unsubscribe';
 
 // ------------------------------------------------------------- auto-height frame
 
@@ -146,6 +147,8 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
                 &lt;{props.m.fromAddr}&gt;
               </span>
             </Show>
+            {/* A newsletter's (#117), as in the reader: its room kept for every card. */}
+            <UnsubscribeButton messageId={id} detail={detail()} from={{ name: props.m.fromName || null, addr: props.m.fromAddr }} folderId={props.m.folderId} />
           </div>
           <div class="recips">
             <Show when={detail()} fallback={<span class="recips-label">&nbsp;</span>}>

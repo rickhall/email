@@ -431,7 +431,7 @@ fn redirect_target(loc: &str, base: &str) -> Option<String> {
 }
 
 /// An address on the internet: not this machine, the local network, link-local or the like.
-fn is_public(ip: IpAddr) -> bool {
+pub(crate) fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();

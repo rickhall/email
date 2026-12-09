@@ -24,6 +24,7 @@ pub mod sort;
 pub mod store;
 pub mod sync;
 pub mod tags;
+pub mod unsubscribe;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -523,6 +524,7 @@ impl Core {
         }
         let store = Arc::new(store);
         Self::mark_vouched_senders(store.clone(), events.clone());
+        Self::mark_list_ids(store.clone());
         Ok(Core {
             google_locks: Mutex::new(HashMap::new()),
             icon_lookups: Mutex::new(HashMap::new()),
@@ -1823,6 +1825,12 @@ impl Core {
     /// Queue a message: built now, sent after the undo window (`SEND_DELAY_MS`) unless taken
     /// back with `cancel_send`.
     pub async fn send_message(&self, req: SendRequest) -> Result<SendQueued> {
+        self.queue_message(req, true).await
+    }
+
+    /// `send_message`; `suggest`: its recipients go to the top of the composer's suggestions
+    /// (not a list's unsubscribe address).
+    async fn queue_message(&self, req: SendRequest, suggest: bool) -> Result<SendQueued> {
         let account = self.account(req.account_id)?;
         if account.smtp().is_none() {
             bail!("No outgoing (SMTP) server is set for {}: set one in Settings › Accounts › Connection.", account.email);
@@ -1833,7 +1841,9 @@ impl Core {
         if recipients.is_empty() {
             bail!("Add at least one recipient.");
         }
-        self.note_sent_to(&msg.to.iter().chain(&msg.cc).chain(&msg.bcc).cloned().collect::<Vec<_>>());
+        if suggest {
+            self.note_sent_to(&msg.to.iter().chain(&msg.cc).chain(&msg.bcc).cloned().collect::<Vec<_>>());
+        }
         if let Some(fwd) = req.forwarding {
             for &index in &req.forward_attachments {
                 let (name, content_type, data) = self.attachment(fwd, index).await?;
@@ -2539,6 +2549,27 @@ impl Core {
         });
     }
 
+    /// Bodies stored before their List-Id was recorded get it (`Store::mark_list_ids`), in the
+    /// background a batch at a time, for Unsubscribe's counts.
+    fn mark_list_ids(store: Arc<Store>) {
+        std::thread::spawn(move || {
+            let (mut after, mut batches) = (0, 0);
+            loop {
+                match store.mark_list_ids(after, 500) {
+                    Ok(Some(last)) => (after, batches) = (last, batches + 1),
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!("reading stored mail's List-Ids: {e:#}");
+                        return;
+                    }
+                }
+            }
+            if batches > 0 {
+                tracing::info!(batches, "stored mail's List-Ids read");
+            }
+        });
+    }
+
     /// Mail just sent: its recipients go to the top of the suggestions now.
     fn note_sent_to(&self, recipients: &[Addr]) {
         let now = chrono::Utc::now().timestamp();
@@ -2757,6 +2788,7 @@ impl Core {
                         d.remote_allowed = self.store.allow_remote(id, false, false)? || self.original_loads_images(id)?;
                     } else {
                         d.remote_allowed = self.incoming_images(id, d)?;
+                        d.unsubscribe = self.unsubscribe_offer(id, &raw)?.map(|(offer, _)| offer);
                     }
                     d.tags = self.store.message_tags(id)?;
                     d.from_vouched = self.store.is_from_vouched(id)?;
@@ -2853,6 +2885,135 @@ impl Core {
             || auth_server.is_some_and(|s| {
                 [Some(account.imap_host.as_str()), account.smtp_host.as_deref()].into_iter().flatten().any(|h| own(h).as_deref() == Some(s))
             })
+    }
+
+    // ---- unsubscribing by the message's List-Unsubscribe headers (#117) --------------------
+
+    /// How the list message `id` (with the stored message `raw`) came from can be left, and its
+    /// headers; None for mail without a usable List-Unsubscribe, the user's own (in Sent or
+    /// Drafts, or from one of their addresses), and mail only in Trash or Spam. One-click only
+    /// where the account's server checks senders (`server_checks_senders`: its topmost
+    /// Authentication-Results is its own) and passed a DKIM signature covering both headers.
+    fn unsubscribe_offer(&self, id: i64, raw: &[u8]) -> Result<Option<(UnsubscribeOffer, unsubscribe::ListHeaders)>> {
+        let Some(msg) = mail_parser::MessageParser::default().parse_headers(raw) else { return Ok(None) };
+        let h = unsubscribe::list_headers(&msg);
+        if !h.any() || self.store.in_sent_or_drafts(id)? || self.store.only_in_trash_or_spam(id)? {
+            return Ok(None);
+        }
+        let Some(account_id) = self.store.message_account(id)? else { return Ok(None) };
+        let account = self.account(account_id)?;
+        let from = self.store.message_from_addr(id)?.unwrap_or_default();
+        let own = self.store.accounts()?.iter().any(|a| a.email.eq_ignore_ascii_case(&from))
+            || self.store.identities()?.iter().any(|i| i.email.eq_ignore_ascii_case(&from));
+        if own {
+            return Ok(None);
+        }
+        let signed = Self::server_checks_senders(&account, mime::auth_server(&msg).as_deref())
+            && unsubscribe::dkim_covers(&msg, &unsubscribe::SIGNED_HEADERS);
+        let Some(method) = unsubscribe::choose(&h, signed) else { return Ok(None) };
+        let key = unsubscribe::list_key(h.list_id.as_deref(), &from);
+        let offer = UnsubscribeOffer {
+            method,
+            https: h.https.clone(),
+            mailto: h.mailto.as_deref().and_then(unsubscribe::parse_mailto).and_then(|m| m.to.into_iter().next()),
+            list_id: h.list_id.clone(),
+            unsubscribed: self.store.unsubscribed_at(account_id, &key)?,
+        };
+        Ok(Some((offer, h)))
+    }
+
+    /// Unsubscribe from the list message `id` came from, by `method`, which the message must
+    /// offer (`unsubscribe_offer`, read again here from its stored headers; nothing the window
+    /// says is used): one-click POSTs to its https: address; mailto: sends the message its
+    /// mailto: describes, without a signature, from the address it came to (as a reply would
+    /// go), through the outbox like any other, so it shows in Sent; a link is only handed back,
+    /// for the window to open. Done (for a POST: answered with success), the list is
+    /// remembered as unsubscribed from in this account.
+    pub async fn unsubscribe(&self, id: i64, method: UnsubscribeMethod) -> Result<UnsubscribeOutcome> {
+        let raw = self.store.body(id)?.ok_or_else(|| anyhow!("This message isn't downloaded yet."))?;
+        let (offer, h) = self.unsubscribe_offer(id, &raw)?.ok_or_else(|| {
+            anyhow!("There's no way to unsubscribe from this message: its headers have none, or it's your own, or it's in Trash or Spam.")
+        })?;
+        let account_id = self.store.message_account(id)?.ok_or_else(|| anyhow!("no such message"))?;
+        let from = self.store.message_from_addr(id)?.unwrap_or_default();
+        let outcome = match method {
+            UnsubscribeMethod::OneClick => {
+                if offer.method != UnsubscribeMethod::OneClick {
+                    bail!(
+                        "One-click unsubscribe isn't offered for this message: it doesn't ask for it, or nothing shows the \
+                         list signed its unsubscribe headers (a DKIM signature your mail server checked)."
+                    );
+                }
+                let outcome = unsubscribe::one_click(h.https.as_deref().unwrap_or_default()).await;
+                tracing::info!(ok = outcome.ok, status = ?outcome.status, detail = ?outcome.detail, "one-click unsubscribe");
+                outcome
+            }
+            UnsubscribeMethod::Mailto => {
+                let m = h
+                    .mailto
+                    .as_deref()
+                    .and_then(unsubscribe::parse_mailto)
+                    .ok_or_else(|| anyhow!("This message has no address to write to to unsubscribe."))?;
+                let account = self.account(account_id)?;
+                let ids: Vec<identities::Identity> = self.store.identities()?.into_iter().filter(|i| i.account_id == account_id).collect();
+                // The address it came to (To, Cc, the server's Delivered-To…), as for a reply.
+                let came_to: Vec<String> = mail_parser::MessageParser::default()
+                    .parse_headers(&raw)
+                    .map(|msg| {
+                        [msg.to(), msg.cc()].into_iter().flatten().flat_map(|a| a.iter()).filter_map(|a| a.address().map(str::to_string)).collect()
+                    })
+                    .unwrap_or_default();
+                let came_to: Vec<String> = came_to.into_iter().chain(mime::delivered_to(&raw)).collect();
+                let req = SendRequest {
+                    account_id: account.id,
+                    to: m.to.iter().map(|a| Addr { name: None, addr: a.clone() }).collect(),
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: if m.subject.is_empty() { "unsubscribe".into() } else { m.subject },
+                    html: compose::text_to_html(&m.body),
+                    attachments: Vec::new(),
+                    replying_to: None,
+                    forwarding: None,
+                    forward_attachments: Vec::new(),
+                    forward_messages: Vec::new(),
+                    draft: None,
+                    draft_id: None,
+                    from_identity: identities::for_reply(&account.email, &ids, &came_to),
+                    listed: true,
+                    replaces: None,
+                };
+                self.queue_message(req, false).await?;
+                UnsubscribeOutcome { ok: true, ..Default::default() }
+            }
+            UnsubscribeMethod::Link => {
+                let url = h.https.clone().ok_or_else(|| anyhow!("This message has no unsubscribe page to open."))?;
+                UnsubscribeOutcome { ok: true, link: Some(url), ..Default::default() }
+            }
+        };
+        if outcome.ok {
+            let how = match method {
+                UnsubscribeMethod::OneClick => "oneClick",
+                UnsubscribeMethod::Mailto => "mailto",
+                UnsubscribeMethod::Link => "link",
+            };
+            let now = chrono::Utc::now().timestamp();
+            self.store.set_unsubscribed(account_id, &unsubscribe::list_key(h.list_id.as_deref(), &from), how, now)?;
+        }
+        Ok(outcome)
+    }
+
+    /// How much of the list message `id` came from is in its account, and how much of it was
+    /// read (`Store::list_counts`): by its List-Id, else its sender's address. Nothing is
+    /// contacted.
+    pub fn unsubscribe_counts(&self, id: i64) -> Result<ListCounts> {
+        let account_id = self.store.message_account(id)?.ok_or_else(|| anyhow!("no such message"))?;
+        let from = self.store.message_from_addr(id)?.unwrap_or_default();
+        let list_id = match self.store.body(id)? {
+            Some(raw) => unsubscribe::list_headers_of(&raw).list_id,
+            None => None,
+        };
+        let (messages, read) = self.store.list_counts(account_id, list_id.as_deref(), &from)?;
+        Ok(ListCounts { messages, read, by_list: list_id.is_some() })
     }
 
     // ---- settings in a message the user sends themselves (`settings_file`, #94) ------------
@@ -3959,6 +4120,106 @@ mod nickname_tests {
         core.set_account_nickname(acct.id, Some("   ")).unwrap();
         assert_eq!(get().nickname, None, "empty: none (its address)");
         assert!(core.set_account_nickname(9999, Some("x")).is_err(), "no such account");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod unsubscribe_tests {
+    use super::*;
+    use crate::store::{HeaderRecord, ListedFolder};
+
+    /// Gmail's check of a signature by example.com that covers both unsubscribe headers.
+    const SIGNED: &str = "Authentication-Results: mx.google.com; dkim=pass header.i=@example.com header.s=s1\r\n\
+        DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=s1; h=From:Subject:List-Unsubscribe:List-Unsubscribe-Post; bh=x; b=y\r\n";
+
+    fn newsletter(from: &str, extra: &str) -> String {
+        format!(
+            "{extra}From: Example Weekly <{from}>\r\nTo: john.doe@example.com\r\nList-Id: Example Weekly <weekly.example.com>\r\n\
+             List-Unsubscribe: <https://example.com/u?id=1>, <mailto:leave@example.com?subject=unsubscribe&body=Remove%20me>\r\n\
+             List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nSubject: This week\r\n\r\nHi\r\n"
+        )
+    }
+
+    /// The reader's Unsubscribe button (#117): one-click only where the account's server checked
+    /// a DKIM signature covering both headers, else the mailto:; never for the user's own mail
+    /// or mail in Trash or Spam. A mailto: goes out through the outbox, shows in Sent, and the
+    /// list (by its List-Id) reads as unsubscribed from then on, for its other messages too.
+    #[tokio::test]
+    async fn the_button_offers_the_best_method_the_message_allows() {
+        let dir = std::env::temp_dir().join(format!("mail-core-unsubscribe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let lf = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role: Some(role), selectable: true };
+        let gmail = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+        let own = core.store.insert_account("jd@example.org", "J. Doe", Provider::Imap, "mail.example.org", 993).unwrap();
+        for a in [gmail.id, own.id] {
+            core.store
+                .sync_folder_list(a, &[
+                    lf("INBOX", FolderRole::Inbox),
+                    lf("Sent", FolderRole::Sent),
+                    lf("Spam", FolderRole::Junk),
+                    lf("Trash", FolderRole::Trash),
+                ])
+                .unwrap();
+        }
+        let folder = |a: i64, role| core.store.folders(a).unwrap().into_iter().find(|f| f.role == Some(role)).unwrap().id;
+        let put = |a: i64, role, uid: u32, from: &str, raw: String| {
+            let f = folder(a, role);
+            let rec = HeaderRecord { uid, subject: "This week".into(), from_addr: from.into(), date: 1_800_000_000 + uid as i64, ..Default::default() };
+            core.store.upsert_headers(a, f, &[rec], &std::collections::HashMap::new()).unwrap();
+            let id = core.store.message_ids_for_uids(f, &[uid]).unwrap()[0];
+            core.store.store_body(id, raw.as_bytes(), None, false, None).unwrap();
+            id
+        };
+        let offer = |id| core.get_message(id).unwrap().unwrap().unsubscribe;
+        let method = |id| offer(id).map(|o| o.method);
+
+        let signed = put(gmail.id, FolderRole::Inbox, 1, "news@example.com", newsletter("news@example.com", SIGNED));
+        let o = offer(signed).expect("a newsletter");
+        assert_eq!(o.method, UnsubscribeMethod::OneClick);
+        assert_eq!(
+            (o.https.as_deref(), o.mailto.as_deref(), o.list_id.as_deref()),
+            (Some("https://example.com/u?id=1"), Some("leave@example.com"), Some("weekly.example.com"))
+        );
+        assert_eq!(o.unsubscribed, None);
+        let unsigned = put(gmail.id, FolderRole::Inbox, 2, "news@example.com", newsletter("news@example.com", ""));
+        assert_eq!(method(unsigned), Some(UnsubscribeMethod::Mailto), "no signature checked: the mailto:");
+        // Not in Spam or Trash, not the user's own (sent, or from their address), not without the headers.
+        assert_eq!(method(put(gmail.id, FolderRole::Junk, 3, "news@example.com", newsletter("news@example.com", SIGNED))), None);
+        assert_eq!(method(put(gmail.id, FolderRole::Trash, 4, "news@example.com", newsletter("news@example.com", SIGNED))), None);
+        assert_eq!(method(put(gmail.id, FolderRole::Sent, 5, "john.doe@example.com", newsletter("john.doe@example.com", ""))), None);
+        assert_eq!(method(put(gmail.id, FolderRole::Inbox, 6, "john.doe@example.com", newsletter("john.doe@example.com", ""))), None);
+        let personal = "From: Jane Doe <jane.doe@example.net>\r\nTo: john.doe@example.com\r\nSubject: Lunch\r\n\r\nHi\r\n".to_string();
+        assert_eq!(method(put(gmail.id, FolderRole::Inbox, 7, "jane.doe@example.net", personal)), None);
+        // A server that writes no checks of its own: the same header proves nothing (the
+        // sender could have written it); one by the account's own server does.
+        let elsewhere = put(own.id, FolderRole::Inbox, 1, "news@example.com", newsletter("news@example.com", SIGNED));
+        assert_eq!(method(elsewhere), Some(UnsubscribeMethod::Mailto));
+        let own_check = SIGNED.replace("mx.google.com", "mx.example.org");
+        assert_eq!(method(put(own.id, FolderRole::Inbox, 2, "news@example.com", newsletter("news@example.com", &own_check))), Some(UnsubscribeMethod::OneClick));
+
+        // Only a method the message offers: never one-click where it isn't.
+        assert!(core.unsubscribe(unsigned, UnsubscribeMethod::OneClick).await.is_err());
+        // The counts: the list's four messages with its List-Id (the two from John's own address
+        // too), not the ones in Spam or Trash.
+        assert_eq!(core.unsubscribe_counts(signed).unwrap(), ListCounts { messages: 4, read: 0, by_list: true });
+
+        // mailto: the message it describes, from the account it came to, shown in Sent.
+        let done = core.unsubscribe(unsigned, UnsubscribeMethod::Mailto).await.unwrap();
+        assert!(done.ok && done.failure.is_none());
+        let sent = core.store.list_messages(folder(gmail.id, FolderRole::Sent), 0, 10).unwrap();
+        let copy = sent.messages.iter().find(|m| m.subject == "unsubscribe").expect("in Sent");
+        assert_eq!(copy.from_addr, "john.doe@example.com");
+        let raw = String::from_utf8(core.store.body(copy.id).unwrap().unwrap()).unwrap();
+        assert!(raw.contains("leave@example.com") && raw.contains("Remove me"), "{raw}");
+        // The list reads as unsubscribed from, for its other messages too; in this account only.
+        assert!(offer(unsigned).unwrap().unsubscribed.is_some());
+        assert!(offer(signed).unwrap().unsubscribed.is_some(), "the same List-Id");
+        assert!(offer(elsewhere).unwrap().unsubscribed.is_none(), "another account");
+        // A page: handed back for the window to open.
+        let page = core.unsubscribe(signed, UnsubscribeMethod::Link).await.unwrap();
+        assert_eq!(page.link.as_deref(), Some("https://example.com/u?id=1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

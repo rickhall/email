@@ -18,7 +18,7 @@ interface Peek {
 const [peek, setPeek] = createSignal<Peek | null>(null);
 
 /** lib/linkCheck.ts's words, in the window's language: its holes left in, for it to fill. */
-const WORDS: LinkWords = {
+export const WORDS: LinkWords = {
   here: t('linkPeek.here', { href: '{href}' }),
   nowhere: t('linkPeek.nowhere', { href: '{href}' }),
   dead: t('linkPeek.dead'),

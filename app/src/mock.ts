@@ -28,6 +28,7 @@ import type {
   GoogleStatus,
   ListFilter,
   TagDef,
+  UnsubscribeOffer,
   Action,
   ActionResult,
   MenuActionId,
@@ -433,6 +434,63 @@ const LONG_HISTORY_HTML = `<p>Hi Elena,</p>
 <p>Here's the first draft of the plan. Option A is cheaper but slower; option B gets us to launch three weeks earlier.</p></blockquote>
 <p>Best,<br>John</p>`;
 
+/** `?newsletters`: lists with List-Unsubscribe headers (#117), each by its method. Invented
+ *  senders on reserved domains. Example Weekly has a signed one-click (and a mailto:), the
+ *  Garden Club only a mailto:, Example Deals only its page. */
+interface MockList {
+  name: string;
+  addr: string;
+  listId: string | null;
+  https: string | null;
+  mailto: string | null;
+  /** List-Unsubscribe-Post, with a DKIM signature the server checked over both headers */
+  oneClick: boolean;
+  subjects: string[];
+  /** which of them were read */
+  read: boolean[];
+}
+const NEWSLETTERS: MockList[] = [
+  {
+    name: 'Example Weekly',
+    addr: 'news@weekly.example.com',
+    listId: 'weekly.example.com',
+    https: 'https://weekly.example.com/unsubscribe?u=jd42',
+    mailto: 'mailto:leave@weekly.example.com?subject=unsubscribe',
+    oneClick: true,
+    subjects: ['This week: the quiet return of the bicycle', 'This week: ten small gardens', 'This week: bread, slowly', 'This week: a map of the old harbor'],
+    read: [false, true, false, false],
+  },
+  {
+    name: 'Garden Club',
+    addr: 'club@garden.example.org',
+    listId: 'members.garden.example.org',
+    https: null,
+    mailto: 'mailto:leave@garden.example.org?subject=Unsubscribe&body=Please%20take%20me%20off%20the%20list.',
+    oneClick: false,
+    subjects: ['Seed swap on Saturday', 'Your October planting guide'],
+    read: [false, true],
+  },
+  {
+    name: 'Example Deals',
+    addr: 'deals@shop.example.net',
+    listId: null,
+    https: 'https://shop.example.net/email-preferences',
+    mailto: null,
+    oneClick: false,
+    subjects: ['20% off rain jackets this week', 'New in: wool socks'],
+    read: [false, false],
+  },
+];
+
+function newsletterHtml(list: MockList, subject: string): string {
+  return `<div style="max-width:560px;margin:0 auto;font:15px/1.6 Georgia,serif;color:#222">
+<p style="font:600 12px/1.4 Helvetica,Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#2f6f4f">${list.name}</p>
+<h2 style="font:700 22px/1.3 Georgia,serif;margin:0 0 12px">${subject}</h2>
+<p>Hello John, here’s what’s new this week. Thanks for reading.</p>
+<p style="font:12px/1.5 Helvetica,Arial,sans-serif;color:#777;margin-top:28px">You get this because you signed up at ${(list.listId ?? list.addr.split('@')[1]) ?? ''}.</p>
+</div>`;
+}
+
 interface QuoteSample {
   label: string;
   from: Person;
@@ -737,6 +795,10 @@ export function createMockBackend(): Backend {
   // (refused: not his own message).
   const settingsSamples = { mine: -1, theirs: -1 };
   const SETTINGS_UI: Record<string, unknown> = { 'ui.theme': 'dark', 'ui.keyPreset': 'thunderbird' };
+  /** message id -> the list it came from (`?newsletters`, #117) */
+  const listOf = new Map<number, MockList>();
+  /** "account id:list key" -> when it was unsubscribed from (Unix seconds) */
+  const unsubscribedLists = new Map<string, number>();
   /** Last search result set; any messages-changed invalidates it. */
   let searchCache: { key: string; results: MessageSummary[] } | null = null;
   /** threadId -> every message of the conversation (any folder) */
@@ -1258,9 +1320,12 @@ export function createMockBackend(): Backend {
     let html: string | null = null;
     let text: string | null = null;
     const qs = quoteSampleFor.get(m.id);
+    const nl = listOf.get(m.id);
     if (qs) {
       html = qs.html ?? null;
       text = qs.text ?? null;
+    } else if (nl) {
+      html = newsletterHtml(nl, m.subject);
     } else switch (md?.kind ?? 'person') {
       case 'person':
         text = personText({ name: m.fromName, addr: m.fromAddr }, me, m.snippet ?? PERSON_SNIPPETS[0]!, seed);
@@ -1314,6 +1379,30 @@ export function createMockBackend(): Backend {
       senderUnverified: fromUnverified,
       senderOwn: own,
       fromVouched: vouchedFor(m),
+      unsubscribe: unsubscribeOffer(m),
+    };
+  }
+
+  /** A list's key, as the core's `list_key`: its List-Id in brackets, else the sender's address. */
+  function listKey(m: MessageSummary): string {
+    const id = listOf.get(m.id)?.listId;
+    return id ? `<${id}>` : m.fromAddr.toLowerCase();
+  }
+
+  /** The Unsubscribe button's offer, as the core's: none for the user's own mail or mail in
+   *  Trash or Spam; one-click only where the list's signature was checked. */
+  function unsubscribeOffer(m: MessageSummary): UnsubscribeOffer | null {
+    const nl = listOf.get(m.id);
+    const role = folders.get(m.folderId)?.role;
+    if (!nl || isOwn(m) || role === 'trash' || role === 'junk') return null;
+    const method = nl.https && nl.oneClick ? 'oneClick' : nl.mailto ? 'mailto' : 'link';
+    const accountId = meta.get(m.id)?.accountId ?? 0;
+    return {
+      method,
+      https: nl.https,
+      mailto: nl.mailto ? decodeURIComponent(nl.mailto.slice('mailto:'.length).split('?')[0]!) : null,
+      listId: nl.listId,
+      unsubscribed: unsubscribedLists.get(`${accountId}:${listKey(m)}`) ?? null,
     };
   }
 
@@ -1512,6 +1601,42 @@ export function createMockBackend(): Backend {
             m.date = (list[0]?.date ?? m.date) - (i + 1) * 30;
           },
         );
+      }
+      if (new URLSearchParams(location.search).has('newsletters')) {
+        // (After the settings samples' two, so both flags can be on.)
+        const rest = free.slice(samples.length + 2);
+        let k = 0;
+        NEWSLETTERS.forEach((nl, n) => {
+          nl.subjects.forEach((subject, i) => {
+            const m = rest[k++];
+            const md = m && meta.get(m.id);
+            if (!m || !md) return;
+            listOf.set(m.id, nl);
+            m.fromName = nl.name;
+            m.fromAddr = nl.addr;
+            m.subject = subject;
+            m.snippet = 'Hello John, here’s what’s new this week. Thanks for reading.';
+            m.hasAttachments = false;
+            m.unread = !nl.read[i];
+            m.answered = false;
+            m.forwarded = false;
+            md.attachments = [];
+            // (Not downloaded yet: the header shows before the message, as it would.)
+            // The newest of each near the top, the others a few hours apart.
+            m.date = (list[0]?.date ?? m.date) - (n + 1) * 45 - i * 6 * 3600;
+          });
+        });
+        // One in Spam: no Unsubscribe there.
+        const spam = [...folders.values()].find((f) => f.accountId === g.id && f.role === 'junk');
+        const junk = spam ? folderMsgs.get(spam.id)?.[0] : undefined;
+        if (junk) {
+          listOf.set(junk.id, NEWSLETTERS[0]!);
+          junk.fromName = NEWSLETTERS[0]!.name;
+          junk.fromAddr = NEWSLETTERS[0]!.addr;
+          junk.subject = 'This week: a letter from the spam folder';
+          downloaded.add(junk.id);
+          junk.hasBody = true;
+        }
       }
       list.sort((x, y) => y.date - x.date);
       // A few tagged messages near the top so tags are visible right away.
@@ -2781,6 +2906,74 @@ export function createMockBackend(): Backend {
     async index_of({ folderId, id, threaded, sort, filter }) {
       await sleep(3);
       return indexIn(folderId, id, threaded, sort, filter);
+    },
+    async unsubscribe({ id, method }) {
+      await sleep(method === 'oneClick' ? 250 : 20);
+      const m = byId.get(id);
+      const offer = m ? unsubscribeOffer(m) : null;
+      const nl = m ? listOf.get(m.id) : undefined;
+      if (!m || !offer || !nl) throw "There's no way to unsubscribe from this message: its headers have none, or it's your own, or it's in Trash or Spam.";
+      if (method === 'oneClick' && offer.method !== 'oneClick') throw "One-click unsubscribe isn't offered for this message.";
+      // Recorded instead of sent, for the UI tests (and nothing leaves the preview).
+      const w = window as unknown as { __unsubscribes?: unknown[] };
+      const log = (w.__unsubscribes ??= []);
+      const accountId = meta.get(m.id)?.accountId ?? 0;
+      const done = () => unsubscribedLists.set(`${accountId}:${listKey(m)}`, Math.floor(Date.now() / 1000));
+      if (method === 'oneClick') {
+        log.push({ method, url: nl.https, body: 'List-Unsubscribe=One-Click' });
+        // `mock.unsubscribeFails`: how the POST fails (offline, refused, timeout).
+        const fails = localStorage.getItem('mock.unsubscribeFails');
+        const host = new URL(nl.https!).hostname;
+        if (fails === 'refused') return { ok: false, failure: 'refused', status: 404, detail: null, link: null };
+        if (fails === 'offline') return { ok: false, failure: 'offline', status: null, detail: `couldn't look up ${host}`, link: null };
+        if (fails === 'timeout') return { ok: false, failure: 'timeout', status: null, detail: `${host} didn't answer in time`, link: null };
+        done();
+        return { ok: true, failure: null, status: 200, detail: null, link: null };
+      }
+      if (method === 'mailto') {
+        if (!nl.mailto) throw 'This message has no address to write to to unsubscribe.';
+        const [path, query = ''] = nl.mailto.slice('mailto:'.length).split('?');
+        const fields = new URLSearchParams(query.replace(/\+/g, '%2B'));
+        const to = decodeURIComponent(path!);
+        const subject = fields.get('subject') || 'unsubscribe';
+        const body = fields.get('body') ?? '';
+        log.push({ method, to, subject, body, from: accounts.find((a) => a.id === accountId)?.email ?? null });
+        // Through the outbox like any other message: it shows in Sent.
+        await handlers.send_message({
+          request: {
+            accountId,
+            to: [{ name: null, addr: to }],
+            cc: [],
+            bcc: [],
+            subject,
+            html: body.replace(/&/g, '&amp;').replace(/</g, '&lt;'),
+            attachments: [],
+            replyingTo: null,
+            forwarding: null,
+            forwardAttachments: [],
+            draft: null,
+            draftId: null,
+          },
+        });
+        done();
+        return { ok: true, failure: null, status: null, detail: null, link: null };
+      }
+      if (!nl.https) throw 'This message has no unsubscribe page to open.';
+      log.push({ method, url: nl.https });
+      done();
+      return { ok: true, failure: null, status: null, detail: null, link: nl.https };
+    },
+    async unsubscribe_counts({ id }) {
+      await sleep(15);
+      const m = byId.get(id);
+      if (!m) throw 'no such message';
+      const accountId = meta.get(m.id)?.accountId;
+      const key = listKey(m);
+      const all = [...byId.values()].filter((x) => {
+        const role = folders.get(x.folderId)?.role;
+        return meta.get(x.id)?.accountId === accountId && listKey(x) === key && role !== 'trash' && role !== 'junk';
+      });
+      return { messages: all.length, read: all.filter((x) => !x.unread).length, byList: !!listOf.get(m.id)?.listId };
     },
     async sender_messages({ messageId, accountId, addr, offset, limit }) {
       await latency();

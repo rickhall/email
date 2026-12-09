@@ -994,6 +994,45 @@ export const en = {
       unverifiedTitle: 'Nothing shows this message really comes from {domain}, so “Always load images” rules don’t apply to it. Load its images here if you trust it.',
     },
   },
+  /** The Unsubscribe button beside a newsletter's sender, by its List-Unsubscribe headers (#117). */
+  unsubscribe: {
+    button: 'Unsubscribe',
+    /** Once the list (or sender) was unsubscribed from. */
+    done: 'Unsubscribed',
+    working: 'Unsubscribing…',
+    label: 'Unsubscribe from this list',
+    /** Its tooltip: how much of the list's mail is here, counted as it opens. {messages}, {read}: the two below. */
+    counts: '{messages}, {read}',
+    fromList: { one: '{count} message from this list', other: '{count} messages from this list' },
+    fromSender: { one: '{count} message from this sender', other: '{count} messages from this sender' },
+    read: { zero: 'none read', one: '{count} read', other: '{count} read' },
+    counting: 'Counting…',
+    /** {date}: when. */
+    since: 'Unsubscribed on {date}',
+    again: 'Click to ask again.',
+    /** The confirmation, by how it's done. {sender}: name and address; {host}: the list's server. */
+    confirmOneClick: 'Unsubscribe from {sender}? Email asks {host} to take you off the list. That tells the sender this address reads its mail, which is the point of unsubscribing.',
+    /** {to}: the list's address; {account}: the account it's sent from. */
+    confirmMailto: 'Unsubscribe from {sender}? Email sends the message the list asks for to {to}, from {account}. It shows in Sent.',
+    confirmLink: 'Unsubscribe from {sender} on its own page? {host} opens in your browser, and the sender’s page takes it from there.',
+    ok: 'Unsubscribe',
+    openPage: 'Open page',
+    /** After it's done. */
+    doneOneClick: 'Unsubscribed from {sender}',
+    doneMailto: 'Asked {to} to unsubscribe you: the message is in Sent',
+    doneLink: 'The page is open in your browser: {sender}’s page takes it from there',
+    /** The toast's offers, for the sender's other mail (Trash and Spam left out). */
+    trashAll: { one: 'Move it to Trash', other: 'Move {count} to Trash' },
+    archiveAll: { one: 'Archive it', other: 'Archive {count}' },
+    /** A one-click request that failed. {host}: the list's server. */
+    offline: 'Couldn’t unsubscribe: no connection to {host}. Check your internet connection; the sender’s server may also be down or gone.',
+    refused: 'Couldn’t unsubscribe: {host} refused the request ({status}). The sender may have moved it, or want it done on its page.',
+    timeout: 'Couldn’t unsubscribe: {host} didn’t answer in time. Your connection may be slow, or the sender’s server busy or down.',
+    failed: 'Couldn’t unsubscribe at {host}: {detail}',
+    /** Offered after a failure, when the message has them. */
+    tryMailto: 'Send an email instead',
+    tryLink: 'Open its page instead',
+  },
   /** A conversation's cards, in the reader's place. */
   conversationView: {
     label: 'Conversation',

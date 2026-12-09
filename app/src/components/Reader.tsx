@@ -20,6 +20,7 @@ import { searchTag, TagChips } from './Tags';
 import { runAction } from '../lib/actions';
 import { ForwardIcon, ImageIcon, MailIcon, PaperclipIcon, ReplyIcon } from './Icons';
 import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
+import { UnsubscribeButton } from './Unsubscribe';
 import { DRAG } from '../lib/platform';
 import { peekHandlers } from './LinkPeek';
 import { bodyMenu } from './BodyMenu';
@@ -554,6 +555,8 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                         &lt;{h().from.addr}&gt;
                       </span>
                     </Show>
+                    {/* A newsletter's (#117): its room kept for every message. */}
+                    <UnsubscribeButton messageId={readerMessageId()!} detail={detail()} from={h().from} folderId={selectedSummary()?.folderId ?? selectedFolderId() ?? 0} />
                   </div>
                   <div class="recips">
                     <Recipients to={h().to} cc={h().cc} bcc={h().bcc} known={h().full} />

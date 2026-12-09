@@ -3982,6 +3982,191 @@ describe('settings mailed to yourself', () => {
   });
 });
 
+describe('unsubscribe', () => {
+  // `?newsletters` (src/mock.ts): Example Weekly (one-click and a mailto:, 4 messages, 1 read),
+  // the Garden Club (a mailto: only) and Example Deals (its page only, no List-Id).
+  const row = (page, text) => page.locator('.folder-layer .row', { hasText: text }).first();
+  const button = (page) => page.locator('.reader .unsub-btn');
+  const recorded = (page) => page.evaluate(() => window.__unsubscribes ?? []);
+  /** Where the header's parts are, every frame from now on (read back with `stopWatch`). */
+  const watchHeader = (page) =>
+    page.evaluate(() => {
+      const seen = new Set();
+      const sample = () => {
+        const at = (sel) => {
+          const r = document.querySelector(sel)?.getBoundingClientRect();
+          return r ? `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}` : '-';
+        };
+        // (The recipients' line fills in with the message, in the room kept for it.)
+        seen.add(['.reader-subject', '.reader-from-name', '.reader .unsub-slot', '.reader-body'].map(at).join(' '));
+        window.__headerWatch = requestAnimationFrame(sample);
+      };
+      window.__headerSeen = seen;
+      sample();
+    });
+  const stopWatch = (page) =>
+    page.evaluate(() => {
+      cancelAnimationFrame(window.__headerWatch);
+      // (Once the message's header is there at all.)
+      return [...window.__headerSeen].filter((s) => !s.startsWith('-'));
+    });
+
+  test('a newsletter has it beside its sender; a personal message and one in Spam have none; nothing in the header moves', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&newsletters' });
+    try {
+      await watchHeader(page);
+      await row(page, 'Example Weekly').click();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribe', 4000, 'the button');
+      await page.waitForTimeout(300);
+      const seen = await stopWatch(page);
+      assert.equal(seen.length, 1, `the header stayed where it was from its first paint: ${seen.join(' | ')}`);
+      assert.ok(await button(page).isVisible());
+      // A personal message: its room is kept, but there's no button.
+      const personal = page.locator('.folder-layer .row').filter({ hasNotText: /Example|Garden/ }).first();
+      const subject = (await personal.locator('.row-subject').textContent()).trim();
+      await personal.click();
+      await reader(page).filter({ hasText: subject }).waitFor();
+      await page.waitForTimeout(400);
+      assert.equal(await button(page).isVisible(), false, 'not for a personal message');
+      assert.equal(await page.locator('.reader .unsub-slot').count(), 1, 'its room kept');
+      // Spam: none.
+      await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Spam/ }).first().click();
+      await row(page, 'a letter from the spam folder').click();
+      await reader(page).filter({ hasText: 'a letter from the spam folder' }).waitFor();
+      await page.waitForTimeout(400);
+      assert.equal(await button(page).isVisible(), false, 'not in Spam');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('hovering it shows how much of the list is here, and how much was read', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&newsletters' });
+    try {
+      await row(page, 'Example Weekly').click();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribe', 4000, 'the button');
+      await button(page).hover();
+      // (This one was read as it opened.)
+      await hasTextWithin(page.locator('.unsub-tip'), '4 messages from this list, 2 read', 3000, 'by its List-Id');
+      // No List-Id: by the sender's address.
+      await page.mouse.move(5, 5);
+      await row(page, 'Example Deals').click();
+      await reader(page).filter({ hasText: /rain jackets|wool socks/ }).waitFor();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribe', 4000, 'the button');
+      await button(page).hover();
+      await hasTextWithin(page.locator('.unsub-tip'), '2 messages from this sender, 1 read', 3000, 'by the sender');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('one-click: asked first, naming the sender; then it reads Unsubscribed, for the list\'s other mail too, and its mail can go to Trash', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&newsletters' });
+    try {
+      await row(page, 'Example Weekly').click();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribe', 4000, 'the button');
+      await button(page).click();
+      const ask = page.locator('.modal.confirm');
+      assert.match(
+        await ask.locator('.confirm-text').textContent(),
+        /^Unsubscribe from Example Weekly <news@weekly\.example\.com>\? Email asks weekly\.example\.com to take you off the list\./,
+      );
+      assert.deepEqual(await recorded(page), [], 'nothing before it was confirmed');
+      await ask.locator('button', { hasText: 'Unsubscribe' }).click();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribed', 4000, 'done');
+      assert.deepEqual(await recorded(page), [{ method: 'oneClick', url: 'https://weekly.example.com/unsubscribe?u=jd42', body: 'List-Unsubscribe=One-Click' }]);
+      const toast = page.locator('.toast', { hasText: 'Unsubscribed from Example Weekly' });
+      await toast.waitFor();
+      assert.deepEqual(await toast.locator('.toast-action').allTextContents(), ['Move 4 to Trash', 'Archive 4']);
+      // Another of its messages says so too, and when, on hover.
+      await row(page, 'This week: ten small gardens').click();
+      await reader(page).filter({ hasText: 'ten small gardens' }).waitFor();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribed', 4000, 'the same list');
+      await button(page).hover();
+      await page.locator('.unsub-tip .unsub-tip-since').waitFor();
+      assert.match(await page.locator('.unsub-tip-since').textContent(), /^Unsubscribed on .+ Click to ask again\.$/);
+      await page.mouse.move(5, 5);
+      // The toast's Trash: the list's four messages go.
+      await row(page, 'Example Weekly').click();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribed', 4000, 'still');
+      await button(page).click();
+      await page.locator('.modal.confirm button', { hasText: 'Unsubscribe' }).click();
+      await page.locator('.toast .toast-action', { hasText: 'Move 4 to Trash' }).click();
+      await page.locator('.toast', { hasText: 'Deleted 4 messages' }).waitFor();
+      await page.waitForTimeout(400);
+      assert.equal(await page.locator('.folder-layer .row', { hasText: 'Example Weekly' }).count(), 0, 'gone from the Inbox');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a refused one-click says why and offers the mailto:, which goes out from the account and shows in Sent', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&newsletters', init: () => localStorage.setItem('mock.unsubscribeFails', 'refused') });
+    try {
+      await row(page, 'Example Weekly').click();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribe', 4000, 'the button');
+      await button(page).click();
+      await page.locator('.modal.confirm button', { hasText: 'Unsubscribe' }).click();
+      const toast = page.locator('.toast.error');
+      await toast.waitFor();
+      assert.match(await toast.locator('.toast-text').textContent(), /^Couldn’t unsubscribe: weekly\.example\.com refused the request \(404\)\./);
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribe', 1000, 'not done');
+      await toast.locator('.toast-action', { hasText: 'Send an email instead' }).click();
+      const ask = page.locator('.modal.confirm');
+      assert.equal(
+        await ask.locator('.confirm-text').textContent(),
+        'Unsubscribe from Example Weekly <news@weekly.example.com>? Email sends the message the list asks for to leave@weekly.example.com, from john.doe@example.com. It shows in Sent.',
+      );
+      await ask.locator('button', { hasText: 'Unsubscribe' }).click();
+      await page.locator('.toast', { hasText: 'Asked leave@weekly.example.com to unsubscribe you' }).waitFor();
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribed', 2000, 'done');
+      const log = await recorded(page);
+      assert.deepEqual(log[1], { method: 'mailto', to: 'leave@weekly.example.com', subject: 'unsubscribe', body: '', from: 'john.doe@example.com' });
+      await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Sent/ }).first().click();
+      await page.locator('.folder-layer .row', { hasText: 'unsubscribe' }).first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('only a page: the link is checked and opened; in a conversation card, without folding it', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&newsletters' });
+    try {
+      await row(page, 'Example Deals').click();
+      const card = page.locator('.conv-scroll .card-msg.expanded').last();
+      const btn = card.locator('.unsub-btn');
+      await hasTextWithin(btn.locator('.on'), 'Unsubscribe', 4000, 'in the card');
+      await btn.click();
+      const ask = page.locator('.modal.confirm');
+      assert.equal(
+        await ask.locator('.confirm-text').textContent(),
+        'Unsubscribe from Example Deals <deals@shop.example.net> on its own page? shop.example.net opens in your browser, and the sender’s page takes it from there.',
+      );
+      await ask.locator('button', { hasText: 'Open page' }).click();
+      await page.locator('.toast', { hasText: 'The page is open in your browser' }).waitFor();
+      assert.deepEqual(await recorded(page), [{ method: 'link', url: 'https://shop.example.net/email-preferences' }]);
+      await hasTextWithin(btn.locator('.on'), 'Unsubscribed', 2000, 'remembered');
+      assert.equal(await card.count(), 1, 'the card is still open');
+      // The Garden Club: a mailto: only, with its own subject and text.
+      await row(page, 'Garden Club').click();
+      const garden = page.locator('.conv-scroll .card-msg.expanded').last().locator('.unsub-btn');
+      await hasTextWithin(garden.locator('.on'), 'Unsubscribe', 4000, 'in its card');
+      await garden.click();
+      await page.locator('.modal.confirm button', { hasText: 'Unsubscribe' }).click();
+      await page.locator('.toast', { hasText: 'Asked leave@garden.example.org' }).waitFor();
+      const log = await recorded(page);
+      assert.deepEqual(log[1], { method: 'mailto', to: 'leave@garden.example.org', subject: 'Unsubscribe', body: 'Please take me off the list.', from: 'john.doe@example.com' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('folder switcher', () => {
   test('its counts are the sidebar\'s: Drafts how many, none for Trash and Spam', async () => {
     const { page, errors, close } = await open({ threaded: false });

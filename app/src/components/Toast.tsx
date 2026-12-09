@@ -1,4 +1,4 @@
-import { createSignal, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { api, errorMessage } from '../api';
 // (`t` is a toast here.)
 import { t as tr } from '../locales';
@@ -13,6 +13,8 @@ export interface ToastSpec {
   path?: string;
   /** an inline action, e.g. Undo */
   action?: { label: string; run: () => void };
+  /** more of them, after it (Unsubscribe's "Move 12 to Trash" · "Archive 12") */
+  actions?: { label: string; run: () => void }[];
   /** auto-hide after (default 5 s, errors 8 s) */
   ms?: number;
 }
@@ -80,6 +82,22 @@ export function ToastHost() {
                 </>
               )}
             </Show>
+            <For each={t.actions ?? []}>
+              {(a) => (
+                <>
+                  <span class="dot-sep">·</span>
+                  <button
+                    class="link-btn toast-action"
+                    onClick={() => {
+                      hideToast(t.id);
+                      a.run();
+                    }}
+                  >
+                    {a.label}
+                  </button>
+                </>
+              )}
+            </For>
             <button class="toast-close" aria-label={tr('frame.dismiss')} onClick={() => setToast(null)}>
               <CloseIcon size={10} />
             </button>

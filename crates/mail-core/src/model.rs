@@ -390,6 +390,76 @@ pub struct MessageDetail {
     /// Its From domain is vouched for (`Store::from_vouched`): its domain's picture may show.
     pub from_vouched: bool,
     pub tags: Vec<String>,
+    /// How to leave the list it came from, by its List-Unsubscribe headers (`Core::unsubscribe`);
+    /// None for mail without them, the user's own, and mail in Trash or Spam.
+    pub unsubscribe: Option<UnsubscribeOffer>,
+}
+
+/// What the reader's Unsubscribe button does for a message (#117), best method first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnsubscribeMethod {
+    /// A POST to the https: address (RFC 8058): only when the account's server checked a DKIM
+    /// signature that covers List-Unsubscribe and List-Unsubscribe-Post.
+    OneClick,
+    /// A message to the mailto: address, sent from the account it came to.
+    Mailto,
+    /// The https: address opened in the browser: the sender's page takes it from there.
+    Link,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsubscribeOffer {
+    /// The best method the message allows.
+    pub method: UnsubscribeMethod,
+    /// Its https: address (one-click's, or the page to open), if it has one.
+    pub https: Option<String>,
+    /// The address its mailto: goes to, if it has one.
+    pub mailto: Option<String>,
+    /// Its List-Id ("news.example.com"), which the list is known by; else its sender's address.
+    pub list_id: Option<String>,
+    /// When the list (or sender) was unsubscribed from in this account, Unix seconds.
+    pub unsubscribed: Option<i64>,
+}
+
+/// How an unsubscribe went (`Core::unsubscribe`).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsubscribeOutcome {
+    pub ok: bool,
+    /// Why a one-click POST failed.
+    pub failure: Option<UnsubscribeFailure>,
+    /// The status the server refused it with.
+    pub status: Option<u16>,
+    /// The rest of the story, in English (for the log, and shown after the reason).
+    pub detail: Option<String>,
+    /// For a link: the address the window opens.
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnsubscribeFailure {
+    /// No connection: the name didn't resolve, or the server couldn't be reached.
+    Offline,
+    /// The server answered with something other than success (a redirect too: not followed).
+    Refused,
+    /// No answer in time.
+    Timeout,
+    /// Anything else: an address that isn't on the internet, a failed secure connection.
+    Failed,
+}
+
+/// How much of a list's mail is in an account (`Core::unsubscribe_counts`): every message
+/// from it but those in Trash or Spam, and how many of them were read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListCounts {
+    pub messages: u32,
+    pub read: u32,
+    /// Counted by its List-Id (else by its sender's address).
+    pub by_list: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

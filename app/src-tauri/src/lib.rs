@@ -133,6 +133,29 @@ async fn allow_remote_domain(core: State<'_, Arc<Core>>, id: i64) -> Res<String>
     core.allow_remote_from_domain(id).map_err(err)
 }
 
+/// Unsubscribe from the list message `id` came from (#117), by a method it offers: the core
+/// reads the address from the message itself. A page (`link`) opens in the browser.
+#[tauri::command]
+async fn unsubscribe(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    core: State<'_, Arc<Core>>,
+    id: i64,
+    method: UnsubscribeMethod,
+) -> Res<UnsubscribeOutcome> {
+    let outcome = core.unsubscribe(id, method).await.map_err(err)?;
+    if let Some(url) = &outcome.link {
+        open_link(&app, window.label(), url);
+    }
+    Ok(outcome)
+}
+
+/// How much of a list's mail is here, and read (the Unsubscribe button's tooltip).
+#[tauri::command]
+async fn unsubscribe_counts(core: State<'_, Arc<Core>>, id: i64) -> Res<ListCounts> {
+    core.unsubscribe_counts(id).map_err(err)
+}
+
 /// Whether "Always load…" can cover everyone at a domain.
 #[tauri::command]
 async fn domain_rules(core: State<'_, Arc<Core>>) -> Res<bool> {
@@ -2179,6 +2202,8 @@ pub fn run() {
             sender_icon,
             allow_remote_sender,
             allow_remote_domain,
+            unsubscribe,
+            unsubscribe_counts,
             account_logos,
             google_status,
             mcp_status,

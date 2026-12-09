@@ -190,6 +190,45 @@ export interface MessageDetail {
   /** its From domain is vouched for: its domain's picture may show */
   fromVouched?: boolean;
   tags: string[];
+  /** How to leave the list it came from, by its List-Unsubscribe headers (#117); null for mail
+   *  without them, the user's own, and mail in Trash or Spam. */
+  unsubscribe?: UnsubscribeOffer | null;
+}
+
+/** Best first: a POST (only with a DKIM signature the account's server checked, covering both
+ *  headers), a message to its mailto: address, or its page in the browser. */
+export type UnsubscribeMethod = 'oneClick' | 'mailto' | 'link';
+
+export interface UnsubscribeOffer {
+  method: UnsubscribeMethod;
+  /** its https: address (one-click's, or the page to open) */
+  https: string | null;
+  /** the address its mailto: writes to */
+  mailto: string | null;
+  /** its List-Id, which the list is known by (else the sender's address) */
+  listId: string | null;
+  /** when it was unsubscribed from in this account, Unix seconds */
+  unsubscribed: number | null;
+}
+
+export interface UnsubscribeOutcome {
+  ok: boolean;
+  /** why a one-click POST failed */
+  failure: 'offline' | 'refused' | 'timeout' | 'failed' | null;
+  /** the status the server refused it with */
+  status: number | null;
+  /** the rest, in English */
+  detail: string | null;
+  /** a page the app opened in the browser */
+  link: string | null;
+}
+
+/** A list's mail in the account (Trash and Spam left out), and how much of it was read. */
+export interface ListCounts {
+  messages: number;
+  read: number;
+  /** by its List-Id (else by the sender's address) */
+  byList: boolean;
 }
 
 /**
@@ -927,6 +966,8 @@ export interface CommandMap {
   set_allow_remote: { args: { id: number; allow: boolean }; ret: void };
   allow_remote_sender: { args: { id: number }; ret: string };
   allow_remote_domain: { args: { id: number }; ret: string };
+  unsubscribe: { args: { id: number; method: UnsubscribeMethod }; ret: UnsubscribeOutcome };
+  unsubscribe_counts: { args: { id: number }; ret: ListCounts };
   remote_senders: { args: undefined; ret: string[] };
   domain_rules: { args: undefined; ret: boolean };
   set_domain_rules: { args: { on: boolean }; ret: void };

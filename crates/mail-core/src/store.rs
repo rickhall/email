@@ -148,13 +148,17 @@ CREATE TABLE IF NOT EXISTS messages (
     body_indexed    INTEGER NOT NULL DEFAULT 0, -- its text is in body_fts (0: still to do, or a new body)
     head_indexed    INTEGER NOT NULL DEFAULT 0, -- its header block is in head_fts (0: still to do, or a new body)
     -- its From domain is vouched for (`Store::from_vouched`): 1 yes, 0 no, NULL no body yet
-    from_vouched    INTEGER
+    from_vouched    INTEGER,
+    -- its List-Id (`unsubscribe::list_id`), from its body's headers: '' it has none, NULL no body yet
+    list_id         TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS messages_gm ON messages(account_id, gm_msgid) WHERE gm_msgid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_nobody ON messages(account_id, has_body, date DESC);
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, date);
 CREATE INDEX IF NOT EXISTS messages_msgid ON messages(account_id, message_id);
 CREATE UNIQUE INDEX IF NOT EXISTS messages_identity ON messages(account_id, identity) WHERE identity IS NOT NULL;
+-- A list's messages, counted for its Unsubscribe button (`Store::list_counts`).
+CREATE INDEX IF NOT EXISTS messages_list ON messages(account_id, list_id) WHERE list_id IS NOT NULL AND list_id <> '';
 -- Our own local copies (sent mail, drafts): few, looked over without a scan.
 CREATE INDEX IF NOT EXISTS messages_local ON messages(account_id) WHERE local_copy = 1;
 -- Messages stored without their attachments (counted for download progress without a scan).
@@ -311,6 +315,16 @@ CREATE TABLE IF NOT EXISTS account_logos (
 CREATE TABLE IF NOT EXISTS remote_senders (
     addr  TEXT PRIMARY KEY,
     added INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+-- Lists the user unsubscribed from (#117), per account, by `unsubscribe::list_key`: the
+-- List-Id in brackets, else the sender's lowercase address; when, and how (oneClick, mailto, link).
+CREATE TABLE IF NOT EXISTS unsubscribed (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    list       TEXT NOT NULL,
+    at         INTEGER NOT NULL,
+    method     TEXT NOT NULL,
+    PRIMARY KEY (account_id, list)
 );
 
 -- The user's yes/no choices the core acts on, "1" or "0" (missing: the default): "domain_rules",
@@ -579,6 +593,16 @@ const MIGRATIONS: &[fn(&Connection) -> Result<()>] = &[
             if !has {
                 db.execute_batch(&format!("ALTER TABLE accounts ADD COLUMN {column} INTEGER NOT NULL DEFAULT 1;"))?;
             }
+        }
+        Ok(())
+    },
+    // 23: a message's List-Id, so its list's mail can be counted for Unsubscribe (#117) (filled
+    // in as bodies are stored, and for those stored before by `mark_list_ids`; the lists
+    // unsubscribed from are a table of their own, `unsubscribed`, which `SCHEMA` adds)
+    |db| {
+        let has: bool = db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='list_id'")?.exists([])?;
+        if !has {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN list_id TEXT;")?;
         }
         Ok(())
     },
@@ -3666,11 +3690,12 @@ impl Store {
         // inline pictures): parsed only for whole bodies the parser says have attachments.
         let stored = omitted.is_none() && has_attachments && crate::partial::has_omittable(raw);
         let vouched = self.from_vouched(id, raw)?;
+        let list_id = crate::unsubscribe::list_headers_of(raw).list_id.unwrap_or_default();
         self.db().execute(
             "UPDATE messages SET has_body=1, snippet=?2, has_attachments=?3, omitted=?4, attachments_stored=?5, body_indexed=0, head_indexed=0,
-                                 from_vouched=?6
+                                 from_vouched=?6, list_id=?7
              WHERE id=?1",
-            params![id, snippet, has_attachments, omitted, stored, vouched],
+            params![id, snippet, has_attachments, omitted, stored, vouched, list_id],
         )?;
         Ok(())
     }
@@ -4990,6 +5015,87 @@ impl Store {
         Ok(Some(last))
     }
 
+    /// Fill in `list_id` for up to `batch` bodies stored before it was recorded, from the
+    /// message after `after` on: the last one done, None once there are none left. As
+    /// `mark_vouched_senders`: in the background after an upgrade, the start of each body only.
+    pub fn mark_list_ids(&self, after: i64, batch: u32) -> Result<Option<i64>> {
+        let ids: Vec<i64> = self
+            .rdb()
+            .prepare("SELECT id FROM messages WHERE id > ?1 AND has_body=1 AND list_id IS NULL ORDER BY id LIMIT ?2")?
+            .query_map(params![after, batch], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(&last) = ids.last() else { return Ok(None) };
+        let mut found = Vec::with_capacity(ids.len());
+        {
+            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let mut head = bodies.prepare_cached("SELECT substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
+            for id in ids {
+                let raw: Option<Vec<u8>> = head.query_row([id], |r| r.get(0)).optional()?;
+                let list = raw.and_then(|raw| crate::unsubscribe::list_headers_of(&raw).list_id).unwrap_or_default();
+                found.push((id, list));
+            }
+        }
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        {
+            let mut set = tx.prepare_cached("UPDATE messages SET list_id=?2 WHERE id=?1 AND list_id IS NULL")?;
+            for (id, list) in found {
+                set.execute(params![id, list])?;
+            }
+        }
+        tx.commit()?;
+        Ok(Some(last))
+    }
+
+    /// How many messages of a list an account has, and how many of them were read, leaving out
+    /// what's only in Trash or Spam: by its List-Id (`list_id`), counting the sender's messages
+    /// whose List-Id isn't known yet (their body isn't here) as the list's; else every message
+    /// from `from`.
+    pub fn list_counts(&self, account_id: i64, list_id: Option<&str>, from: &str) -> Result<(u32, u32)> {
+        let which = match list_id {
+            Some(_) => "(m.list_id = ?2 OR (m.list_id IS NULL AND lower(m.from_addr) = lower(?3)))",
+            None => "lower(m.from_addr) = lower(?3)",
+        };
+        Ok(self.rdb().query_row(
+            &format!(
+                "SELECT count(*), coalesce(sum(m.flags & ?4 <> 0), 0) FROM messages m
+                 WHERE m.account_id = ?1 AND {which}
+                   AND EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
+                               WHERE e.message_id = m.id AND coalesce(f.role, '') NOT IN ('trash', 'junk'))"
+            ),
+            params![account_id, list_id, from, flags::SEEN],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// Remember that the user unsubscribed from `list` (`unsubscribe::list_key`) in an account.
+    pub fn set_unsubscribed(&self, account_id: i64, list: &str, method: &str, at: i64) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO unsubscribed (account_id, list, at, method) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(account_id, list) DO UPDATE SET at=excluded.at, method=excluded.method",
+            params![account_id, list, at, method],
+        )?;
+        Ok(())
+    }
+
+    /// When the user unsubscribed from `list` in an account, if they did.
+    pub fn unsubscribed_at(&self, account_id: i64, list: &str) -> Result<Option<i64>> {
+        Ok(self
+            .rdb()
+            .query_row("SELECT at FROM unsubscribed WHERE account_id=?1 AND list=?2", params![account_id, list], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Whether message `id` is only in Trash or Spam (or in no folder).
+    pub fn only_in_trash_or_spam(&self, id: i64) -> Result<bool> {
+        Ok(self.rdb().query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
+                                WHERE e.message_id = ?1 AND coalesce(f.role, '') NOT IN ('trash', 'junk'))",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Whether message `id` is in a Sent or Drafts folder: the user's own, sent or being written.
     pub fn in_sent_or_drafts(&self, id: i64) -> Result<bool> {
         Ok(self.rdb().query_row(
@@ -5600,6 +5706,79 @@ mod tests {
         assert_eq!(store.mark_vouched_senders(last, 4).unwrap(), None);
         assert_eq!(store.mark_vouched_senders(0, 4).unwrap(), None, "none left");
         assert!(got(vouched) && !got(forged) && got(sent) && got(own_server) && !got(written_by_sender));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Unsubscribe's tooltip (#117): how many of a list's messages the account has and how many
+    /// were read, by its List-Id (with the sender's mail whose List-Id isn't known yet), else by
+    /// the sender's address; never what's only in Trash or Spam. The List-Id comes with the
+    /// body, and bodies stored before it was recorded get it after. Unsubscribing is remembered
+    /// per account and list, and goes with the account.
+    #[test]
+    fn a_lists_messages_are_counted_by_its_list_id_else_its_sender() {
+        let dir = std::env::temp_dir().join(format!("mail-core-list-counts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let lf = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role: Some(role), selectable: true };
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+        let other = store.insert_account("jd@example.org", "J. Doe", Provider::Imap, "mail.example.org", 993).unwrap();
+        for a in [acct.id, other.id] {
+            store
+                .sync_folder_list(a, &[lf("INBOX", FolderRole::Inbox), lf("Archive", FolderRole::Archive), lf("Spam", FolderRole::Junk), lf("Trash", FolderRole::Trash)])
+                .unwrap();
+        }
+        let folder = |a: i64, role| store.folders(a).unwrap().into_iter().find(|f| f.role == Some(role)).unwrap().id;
+        // A message from `from`, read or not; with `list` its List-Id; its body stored or not.
+        let put = |a: i64, role, uid: u32, from: &str, list: Option<&str>, read: bool, body: bool| {
+            let f = folder(a, role);
+            let flags = if read { flags::SEEN } else { 0 };
+            let rec = HeaderRecord { uid, subject: "News".into(), from_addr: from.into(), date: 1_800_000_000 + uid as i64, flags, ..Default::default() };
+            store.upsert_headers(a, f, &[rec], &HashMap::new()).unwrap();
+            let id = store.message_ids_for_uids(f, &[uid]).unwrap()[0];
+            if body {
+                let list = list.map(|l| format!("List-Id: News <{l}>\r\n")).unwrap_or_default();
+                let raw = format!("From: {from}\r\n{list}Subject: News\r\n\r\nHi\r\n");
+                store.store_body(id, raw.as_bytes(), None, false, None).unwrap();
+            }
+            id
+        };
+        let weekly = Some("weekly.example.com");
+        put(acct.id, FolderRole::Inbox, 1, "news@example.com", weekly, true, true);
+        put(acct.id, FolderRole::Inbox, 2, "news@example.com", weekly, false, true);
+        put(acct.id, FolderRole::Archive, 3, "News@Example.com", weekly, true, true);
+        // Its body isn't here yet: the sender's, so counted as the list's.
+        put(acct.id, FolderRole::Inbox, 4, "news@example.com", None, false, false);
+        // The same sender's other list, and mail without a list: not this list's.
+        put(acct.id, FolderRole::Inbox, 5, "news@example.com", Some("deals.example.com"), true, true);
+        put(acct.id, FolderRole::Inbox, 6, "news@example.com", None, false, true);
+        // Another sender in the list (it's the list that counts); Spam and Trash left out.
+        put(acct.id, FolderRole::Inbox, 7, "editor@example.com", weekly, false, true);
+        put(acct.id, FolderRole::Junk, 8, "news@example.com", weekly, true, true);
+        put(acct.id, FolderRole::Trash, 9, "news@example.com", weekly, true, true);
+        // Another account's.
+        put(other.id, FolderRole::Inbox, 1, "news@example.com", weekly, true, true);
+        assert_eq!(store.list_counts(acct.id, weekly, "news@example.com").unwrap(), (5, 2), "1, 2, 3, 4 and 7");
+        assert_eq!(store.list_counts(acct.id, None, "NEWS@example.com").unwrap(), (6, 3), "1–6 by the sender's address");
+        assert_eq!(store.list_counts(acct.id, None, "nobody@example.com").unwrap(), (0, 0));
+        assert_eq!(store.list_counts(other.id, weekly, "news@example.com").unwrap(), (1, 1));
+
+        // Bodies stored before List-Ids were recorded: read, a batch at a time.
+        store.db().execute("UPDATE messages SET list_id=NULL", []).unwrap();
+        assert_eq!(store.list_counts(acct.id, weekly, "news@example.com").unwrap(), (6, 3), "none known: the sender's");
+        let first = store.mark_list_ids(0, 5).unwrap().expect("a batch");
+        let last = store.mark_list_ids(first, 50).unwrap().expect("the rest");
+        assert_eq!(store.mark_list_ids(last, 50).unwrap(), None, "none left");
+        assert_eq!(store.list_counts(acct.id, weekly, "news@example.com").unwrap(), (5, 2));
+
+        // Unsubscribed: remembered per account and list, the latest time kept.
+        assert_eq!(store.unsubscribed_at(acct.id, "<weekly.example.com>").unwrap(), None);
+        store.set_unsubscribed(acct.id, "<weekly.example.com>", "oneClick", 100).unwrap();
+        store.set_unsubscribed(acct.id, "<weekly.example.com>", "mailto", 200).unwrap();
+        assert_eq!(store.unsubscribed_at(acct.id, "<weekly.example.com>").unwrap(), Some(200));
+        assert_eq!(store.unsubscribed_at(other.id, "<weekly.example.com>").unwrap(), None);
+        store.delete_account(acct.id).unwrap();
+        let left: i64 = store.db().query_row("SELECT count(*) FROM unsubscribed", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "gone with its account");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7433,6 +7612,7 @@ mod tests {
             "ALTER TABLE accounts DROP COLUMN nickname;
              DROP INDEX messages_head_unindexed; ALTER TABLE messages DROP COLUMN head_indexed;
              ALTER TABLE messages DROP COLUMN from_vouched;
+             DROP INDEX messages_list; ALTER TABLE messages DROP COLUMN list_id;
              DROP INDEX entries_remote; DROP INDEX entries_waiting; ALTER TABLE entries DROP COLUMN remote_id;
                  CREATE INDEX entries_waiting ON entries(folder_id) WHERE uid IS NULL;
              CREATE TABLE account_names (account_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -7440,8 +7620,8 @@ mod tests {
              PRAGMA user_version={};",
             // before the nickname step, which is followed by the ones for shared mailboxes, for
             // search in headers, for remote ids, for the waiting copies' index, for vouched
-            // senders and for each account's notifications
-            SCHEMA_VERSION - 7
+            // senders, for each account's notifications and for List-Ids
+            SCHEMA_VERSION - 8
         ))
         .unwrap();
         drop(db);

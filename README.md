@@ -169,6 +169,16 @@ move, delete, read, star…), on what you've picked in the panel.
 
 ![The sender panel beside a message, three messages picked](docs/screenshots/sender.png)
 
+**Unsubscribe** from a newsletter with the button beside its sender, which uses the
+unsubscribe address the list puts in the message's headers, so you don't have to find a link in
+its small print. Where the list allows it and its signature checks out, one click does it;
+otherwise Email sends the list the unsubscribe email it asks for (it shows in Sent), or opens
+its page in your browser. Nothing is sent until you confirm. Hover over the button to see how
+many of the list's messages you have and how many you've read. Afterward you can move them all
+to Trash or archive them, and the button says "Unsubscribed" on later mail from the list.
+
+![A newsletter's Unsubscribe button, its tooltip counting the list's messages](docs/screenshots/unsubscribe.png)
+
 **Message source** (Ctrl/⌘+U or ⌥⌘U, or right-click a message), with Ctrl/⌘+F to find in it
 and questions to Claude about it: why wasn't this marked as spam, is it genuine, who really sent it.
 

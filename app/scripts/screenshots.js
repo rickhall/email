@@ -190,6 +190,21 @@ const SCENES = [
     },
   },
   {
+    // A newsletter's Unsubscribe beside its sender, its tooltip saying how much of the list is
+    // here and read.
+    name: 'unsubscribe',
+    query: '&newsletters',
+    async run({ page, shot }) {
+      await openRow(page, '.row:has-text("Example Weekly") >> nth=0');
+      await bodyShown(page);
+      await page.waitForSelector('.reader .unsub-btn:not(.off)');
+      await page.hover('.reader .unsub-btn');
+      await page.waitForSelector('.unsub-tip-counts:not(:has-text("Counting"))');
+      await page.waitForTimeout(200);
+      await shot(page);
+    },
+  },
+  {
     // ✨ AI in a reply: a few words, and the reply written.
     name: 'writing-help',
     async run({ page, context, shot }) {

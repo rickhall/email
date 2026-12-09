@@ -56,6 +56,9 @@ import type {
   DefaultMail,
   ExportPlan,
   ExportStatus,
+  ListCounts,
+  UnsubscribeMethod,
+  UnsubscribeOutcome,
 } from './types';
 import { t } from './locales';
 
@@ -397,6 +400,11 @@ export const api = {
   allowRemoteSender: (id: number): Promise<string> => call('allow_remote_sender', { id }),
   /** Always load images in mail from everyone at the sender's domain; returns "@domain". */
   allowRemoteDomain: (id: number): Promise<string> => call('allow_remote_domain', { id }),
+  /** Unsubscribe from the list message `id` came from, by a method it offers (#117): the core
+   *  reads the address from the message itself; a page opens in the browser. */
+  unsubscribe: (id: number, method: UnsubscribeMethod): Promise<UnsubscribeOutcome> => call('unsubscribe', { id, method }),
+  /** How much of that list's mail is here, and read (nothing is contacted). */
+  unsubscribeCounts: (id: number): Promise<ListCounts> => call('unsubscribe_counts', { id }),
   /** Whether "Always load…" can cover everyone at a domain (Settings › General › Privacy). */
   domainRules: (): Promise<boolean> => call('domain_rules', undefined),
   setDomainRules: (on: boolean): Promise<void> => call('set_domain_rules', { on }),

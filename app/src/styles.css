@@ -1035,6 +1035,61 @@ body.resizing iframe {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* With Unsubscribe's room taken from the line, the address gives way before the name does. */
+.reader-from-line .reader-from-addr {
+  flex-shrink: 4;
+}
+/* Unsubscribe (#117), at the end of the sender's line: always there, as wide as its longest
+   label and no taller than the line, so nothing moves as it shows or changes (Unsubscribe.tsx) */
+.unsub-slot {
+  flex: none;
+  margin-left: auto;
+  padding-left: 8px;
+}
+.unsub-btn {
+  font-size: 12px;
+  line-height: 1.2;
+}
+.unsub-btn.off {
+  visibility: hidden;
+  pointer-events: none;
+}
+.unsub-btn.done {
+  color: var(--text-3);
+  font-weight: 500;
+}
+.unsub-btn[aria-busy='true'] {
+  cursor: progress;
+}
+.unsub-labels {
+  display: inline-grid;
+}
+.unsub-labels > span {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  white-space: nowrap;
+}
+.unsub-labels > span.on {
+  visibility: visible;
+}
+.unsub-tip {
+  position: fixed;
+  z-index: 60;
+  max-width: 300px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-card), 0 0 0 1px var(--bg-active);
+  pointer-events: none;
+}
+.unsub-tip-since {
+  color: var(--text-2);
+  margin-bottom: 2px;
+}
 .recips {
   margin-top: 3px;
   font-size: 12.5px;

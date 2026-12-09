@@ -412,6 +412,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
         sender_own: false,
         from_vouched: false,
         tags: Vec::new(),
+        unsubscribe: None,
     })
 }
 
@@ -438,12 +439,12 @@ pub fn auth_server(msg: &mail_parser::Message) -> Option<String> {
 }
 
 /// The topmost Authentication-Results value (header_raw would give the last one).
-fn top_auth_results<'a>(msg: &'a mail_parser::Message) -> Option<&'a str> {
+pub(crate) fn top_auth_results<'a>(msg: &'a mail_parser::Message) -> Option<&'a str> {
     msg.headers_raw().find(|(name, _)| name.eq_ignore_ascii_case("Authentication-Results")).map(|(_, v)| v)
 }
 
 /// The text without its comments in parentheses (they can say anything).
-fn without_comments(text: &str) -> String {
+pub(crate) fn without_comments(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut depth = 0u32;
     for c in text.chars() {
