@@ -136,7 +136,8 @@ export const PRESETS: { id: PresetId; name: string }[] = [
 
 /**
  * Each client's own keys for the commands both clients have. A command only one of them (or
- * neither) has gets the same key in both: that client's key where there is one.
+ * neither) has gets the same key in both: that client's key where there is one, unless the other
+ * client uses the key for something else (Parent folder's Backspace: Thunderbird deletes with it).
  */
 const PRESET_KEYS: Record<PresetId, Record<string, Key[]>> = {
   gmail: {
@@ -173,13 +174,14 @@ const PRESET_KEYS: Record<PresetId, Record<string, Key[]>> = {
     prev: ['b'],
     'next-unread': ['n'],
     'prev-unread': ['p'],
-    parent: ['Backspace'],
+    // (Thunderbird has no key for the parent folder: Backspace deletes there, below.)
     compose: ['Mod+N'],
     reply: ['Mod+R'],
     'reply-all': ['Mod+Shift+R'],
     forward: ['Mod+L'],
     archive: ['a'],
-    delete: ['Delete'],
+    // Thunderbird's two: Backspace is the Mac keyboard's ⌫, which deletes in the sender panel too
+    delete: ['Delete', 'Backspace'],
     move: ['v'],
     // J junk, Shift+J not junk: both toggle here
     spam: ['j', 'J'],

@@ -5746,6 +5746,25 @@ describe('Thunderbird keys for new commands', () => {
       await close();
     }
   });
+
+  test("Backspace deletes from the list, as Delete does (the Mac's ⌫, as in the sender panel)", async () => {
+    const { page, errors, close } = await open({ threaded: false, init: () => localStorage.setItem('ui.keyPreset', JSON.stringify('thunderbird')) });
+    try {
+      for (const key of ['Backspace', 'Delete']) {
+        const row = page.locator('.folder-layer .row').first();
+        const subject = (await row.locator('.row-subject').textContent()).trim();
+        await row.click();
+        // Once it's open: the key acts on the message open.
+        await hasText(reader(page), subject, 'open');
+        const id = await page.locator('.folder-layer .row.selected').getAttribute('data-id');
+        await page.keyboard.press(key);
+        await page.locator(`.folder-layer .row[data-id="${id}"]`).waitFor({ state: 'detached', timeout: 4000 });
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe('sender pictures', () => {
