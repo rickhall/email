@@ -402,6 +402,10 @@ pub struct MessageDetail {
     /// arrival (`mime::sender_check`); None for the user's own mail, and where the account's
     /// server can't be told to have written them (`Core::server_checks_senders`).
     pub sender_check: Option<SenderCheck>,
+    /// Marked as spam (#104): it's in a Spam folder, or a spam filter on its way said so in its
+    /// headers (`mime::spam_flagged`). Only ever a warning, so a header anyone could write is
+    /// fine here: a forged one only adds a warning. None for the user's own mail.
+    pub spam: Option<SpamMark>,
     pub tags: Vec<String>,
     /// How to leave the list it came from, by its List-Unsubscribe headers (`Core::unsubscribe`);
     /// None for mail without them, the user's own, and mail in Trash or Spam.
@@ -426,6 +430,16 @@ pub struct SenderCheck {
     pub arc: Option<String>,
     /// The server that checked, by the name it wrote (its authserv-id); None when it wrote none.
     pub checked_by: Option<String>,
+}
+
+/// Why a message reads as spam (#104).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpamMark {
+    /// In a Spam folder: the provider (or the user) put it there.
+    Folder,
+    /// Not in Spam, but a spam filter marked it in its headers.
+    Filter,
 }
 
 /// Not a score: a number would suggest a precision that isn't there.

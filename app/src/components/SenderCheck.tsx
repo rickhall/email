@@ -4,9 +4,11 @@ import type { SenderCheck } from '../types';
 import { ShieldAlertIcon } from './Icons';
 import { t } from '../locales';
 
-// A forged sender (#104): a red shield at the top right of the reader, from the checks the
-// account's server made as the message arrived. It only warns: a pass proves the address, not
-// who's behind it (a phisher's own domain passes), so a message that passed shows nothing.
+// A warning about who a message is from (#104), at the top right of the reader: red for a forged
+// sender, from the checks the account's server made as it arrived; amber for spam (in a Spam
+// folder, or marked by a spam filter), wherever it's seen (search, All Mail, a conversation).
+// It only warns: a pass proves the address, not who's behind it (a phisher's own domain
+// passes), so a message that passed shows nothing.
 // Hovering (or focusing) it explains in plain words, then each check by name. Its slot is
 // always there, so nothing moves when it shows.
 
@@ -18,7 +20,14 @@ const outcome = (r: string | null): 'pass' | 'fail' | 'none' => {
   return 'none';
 };
 
-export function SenderCheckMark(props: { check: SenderCheck | null | undefined }) {
+export function SenderCheckMark(props: { check: SenderCheck | null | undefined; spam: 'folder' | 'filter' | null | undefined }) {
+  /** What it warns of: red wins over amber. */
+  const shown = () => {
+    const c = props.check?.state === 'failed' ? props.check : null;
+    return c || props.spam ? { c, spam: props.spam ?? null } : null;
+  };
+  const spamTitle = (s: 'folder' | 'filter') => (s === 'folder' ? t('senderCheck.spam') : t('senderCheck.spamFilter'));
+  const spamText = (s: 'folder' | 'filter') => (s === 'folder' ? t('senderCheck.spamText') : t('senderCheck.spamFilterText'));
   const [tip, setTip] = createSignal<{ top: number; right: number } | null>(null);
   let btn: HTMLButtonElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -45,14 +54,14 @@ export function SenderCheckMark(props: { check: SenderCheck | null | undefined }
 
   return (
     <span class="sender-check-slot">
-      <Show when={props.check?.state === 'failed' ? props.check : null}>
-        {(c) => (
+      <Show when={shown()}>
+        {(w) => (
           <>
             <button
               ref={btn}
               type="button"
-              class="sender-check danger"
-              aria-label={`${t('senderCheck.label')} ${t('senderCheck.failed', { domain: c().domain })}`}
+              class={`sender-check ${w().c ? 'danger' : 'caution'}`}
+              aria-label={`${t('senderCheck.label')} ${w().c ? t('senderCheck.failed', { domain: w().c!.domain }) : spamTitle(w().spam!)}`}
               onPointerEnter={() => open(150)}
               onPointerLeave={close}
               onFocus={() => open(0)}
@@ -70,23 +79,38 @@ export function SenderCheckMark(props: { check: SenderCheck | null | undefined }
             <Show when={tip()}>
               {(p) => (
                 <Portal>
-                  <div class="sender-check-tip danger" role="tooltip" style={{ top: `${p().top}px`, right: `${p().right}px` }}>
-                    <div class="sc-title">{t('senderCheck.failed', { domain: c().domain })}</div>
-                    <p class="sc-text">{t('senderCheck.failedText', { domain: c().domain })}</p>
-                    <div class="sc-head">{t('senderCheck.checks')}</div>
-                    <ul class="sc-rows">
-                      <For each={rows(c())}>
-                        {(r) => (
-                          <li class={`sc-row ${outcome(r.result)}`}>
-                            <span class="sc-what">
-                              {r.what} <span class="sc-name">({r.name})</span>
-                            </span>
-                            <span class="sc-result">{t(`senderCheck.${outcome(r.result)}`)}</span>
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                    <p class="sc-by">{c().checkedBy ? t('senderCheck.checkedBy', { server: c().checkedBy! }) : t('senderCheck.checkedByServer')}</p>
+                  <div class={`sender-check-tip ${w().c ? 'danger' : 'caution'}`} role="tooltip" style={{ top: `${p().top}px`, right: `${p().right}px` }}>
+                    <Show
+                      when={w().c}
+                      fallback={
+                        <>
+                          <div class="sc-title">{spamTitle(w().spam!)}</div>
+                          <p class="sc-text">{spamText(w().spam!)}</p>
+                        </>
+                      }
+                    >
+                      {(c) => (
+                        <>
+                          <div class="sc-title">{t('senderCheck.failed', { domain: c().domain })}</div>
+                          <p class="sc-text">{t('senderCheck.failedText', { domain: c().domain })}</p>
+                          <Show when={w().spam}>{(s) => <p class="sc-text">{spamText(s())}</p>}</Show>
+                          <div class="sc-head">{t('senderCheck.checks')}</div>
+                          <ul class="sc-rows">
+                            <For each={rows(c())}>
+                              {(r) => (
+                                <li class={`sc-row ${outcome(r.result)}`}>
+                                  <span class="sc-what">
+                                    {r.what} <span class="sc-name">({r.name})</span>
+                                  </span>
+                                  <span class="sc-result">{t(`senderCheck.${outcome(r.result)}`)}</span>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                          <p class="sc-by">{c().checkedBy ? t('senderCheck.checkedBy', { server: c().checkedBy! }) : t('senderCheck.checkedByServer')}</p>
+                        </>
+                      )}
+                    </Show>
                   </div>
                 </Portal>
               )}

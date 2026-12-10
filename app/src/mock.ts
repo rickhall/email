@@ -745,6 +745,15 @@ export function createMockBackend(): Backend {
       return false;
     }
   };
+  /** Senders a (pretend) spam filter marked in the headers but let through (#104):
+   *  `mock.spamFlagged` in localStorage (a JSON list of addresses). */
+  const spamFlagged = (addr: string): boolean => {
+    try {
+      return (JSON.parse(localStorage.getItem('mock.spamFlagged') ?? '[]') as string[]).includes(addr.toLowerCase());
+    } catch {
+      return false;
+    }
+  };
   /** The (pretend) server's checks on a message as it arrived, as the core's `sender_check`:
    *  only for a forged one (a pass proves the address, not the sender). */
   const senderCheckOf = (m: MessageSummary, own: boolean): SenderCheck | null => {
@@ -1399,6 +1408,7 @@ export function createMockBackend(): Backend {
       senderUnverified: fromUnverified,
       senderOwn: own,
       senderCheck: senderCheckOf(m, own),
+      spam: own ? null : folders.get(m.folderId)?.role === 'junk' ? 'folder' : spamFlagged(m.fromAddr) ? 'filter' : null,
       fromVouched: vouchedFor(m),
       unsubscribe: unsubscribeOffer(m),
     };

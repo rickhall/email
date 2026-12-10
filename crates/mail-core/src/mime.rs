@@ -392,6 +392,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
     let sender_verified = sender_vouched(&msg, &from_addr);
     let auth_server = auth_server(&msg);
     let sender_check = sender_check(&msg, &from_addr);
+    let spam = spam_flagged(&msg).then_some(crate::model::SpamMark::Filter);
 
     Some(MessageDetail {
         id,
@@ -413,6 +414,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
         sender_own: false,
         from_vouched: false,
         sender_check,
+        spam,
         tags: Vec::new(),
         unsubscribe: None,
     })
@@ -485,6 +487,24 @@ pub fn sender_check(msg: &mail_parser::Message, from_addr: &str) -> Option<crate
     };
     let (spf, dkim, dmarc) = (first("spf", &["smtp.mailfrom"]), first("dkim", &["header.d", "header.i"]), first("dmarc", &["header.from"]));
     Some(SenderCheck { state, domain, spf, dkim, dmarc, arc, checked_by })
+}
+
+/// Whether a spam filter on the message's way marked it as spam in its headers (#104), though
+/// it was delivered anyway: SpamAssassin and the like (`X-Spam-Flag: YES`, `X-Spam-Status:
+/// Yes…`), Microsoft (`X-MS-Exchange-Organization-SCL` of 5 or more, `SFV:SPM` in
+/// `X-Forefront-Antispam-Report`). Any of them counts, wherever written: it only ever adds a
+/// warning.
+pub fn spam_flagged(msg: &mail_parser::Message) -> bool {
+    msg.headers_raw().any(|(name, value)| {
+        let v = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "x-spam-flag" => v.eq_ignore_ascii_case("yes"),
+            "x-spam-status" => v.get(..3).is_some_and(|w| w.eq_ignore_ascii_case("yes")),
+            "x-ms-exchange-organization-scl" => v.parse::<i32>().is_ok_and(|scl| scl >= 5),
+            "x-forefront-antispam-report" => v.split(';').any(|p| p.trim().eq_ignore_ascii_case("SFV:SPM")),
+            _ => false,
+        }
+    })
 }
 
 /// An Authentication-Results value's parts, split at the semicolons outside comments.
@@ -1047,6 +1067,20 @@ pub(crate) mod tests {
         // Only the topmost counts: one below it may be the sender's own.
         let forged = format!("Authentication-Results: mx.example.net; dmarc=fail header.from=mail.example.com\r\n{}", gmail);
         assert_eq!(domain(&msg(&forged)), None);
+    }
+
+    /// A spam filter's mark in the headers, as SpamAssassin and Microsoft write it (#104).
+    #[test]
+    fn a_spam_filters_mark_is_read() {
+        let flagged = |headers: &str| spam_flagged(&MessageParser::default().parse(format!("{headers}From: a@shop.example\r\nSubject: Hi\r\n\r\nHi\r\n").as_bytes()).unwrap());
+        assert!(flagged("X-Spam-Flag: YES\r\n"));
+        assert!(flagged("X-Spam-Status: Yes, score=7.1 required=5.0\r\n"));
+        assert!(flagged("X-MS-Exchange-Organization-SCL: 5\r\n"));
+        assert!(flagged("X-Forefront-Antispam-Report: CIP:192.0.2.1;CTRY:;LANG:en;SCL:5;SRV:;IPV:NLI;SFV:SPM;H:mx.example.net;\r\n"));
+        assert!(!flagged(""));
+        assert!(!flagged("X-Spam-Flag: NO\r\nX-Spam-Status: No, score=0.3 required=5.0\r\n"));
+        assert!(!flagged("X-MS-Exchange-Organization-SCL: 1\r\nX-Forefront-Antispam-Report: SCL:1;SFV:NSPM;\r\n"));
+        assert!(!flagged("X-MS-Exchange-Organization-SCL: -1\r\n"), "bypassed");
     }
 
     #[test]

@@ -192,6 +192,8 @@ export interface MessageDetail {
   /** Whether its sender is who it says (#104), from the account's server's checks on arrival;
    *  null for the user's own mail and where the server's checks can't be told apart (Unknown). */
   senderCheck?: SenderCheck | null;
+  /** marked as spam (#104): in a Spam folder, or by a spam filter's headers; a warning only */
+  spam?: 'folder' | 'filter' | null;
   /** in the account's own Sent or Drafts: not "unverified", and no sender's or domain's rule loads its images */
   senderOwn?: boolean;
   /** its From domain is vouched for: its domain's picture may show */

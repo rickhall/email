@@ -2795,12 +2795,18 @@ impl Core {
                     if self.store.in_sent_or_drafts(id)? {
                         d.sender_own = true;
                         d.sender_check = None;
+                        d.spam = None;
                         d.sender_domain = None;
                         d.remote_allowed = self.store.allow_remote(id, false, false)? || self.original_loads_images(id)?;
                     } else {
                         d.remote_allowed = self.incoming_images(id, d)?;
                         // Only a warning (#104): a pass proves the address, not the sender.
                         d.sender_check.take_if(|c| c.state != crate::model::SenderState::Failed);
+                        // In Spam, or a spam filter's mark: a warning too, wherever it's seen
+                        // (search, All Mail, a conversation).
+                        if self.store.in_junk(id)? {
+                            d.spam = Some(crate::model::SpamMark::Folder);
+                        }
                         d.unsubscribe = self.unsubscribe_offer(id, &raw)?.map(|(offer, _)| offer);
                     }
                     d.tags = self.store.message_tags(id)?;
@@ -4166,8 +4172,9 @@ mod unsubscribe_tests {
         )
     }
 
-    /// The reader's shield (#104): only for a forged message, only where the account's server
-    /// wrote the results (else the sender could have), never on the user's own mail.
+    /// The reader's shield (#104): red only for a forged message, only where the account's
+    /// server wrote the results (else the sender could have); a spam warning for mail in Spam or
+    /// marked by a filter; neither on the user's own mail.
     #[test]
     fn the_shield_warns_only_of_a_forged_sender_where_the_accounts_server_says_so() {
         let dir = std::env::temp_dir().join(format!("mail-core-sender-check-{}", std::process::id()));
@@ -4177,16 +4184,17 @@ mod unsubscribe_tests {
         let own = core.store.insert_account("jd@example.org", "J. Doe", Provider::Imap, "imap.example.org", 993).unwrap();
         core.store.sync_folder_list(own.id, &[lf("INBOX", FolderRole::Inbox), lf("Sent", FolderRole::Sent), lf("Spam", FolderRole::Junk)]).unwrap();
         let folder = |role| core.store.folders(own.id).unwrap().into_iter().find(|f| f.role == Some(role)).unwrap().id;
-        let put = |role, uid: u32, from: &str, server: &str, dmarc: &str| {
+        let put_with = |role, uid: u32, from: &str, server: &str, dmarc: &str, extra: &str| {
             let f = folder(role);
             let rec = HeaderRecord { uid, subject: "Hi".into(), from_name: "BrandPay".into(), from_addr: from.into(), date: 1_800_000_000 + uid as i64, ..Default::default() };
             core.store.upsert_headers(own.id, f, &[rec], &std::collections::HashMap::new()).unwrap();
             let id = core.store.message_ids_for_uids(f, &[uid]).unwrap()[0];
             let domain = from.rsplit('@').next().unwrap();
-            let raw = format!("Authentication-Results: {server}; {dmarc} header.from={domain}\r\nFrom: BrandPay <{from}>\r\nSubject: Hi\r\n\r\nHello\r\n");
+            let raw = format!("{extra}Authentication-Results: {server}; {dmarc} header.from={domain}\r\nFrom: BrandPay <{from}>\r\nSubject: Hi\r\n\r\nHello\r\n");
             core.store.store_body(id, raw.as_bytes(), None, false, None).unwrap();
             id
         };
+        let put = |role, uid, from, server, dmarc| put_with(role, uid, from, server, dmarc, "");
         let check = |id| core.get_message(id).unwrap().unwrap().sender_check.map(|c| c.state);
         const FORGED: &str = "dmarc=fail (p=REJECT sp=REJECT dis=NONE)";
         // Forged, by the account's own server's word: the warning.
@@ -4197,6 +4205,14 @@ mod unsubscribe_tests {
         assert_eq!(check(put(FolderRole::Inbox, 3, "pay@brandpay.example", "mx.other.example", FORGED)), None);
         // The user's own: none.
         assert_eq!(check(put(FolderRole::Sent, 4, "jd@example.org", "mx.example.org", FORGED)), None);
+        // Spam: a warning wherever it's seen, from its folder or a filter's mark (anyone's).
+        let spam = |id| core.get_message(id).unwrap().unwrap().spam;
+        let junk = put(FolderRole::Junk, 5, "pay@brandpay-dk.example", "mx.example.org", "dmarc=pass");
+        assert_eq!((check(junk), spam(junk)), (None, Some(crate::model::SpamMark::Folder)));
+        let flagged = put_with(FolderRole::Inbox, 6, "pay@brandpay-dk.example", "mx.other.example", "dmarc=pass", "X-Spam-Flag: YES\r\n");
+        assert_eq!(spam(flagged), Some(crate::model::SpamMark::Filter));
+        assert_eq!(spam(put(FolderRole::Inbox, 7, "pay@brandpay-dk.example", "mx.example.org", "dmarc=pass")), None);
+        assert_eq!(spam(put_with(FolderRole::Sent, 8, "jd@example.org", "mx.example.org", "dmarc=pass", "X-Spam-Flag: YES\r\n")), None, "the user's own");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

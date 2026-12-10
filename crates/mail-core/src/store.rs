@@ -5221,6 +5221,16 @@ impl Store {
         )?)
     }
 
+    /// Whether message `id` is in a Spam folder.
+    pub fn in_junk(&self, id: i64) -> Result<bool> {
+        Ok(self.rdb().query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
+                            WHERE e.message_id = ?1 AND f.role = 'junk')",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Whether message `id` is in a Sent or Drafts folder: the user's own, sent or being written.
     pub fn in_sent_or_drafts(&self, id: i64) -> Result<bool> {
         Ok(self.rdb().query_row(

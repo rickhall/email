@@ -474,7 +474,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                 <h1 class="reader-subject" title={h().subject || t('common.noSubject')}>
                   {h().subject || t('common.noSubject')}
                 </h1>
-                <SenderCheckMark check={ready()?.d.senderCheck} />
+                <SenderCheckMark check={ready()?.d.senderCheck} spam={ready()?.d.spam} />
               </div>
               <div class="band-meta" data-tauri-drag-region={DRAG}>
                 <time dateTime={new Date(h().date * 1000).toISOString()}>{longDate(h().date)}</time>

@@ -4319,6 +4319,46 @@ describe('sender check', () => {
     }
   });
 
+  test('spam is amber, wherever it\'s seen: in Spam, or marked by a spam filter but let through', async () => {
+    // (`&newsletters` puts one in Spam, src/mock.ts.)
+    const { page, errors, close } = await open({ threaded: false, query: '&newsletters' });
+    const title = async () => {
+      await page.locator('.reader .sender-check').hover();
+      const x = (await page.locator('.sender-check-tip .sc-title').textContent()).trim();
+      await page.mouse.move(5, 5);
+      await page.locator('.sender-check-tip').waitFor({ state: 'detached' });
+      return x;
+    };
+    try {
+      await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Spam/ }).first().click();
+      await page.locator('.folder-layer .row', { hasText: 'a letter from the spam folder' }).first().click();
+      await reader(page).filter({ hasText: 'a letter from the spam folder' }).waitFor();
+      await page.locator('.reader .sender-check.caution').waitFor();
+      assert.equal(await title(), 'In Spam');
+      // A sender in the Inbox a filter marked: amber too, in its own words.
+      await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Inbox/ }).first().click();
+      await openRow(page, 0);
+      const addr = await fromAddr(page);
+      assert.equal(await page.locator('.reader .sender-check').count(), 0, 'not before');
+      await page.evaluate((a) => localStorage.setItem('mock.spamFlagged', JSON.stringify([a])), addr);
+      await page.reload();
+      await openRow(page, 0);
+      await page.locator('.reader .sender-check.caution').waitFor();
+      assert.equal(await title(), 'Marked as spam');
+      // Forged as well: red wins, and says both.
+      await page.evaluate((a) => localStorage.setItem('mock.failedSenders', JSON.stringify([a])), addr);
+      await page.reload();
+      await openRow(page, 0);
+      await page.locator('.reader .sender-check.danger').waitFor();
+      await page.locator('.reader .sender-check').hover();
+      assert.match((await page.locator('.sender-check-tip .sc-title').textContent()).trim(), /^Not from /);
+      assert.match(await page.locator('.sender-check-tip').textContent(), /A spam filter marked this message as spam/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('none on the user\'s own mail, its room kept; a conversation\'s card has it too', async () => {
     const { page, errors, close } = await open({ threaded: false });
     let addr;

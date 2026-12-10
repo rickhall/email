@@ -1015,6 +1015,10 @@ export const en = {
     /** On a forged message's row in the list. */
     forgedRow: 'Forged: not from {domain}',
     failedText: 'This message claims to be from {domain}, but it isn’t: it fails {domain}’s own check, and {domain} asks for mail like this to be refused. Don’t open its links or attachments, and don’t answer it.',
+    spam: 'In Spam',
+    spamText: 'Your mail provider put this message in Spam. Be careful with its links, attachments and anything it asks of you.',
+    spamFilter: 'Marked as spam',
+    spamFilterText: 'A spam filter marked this message as spam on its way to you, though it wasn’t put in Spam. Be careful with its links, attachments and anything it asks of you.',
     checks: 'What was checked',
     spf: 'Sent from a server {domain} allows',
     dkim: 'Signed when it was sent, and unchanged since',
