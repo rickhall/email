@@ -670,6 +670,8 @@ export const zhCN = {
       words: '两个词，任意位置',
       phrase: '精确短语',
       exclude: '排除某个词',
+      either: '任一词',
+      group: '括号将词分组；- 表示排除',
       from: '仅发件人',
       to: '仅收件人',
       subject: '仅主题',

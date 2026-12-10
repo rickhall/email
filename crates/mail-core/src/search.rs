@@ -1,18 +1,21 @@
-//! Quick-search query parsing: user syntax -> SQLite FTS5 MATCH expressions, per term, for
-//! the header index (msg_fts), the text of the messages (body_fts), the text in attachments
-//! (file_fts) and the whole header block (head_fts).
+//! Quick-search query parsing: user syntax -> a tree of conditions (`Node`) whose text terms are
+//! SQLite FTS5 MATCH expressions, per term, for the header index (msg_fts), the text of the
+//! messages (body_fts), the text in attachments (file_fts) and the whole header block (head_fts).
 //!
 //! Syntax: words are ANDed and prefix-matched across sender, recipients, subject and the
 //! message's text; `"quoted phrases"`; `from:`, `to:`, `subject:`, `body:`, `attachment:`,
-//! `header:` restrict a term to one field; `-term` excludes. Anything FTS5 would treat as an operator is quoted, so
-//! arbitrary input is safe. `tag:` and the states (`is:starred`, `is:unread`, `is:read`,
-//! `has:attachment`) aren't text: they're split out first (`split_tags`, `split_states`).
+//! `header:` restrict a term to one field; `-term`, `!term` or `NOT term` excludes; `a OR b`
+//! either; `( … )` groups; `AND` may be written out. AND binds tighter than OR (`a b OR c` is
+//! `(a b) OR c`). The operators count only in capitals and unquoted: `or` and `"OR"` are words.
+//! Typing never makes an error: a missing `)` closes at the end, a stray one or a dangling
+//! operator is left out. Anything FTS5 would treat as an operator is quoted, so arbitrary input
+//! is safe. `tag:` and the states (`is:starred`, `is:unread`, `is:read`, `has:attachment`)
+//! aren't text: they're leaves of their own, the store's conditions on the message.
 
 #[derive(Debug, PartialEq)]
 struct Term {
     field: Option<&'static str>,
     text: String,
-    negated: bool,
 }
 
 fn field_column(name: &str) -> Option<&'static str> {
@@ -27,81 +30,192 @@ fn field_column(name: &str) -> Option<&'static str> {
     })
 }
 
-fn parse(input: &str) -> Vec<Term> {
-    let mut terms = Vec::new();
+/// A query's pieces: words (quotes kept, so `from:"Ada L"` is one), the operators, the brackets.
+#[derive(Debug, PartialEq)]
+enum Token {
+    Word(String),
+    Or,
+    And,
+    Not,
+    Open,
+    Close,
+}
+
+fn tokens(input: &str) -> Vec<Token> {
+    let mut out = Vec::new();
     let mut chars = input.chars().peekable();
     loop {
         while chars.peek().is_some_and(|c| c.is_whitespace()) {
             chars.next();
         }
-        if chars.peek().is_none() {
-            break;
+        let Some(&c) = chars.peek() else { break };
+        match c {
+            '(' => {
+                chars.next();
+                out.push(Token::Open);
+                continue;
+            }
+            ')' => {
+                chars.next();
+                out.push(Token::Close);
+                continue;
+            }
+            // `-term`, `!term`, `-(…)`: a lone `-` or `!` is nothing.
+            '-' | '!' => {
+                chars.next();
+                if chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                    out.push(Token::Not);
+                }
+                continue;
+            }
+            _ => {}
         }
-        let negated = chars.peek() == Some(&'-');
-        if negated {
-            chars.next();
-        }
-        // Read a raw token up to whitespace, honouring quotes anywhere in it (from:"Ada L").
+        // A raw word up to whitespace or a closing bracket, honoring quotes anywhere in it.
         let mut raw = String::new();
         let mut quoted = false;
         while let Some(&c) = chars.peek() {
             if c == '"' {
                 quoted = !quoted;
-                raw.push(c);
-                chars.next();
-            } else if c.is_whitespace() && !quoted {
+            } else if !quoted && (c.is_whitespace() || c == ')') {
                 break;
-            } else {
-                raw.push(c);
-                chars.next();
             }
+            raw.push(c);
+            chars.next();
         }
-        let (field, body) = match raw.split_once(':') {
-            Some((f, rest)) => match field_column(f) {
-                Some(col) => (Some(col), rest.to_string()),
-                None => (None, raw.clone()),
-            },
-            None => (None, raw.clone()),
-        };
-        let text = body.replace('"', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-        if text.chars().any(|c| c.is_alphanumeric()) {
-            terms.push(Term { field, text, negated });
-        }
+        out.push(match raw.as_str() {
+            "OR" => Token::Or,
+            "AND" => Token::And,
+            "NOT" => Token::Not,
+            _ => Token::Word(raw),
+        });
     }
-    terms
+    out
 }
 
-/// Split `tag:` terms (`tag:work`, `tag:"to do"`) out of a query: (rest of the query, tag values).
-pub fn split_tags(query: &str) -> (String, Vec<String>) {
-    let mut rest = String::new();
-    let mut tags = Vec::new();
-    let mut chars = query.char_indices().peekable();
-    while let Some(&(i, _)) = chars.peek() {
-        let tail = &query[i..];
-        let at_word_start = i == 0 || query[..i].ends_with(char::is_whitespace);
-        if at_word_start && tail.len() >= 4 && tail[..4].eq_ignore_ascii_case("tag:") {
-            let after = &tail[4..];
-            let (value, used) = if let Some(q) = after.strip_prefix('"') {
-                match q.find('"') {
-                    Some(end) => (q[..end].to_string(), 4 + 1 + end + 1),
-                    None => (q.to_string(), tail.len()),
-                }
-            } else {
-                let end = after.find(char::is_whitespace).unwrap_or(after.len());
-                (after[..end].to_string(), 4 + end)
-            };
-            if !value.trim().is_empty() {
-                tags.push(value.trim().to_string());
-            }
-            for _ in 0..tail[..used].chars().count() {
-                chars.next();
-            }
-            continue;
+/// One condition a query is made of.
+#[derive(Debug, PartialEq)]
+pub enum Leaf {
+    /// Words looked for in the indexes.
+    Text(TermMatch),
+    /// `tag:work`, `tag:"to do"`: the tag's name, as typed.
+    Tag(String),
+    /// `is:starred`, `has:attachment`…
+    State(State),
+}
+
+/// A query as a tree of conditions on a message.
+#[derive(Debug, PartialEq)]
+pub enum Node {
+    Leaf(Leaf),
+    And(Vec<Node>),
+    Or(Vec<Node>),
+    Not(Box<Node>),
+}
+
+impl Node {
+    /// Does it name something a message has, so the search needn't look at every message? A
+    /// NOT doesn't (but a state's does: `-is:read` is a state too, as View options › Show has);
+    /// an AND does if any part does; an OR only if each branch does.
+    fn positive(&self) -> bool {
+        match self {
+            Node::Leaf(_) => true,
+            Node::Not(n) => matches!(n.as_ref(), Node::Leaf(Leaf::State(_))),
+            Node::And(v) => v.iter().any(Node::positive),
+            Node::Or(v) => v.iter().all(Node::positive),
         }
-        let (_, c) = chars.next().unwrap();
-        rest.push(c);
     }
-    (rest, tags)
+}
+
+/// A word as a leaf: a tag, a state or text (None when it has nothing to search for).
+fn leaf(raw: &str, plain: &[&str]) -> Option<Leaf> {
+    if let Some((prefix, value)) = raw.split_once(':') {
+        if prefix.eq_ignore_ascii_case("tag") {
+            let name = value.replace('"', " ");
+            let name = name.trim();
+            return (!name.is_empty()).then(|| Leaf::Tag(name.to_string()));
+        }
+        if let Some(state) = State::parse(prefix, value) {
+            return Some(Leaf::State(state));
+        }
+    }
+    let (field, body) = match raw.split_once(':') {
+        Some((f, rest)) => match field_column(f) {
+            Some(col) => (Some(col), rest),
+            None => (None, raw),
+        },
+        None => (None, raw),
+    };
+    let text = body.replace('"', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    text.chars().any(|c| c.is_alphanumeric()).then(|| Leaf::Text(term_match(&Term { field, text }, plain)))
+}
+
+/// The grammar's parser, over the tokens: or = and ("OR" and)*; and = unary (["AND"] unary)*;
+/// unary = "NOT" unary | "(" or ")" | word.
+struct Parser<'a> {
+    tokens: Vec<Token>,
+    at: usize,
+    plain: &'a [&'a str],
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at)
+    }
+
+    fn or(&mut self) -> Option<Node> {
+        let mut branches = Vec::new();
+        loop {
+            branches.extend(self.and());
+            match self.peek() {
+                Some(Token::Or) => self.at += 1,
+                _ => break,
+            }
+        }
+        match branches.len() {
+            0 => None,
+            1 => branches.pop(),
+            _ => Some(Node::Or(branches)),
+        }
+    }
+
+    fn and(&mut self) -> Option<Node> {
+        let mut parts = Vec::new();
+        loop {
+            match self.peek() {
+                None | Some(Token::Or) | Some(Token::Close) => break,
+                Some(Token::And) => self.at += 1,
+                _ => parts.extend(self.unary()),
+            }
+        }
+        match parts.len() {
+            0 => None,
+            1 => parts.pop(),
+            _ => Some(Node::And(parts)),
+        }
+    }
+
+    fn unary(&mut self) -> Option<Node> {
+        let token = self.tokens.get(self.at)?;
+        self.at += 1;
+        match token {
+            Token::Not => {
+                // (A NOT before an operator or the end is nothing.)
+                match self.peek() {
+                    None | Some(Token::Or) | Some(Token::And) | Some(Token::Close) => None,
+                    _ => self.unary().map(|n| Node::Not(Box::new(n))),
+                }
+            }
+            Token::Open => {
+                let inner = self.or();
+                if self.peek() == Some(&Token::Close) {
+                    self.at += 1;
+                }
+                inner
+            }
+            Token::Word(raw) => leaf(raw, self.plain).map(Node::Leaf),
+            Token::Or | Token::And | Token::Close => None,
+        }
+    }
 }
 
 /// A message's state a search can ask for, as View options › Show can.
@@ -135,25 +249,6 @@ impl State {
     }
 }
 
-/// Split the states (`is:starred`, `-is:read`, `has:attachment`…) out of a query: (rest of the
-/// query, each state and whether it's negated). One this doesn't know stays in the query, as text.
-pub fn split_states(query: &str) -> (String, Vec<(State, bool)>) {
-    let mut rest = String::new();
-    let mut states = Vec::new();
-    for word in query.split_inclusive(char::is_whitespace) {
-        let token = word.trim_end();
-        let (negated, bare) = match token.strip_prefix('-') {
-            Some(b) => (true, b),
-            None => (false, token),
-        };
-        match bare.split_once(':').and_then(|(p, v)| State::parse(p, v)) {
-            Some(state) => states.push((state, negated)),
-            None => rest.push_str(word),
-        }
-    }
-    (rest, states)
-}
-
 /// Fields a plain (unprefixed) term may match.
 pub const ALL_FIELDS: &[&str] = &["sender", "recipients", "subject", "body", "attachments", "headers"];
 /// Those it matches when no fields are given: not the headers, where most words are
@@ -165,15 +260,14 @@ const HEAD_FIELDS: &[&str] = &["sender", "recipients", "subject"];
 
 /// One term of a query as FTS5 expressions, one per index: `head` for msg_fts (sender,
 /// recipients, subject), `body` for body_fts and `files` for file_fts (the text in
-/// attachments), `headers` for head_fts (every header); None where it isn't looked for. A message matches a term when any matches; it matches the query when it matches every positive
-/// term and no negated one.
+/// attachments), `headers` for head_fts (every header); None where it isn't looked for. A
+/// message matches a term when any matches.
 #[derive(Debug, PartialEq)]
 pub struct TermMatch {
     pub head: Option<String>,
     pub body: Option<String>,
     pub files: Option<String>,
     pub headers: Option<String>,
-    pub negated: bool,
 }
 
 fn term_match(t: &Term, plain: &[&str]) -> TermMatch {
@@ -195,35 +289,54 @@ fn term_match(t: &Term, plain: &[&str]) -> TermMatch {
             (head, body, files, plain.contains(&"headers").then_some(p))
         }
     };
-    TermMatch { head, body, files, headers, negated: t.negated }
+    TermMatch { head, body, files, headers }
 }
 
-/// A query's terms, or None if it has no searchable (positive) ones. `fields` limits plain
-/// terms to those fields (unknown names ignored; empty = all but the headers).
-pub fn terms(query: &str, fields: &[&str]) -> Option<Vec<TermMatch>> {
+/// A query as a tree, or None if it finds nothing: nothing to search for, or a branch that
+/// names nothing a message has (`-draft` alone, `invoice OR -draft`), which would mean looking
+/// at every message. `fields` limits plain terms to those fields (unknown names ignored; empty =
+/// all but the headers).
+pub fn parse_query(query: &str, fields: &[&str]) -> Option<Node> {
     let mut plain: Vec<&str> = ALL_FIELDS.iter().copied().filter(|f| fields.contains(f)).collect();
     if plain.is_empty() {
         plain = DEFAULT_FIELDS.to_vec();
     }
-    let terms: Vec<TermMatch> = parse(query).iter().map(|t| term_match(t, &plain)).collect();
-    terms.iter().any(|t| !t.negated).then_some(terms)
+    let mut p = Parser { tokens: tokens(query), at: 0, plain: &plain };
+    let mut parts = Vec::new();
+    // A stray `)` ends `or` early: what follows it is still the query.
+    while p.at < p.tokens.len() {
+        parts.extend(p.or());
+        p.at += 1;
+    }
+    let node = match parts.len() {
+        0 => return None,
+        1 => parts.pop()?,
+        _ => Node::And(parts),
+    };
+    node.positive().then_some(node)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::TermMatch;
+    use super::{Leaf, Node, State, TermMatch};
 
-    /// Each term as (head expression, body expression, negated).
+    /// A query of words ANDed (some negated): each as (head expression, body expression,
+    /// negated); None if it finds nothing.
     fn terms_in(q: &str, fields: &[&str]) -> Option<Vec<(Option<String>, Option<String>, bool)>> {
-        super::terms(q, fields).map(|ts| {
-            ts.into_iter()
-                .map(|TermMatch { head, body, files, negated, .. }| {
-                    // The text in attachments is looked through wherever the message's text is,
-                    // unless only one of the two was asked for.
-                    let only_files = files.is_some() && body.is_none();
-                    (head, if only_files { files.map(|f| format!("files:{f}")) } else { body }, negated)
-                })
-                .collect()
+        let one = |n: &Node| {
+            let (negated, n) = match n {
+                Node::Not(inner) => (true, inner.as_ref()),
+                n => (false, n),
+            };
+            let Node::Leaf(Leaf::Text(TermMatch { head, body, files, .. })) = n else { panic!("not a text term: {n:?}") };
+            // The text in attachments is looked through wherever the message's text is,
+            // unless only one of the two was asked for.
+            let only_files = files.is_some() && body.is_none();
+            (head.clone(), if only_files { files.clone().map(|f| format!("files:{f}")) } else { body.clone() }, negated)
+        };
+        super::parse_query(q, fields).map(|n| match &n {
+            Node::And(v) => v.iter().map(one).collect(),
+            n => vec![one(n)],
         })
     }
     fn terms(q: &str) -> Option<Vec<(Option<String>, Option<String>, bool)>> {
@@ -236,6 +349,36 @@ mod tests {
     fn head(e: &str) -> (Option<String>, Option<String>, bool) {
         (Some(e.to_string()), None, false)
     }
+    /// The first text term's FTS expressions.
+    fn text(q: &str, fields: &[&str]) -> TermMatch {
+        fn first(n: Node) -> Option<TermMatch> {
+            match n {
+                Node::Leaf(Leaf::Text(t)) => Some(t),
+                Node::Leaf(_) => None,
+                Node::Not(n) => first(*n),
+                Node::And(v) | Node::Or(v) => v.into_iter().find_map(first),
+            }
+        }
+        first(super::parse_query(q, fields).unwrap()).unwrap()
+    }
+    /// The tree in short: words as themselves, tags as `#name`, states as `is:…`, `-` for NOT,
+    /// `( … )` for AND and `[ … | … ]` for OR.
+    fn tree(q: &str) -> Option<String> {
+        fn show(n: &Node) -> String {
+            match n {
+                Node::Leaf(Leaf::Text(t)) => {
+                    let e = t.head.clone().or(t.body.clone()).or(t.files.clone()).or(t.headers.clone()).unwrap();
+                    e.rsplit(" : ").next().unwrap().trim_end_matches('*').trim_matches('"').to_string()
+                }
+                Node::Leaf(Leaf::Tag(name)) => format!("#{name}"),
+                Node::Leaf(Leaf::State(s)) => format!("is:{s:?}").to_lowercase(),
+                Node::Not(n) => format!("-{}", show(n)),
+                Node::And(v) => format!("({})", v.iter().map(show).collect::<Vec<_>>().join(" ")),
+                Node::Or(v) => format!("[{}]", v.iter().map(show).collect::<Vec<_>>().join(" | ")),
+            }
+        }
+        super::parse_query(q, &[]).map(|n| show(&n))
+    }
 
     #[test]
     fn builds_expressions() {
@@ -247,29 +390,75 @@ mod tests {
         assert_eq!(terms("body:refund").unwrap(), [(None, Some(r#""refund"*"#.to_string()), false)]);
         let mut not_draft = both(r#""draft"*"#);
         not_draft.2 = true;
-        assert_eq!(terms("report -draft").unwrap(), [both(r#""report"*"#), not_draft]);
-        // Unknown "field" is just text; operator words and stray punctuation are harmless.
+        assert_eq!(terms("report -draft").unwrap(), [both(r#""report"*"#), not_draft.clone()]);
+        assert_eq!(terms("report !draft").unwrap(), [both(r#""report"*"#), not_draft.clone()]);
+        assert_eq!(terms("report NOT draft").unwrap(), [both(r#""report"*"#), not_draft]);
+        // Unknown "field" is just text; operators in lowercase or quoted, and stray punctuation, are words.
         assert_eq!(terms("re:meeting").unwrap(), [both(r#""re:meeting"*"#)]);
-        assert_eq!(terms("AND OR NOT").unwrap(), [both(r#""AND"*"#), both(r#""OR"*"#), both(r#""NOT"*"#)]);
+        assert_eq!(terms(r#"and or not "OR""#).unwrap(), [both(r#""and"*"#), both(r#""or"*"#), both(r#""not"*"#), both(r#""OR"*"#)]);
         assert_eq!(terms("-draft"), None);
         assert_eq!(terms(" @ \" "), None);
+        assert_eq!(terms("AND OR NOT"), None);
     }
 
     #[test]
-    fn tag_terms() {
-        assert_eq!(super::split_tags("invoice tag:work"), ("invoice ".to_string(), vec!["work".to_string()]));
-        assert_eq!(super::split_tags("tag:\"to do\" from:bob"), (" from:bob".to_string(), vec!["to do".to_string()]));
-        assert_eq!(super::split_tags("hashtag:x"), ("hashtag:x".to_string(), vec![]));
+    fn or_and_brackets() {
+        let t = |q| tree(q).unwrap();
+        assert_eq!(t("invoice OR receipt"), "[invoice | receipt]");
+        // AND binds tighter, written out or not.
+        assert_eq!(t("a b OR c"), "[(a b) | c]");
+        assert_eq!(t("a AND b OR c AND d"), "[(a b) | (c d)]");
+        assert_eq!(t("a (b OR c)"), "(a [b | c])");
+        assert_eq!(t("(a OR b) -(c OR d)"), "([a | b] -[c | d])");
+        assert_eq!(t("from:jane OR from:john"), "[jane | john]");
+        assert_eq!(t("tag:work OR is:starred"), "[#work | is:starred]");
+        assert_eq!(t(r#"tag:"to do" OR has:attachments"#), "[#to do | is:attachment]");
+        assert_eq!(t("NOT (a OR b) c"), "(-[a | b] c)");
+        // Each branch needs something a message has: an exclusion alone would read every message.
+        assert_eq!(tree("invoice OR -newsletter"), None);
+        assert_eq!(tree("-(a OR b)"), None);
+        assert_eq!(tree("a OR (-b -c)"), None);
+        assert_eq!(t("a OR (b -c)"), "[a | (b -c)]");
     }
 
     #[test]
-    fn state_terms() {
-        use super::State::*;
-        assert_eq!(super::split_states("is:starred invoice"), ("invoice".to_string(), vec![(Starred, false)]));
-        assert_eq!(super::split_states("from:bob -is:read HAS:Attachments"), ("from:bob ".to_string(), vec![(Read, true), (Attachment, false)]));
-        assert_eq!(super::split_states("is:flagged"), (String::new(), vec![(Starred, false)]));
+    fn typing_never_errs() {
+        let t = |q| tree(q).unwrap();
+        // A missing `)` closes at the end; a stray one is left out.
+        assert_eq!(t("(a OR b"), "[a | b]");
+        assert_eq!(t("a (b OR (c"), "(a [b | c])");
+        assert_eq!(t("a) OR b"), "(a b)");
+        assert_eq!(t("a ) b"), "(a b)");
+        // A dangling operator, or one with nothing on a side, is ignored.
+        assert_eq!(t("a OR"), "a");
+        assert_eq!(t("OR a"), "a");
+        assert_eq!(t("a OR OR b"), "[a | b]");
+        assert_eq!(t("a AND"), "a");
+        assert_eq!(t("a NOT"), "a");
+        assert_eq!(t("a - b"), "(a b)");
+        assert_eq!(t("a ()"), "a");
+        assert_eq!(t("(((a)))"), "a");
+        // Brackets end a word only outside quotes.
+        assert_eq!(t(r#"(subject:"q3 (draft)" OR b)"#), "[q3 (draft) | b]");
+        assert_eq!(tree("()"), None);
+        assert_eq!(tree(")("), None);
+    }
+
+    #[test]
+    fn tags_and_states() {
+        let t = |q| tree(q).unwrap();
+        assert_eq!(t("invoice tag:work"), "(invoice #work)");
+        assert_eq!(t(r#"tag:"to do" from:bob"#), "(#to do bob)");
+        assert_eq!(t("hashtag:x"), "hashtag:x");
+        assert_eq!(t("is:starred invoice"), "(is:starred invoice)");
+        assert_eq!(t("from:bob -is:read HAS:Attachments"), "(bob -is:read is:attachment)");
+        assert_eq!(t("is:flagged"), "is:starred");
         // Unknown states are text, as any word with a colon is.
-        assert_eq!(super::split_states("is:important this:that"), ("is:important this:that".to_string(), vec![]));
+        assert_eq!(t("is:important this:that"), "(is:important this:that)");
+        assert_eq!(super::parse_query("tag:work", &[]), Some(Node::Leaf(Leaf::Tag("work".into()))));
+        assert_eq!(super::parse_query("-is:read", &[]), Some(Node::Not(Box::new(Node::Leaf(Leaf::State(State::Read))))));
+        assert_eq!(t("invoice OR -is:read"), "[invoice | -is:read]");
+        assert_eq!(super::parse_query("is:unread", &[]), Some(Node::Leaf(Leaf::State(State::Unread))));
     }
 
     #[test]
@@ -282,9 +471,9 @@ mod tests {
         assert_eq!(f("ada", &["body"]), [(None, Some(r#""ada"*"#.into()), false)]);
         assert_eq!(f("ada", &["bogus"]), [both(r#""ada"*"#)]);
         assert_eq!(f("ada", &["attachments"]), [(None, Some(r#"files:"ada"*"#.into()), false)]);
-        let t = super::terms("ada", &["body"]).unwrap();
+        let t = [text("ada", &["body"])];
         assert_eq!((t[0].body.is_some(), t[0].files.is_some()), (true, false), "Text alone isn't the attachments");
-        let t = super::terms("attachment:wombat", &[]).unwrap();
+        let t = [text("attachment:wombat", &[])];
         assert_eq!((t[0].head.is_none(), t[0].body.is_none(), t[0].files.as_deref()), (true, true, Some(r#""wombat"*"#)));
         // Explicit prefixes win over the field limit.
         assert_eq!(f("to:bob ada", &["subject"]), [head(r#"recipients : "bob"*"#), head(r#"{subject} : "ada"*"#)]);
@@ -293,17 +482,17 @@ mod tests {
     #[test]
     fn headers_only_when_asked() {
         // Not by default (every message's headers name servers and addresses)...
-        let t = super::terms("eventCreated", &[]).unwrap();
+        let t = [text("eventCreated", &[])];
         assert_eq!(t[0].headers, None);
         // ...but ticked, alone or with others, or with `header:`.
-        let t = super::terms("eventCreated", &["headers"]).unwrap();
+        let t = [text("eventCreated", &["headers"])];
         assert_eq!((t[0].head.is_none(), t[0].body.is_none(), t[0].files.is_none(), t[0].headers.as_deref()), (true, true, true, Some(r#""eventCreated"*"#)));
-        let t = super::terms("ada", &["sender", "headers"]).unwrap();
+        let t = [text("ada", &["sender", "headers"])];
         assert_eq!((t[0].head.as_deref(), t[0].headers.is_some()), (Some(r#"{sender} : "ada"*"#), true));
-        let t = super::terms("header:eventCreated", &["subject"]).unwrap();
+        let t = [text("header:eventCreated", &["subject"])];
         assert_eq!((t[0].head.is_none(), t[0].headers.as_deref()), (true, Some(r#""eventCreated"*"#)));
         // A header's name and value together: a phrase.
-        let t = super::terms("headers:X-Mailer:Acme", &[]).unwrap();
+        let t = [text("headers:X-Mailer:Acme", &[])];
         assert_eq!(t[0].headers.as_deref(), Some(r#""X-Mailer:Acme"*"#));
     }
 }

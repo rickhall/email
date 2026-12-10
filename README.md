@@ -76,7 +76,7 @@ mail in the background; you can read and write while it runs.
 - **Every account in one window:** Gmail (with its labels), Outlook and Microsoft 365, and any
   IMAP server. The list scrolls through tens of thousands of messages without waiting, and
   conversations are grouped even across folders.
-- **Search as you type** in every account, with `from:`, `subject:`, `is:unread` and the rest,
+- **Search as you type** in every account, with `from:`, `subject:`, `is:unread`, `OR` and the rest,
   and searches saved to Favorites.
 - **Tags and snooze** that sync with Thunderbird and Outlook, and with every computer you use
   Email on.

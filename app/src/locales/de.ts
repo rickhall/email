@@ -673,6 +673,8 @@ export const de = {
       words: 'beide Wörter, irgendwo',
       phrase: 'genauer Ausdruck',
       exclude: 'ein Wort ausschließen',
+      either: 'eines der Wörter',
+      group: 'Klammern fassen Wörter zusammen; - schließt aus',
       from: 'nur Absender',
       to: 'nur Empfänger',
       subject: 'nur Betreff',

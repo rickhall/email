@@ -35,21 +35,136 @@ export function tokenize(s: string): string[] {
   return norm(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
-const TERM_RE = /(-)?(?:(from|to|subject|body|attachment|header|tag):)?(?:"([^"]*)"?|(\S+))/gi;
+const FIELD_RE = /^(from|to|subject|body|attachment|header|tag):/i;
 
+/** A query as a tree, as the core's `search::Node`: `OR`, `AND`, `NOT` (also `-` and `!`) and
+ *  brackets, AND binding tighter. Operators count only in capitals and unquoted. */
+export type QueryNode = { kind: 'term'; term: Term } | { kind: 'and' | 'or'; parts: QueryNode[] } | { kind: 'not'; node: QueryNode };
+
+type Token = { word: string } | 'OR' | 'AND' | 'NOT' | '(' | ')';
+
+function tokens(q: string): Token[] {
+  const out: Token[] = [];
+  let i = 0;
+  while (i < q.length) {
+    const c = q[i]!;
+    if (/\s/.test(c)) {
+      i++;
+    } else if (c === '(' || c === ')') {
+      out.push(c);
+      i++;
+    } else if (c === '-' || c === '!') {
+      // `-term`, `!term`, `-(…)`: a lone `-` or `!` is nothing.
+      i++;
+      if (i < q.length && !/\s/.test(q[i]!)) out.push('NOT');
+    } else {
+      // A word up to whitespace or a closing bracket, quotes kept (`from:"Ada L"` is one).
+      let word = '';
+      let quoted = false;
+      while (i < q.length) {
+        const d = q[i]!;
+        if (d === '"') quoted = !quoted;
+        else if (!quoted && (/\s/.test(d) || d === ')')) break;
+        word += d;
+        i++;
+      }
+      out.push(word === 'OR' || word === 'AND' || word === 'NOT' ? word : { word });
+    }
+  }
+  return out;
+}
+
+function termOf(word: string): Term | null {
+  const m = FIELD_RE.exec(word);
+  const raw = (m ? word.slice(m[0].length) : word).replace(/"/g, ' ').trim();
+  const state = !m ? STATES[raw.toLowerCase()] : undefined;
+  if (state) return { field: 'state', words: [], neg: false, raw, state };
+  const words = tokenize(raw);
+  if (words.length === 0) return null;
+  return { field: (m?.[1]?.toLowerCase() as Field | undefined) ?? 'any', words, neg: false, raw };
+}
+
+/** A query as a tree (null when it has nothing in it); the same grammar as the core's. */
+export function parseTree(q: string): QueryNode | null {
+  const ts = tokens(q);
+  let at = 0;
+  const join = (kind: 'and' | 'or', parts: QueryNode[]): QueryNode | null => (parts.length === 0 ? null : parts.length === 1 ? parts[0]! : { kind, parts });
+  const or = (): QueryNode | null => {
+    const branches: QueryNode[] = [];
+    for (;;) {
+      const n = and();
+      if (n) branches.push(n);
+      if (ts[at] !== 'OR') break;
+      at++;
+    }
+    return join('or', branches);
+  };
+  const and = (): QueryNode | null => {
+    const parts: QueryNode[] = [];
+    while (at < ts.length && ts[at] !== 'OR' && ts[at] !== ')') {
+      if (ts[at] === 'AND') {
+        at++;
+        continue;
+      }
+      const n = unary();
+      if (n) parts.push(n);
+    }
+    return join('and', parts);
+  };
+  const unary = (): QueryNode | null => {
+    const t = ts[at++];
+    if (t === 'NOT') {
+      const next = ts[at];
+      if (next === undefined || next === 'OR' || next === 'AND' || next === ')') return null;
+      const n = unary();
+      return n && { kind: 'not', node: n };
+    }
+    if (t === '(') {
+      const n = or();
+      if (ts[at] === ')') at++;
+      return n;
+    }
+    if (t && typeof t === 'object') {
+      const term = termOf(t.word);
+      return term && { kind: 'term', term };
+    }
+    return null;
+  };
+  const parts: QueryNode[] = [];
+  // A stray `)` ends `or` early: what follows it is still the query.
+  while (at < ts.length) {
+    const n = or();
+    if (n) parts.push(n);
+    at++;
+  }
+  return join('and', parts);
+}
+
+/** Does it name something a message has (as the core's `Node::positive`)? A query that doesn't
+ *  finds nothing: `-draft` alone, `invoice OR -draft`. A state's NOT does (`-is:read`). */
+export function positive(n: QueryNode): boolean {
+  switch (n.kind) {
+    case 'term':
+      return true;
+    case 'not':
+      return n.node.kind === 'term' && n.node.term.field === 'state';
+    case 'and':
+      return n.parts.some(positive);
+    case 'or':
+      return n.parts.every(positive);
+  }
+}
+
+/** The query's terms, each `neg` when under a NOT (an odd number of them). */
 export function parseQuery(q: string): Term[] {
   const out: Term[] = [];
-  for (const m of q.matchAll(TERM_RE)) {
-    const raw = m[3] ?? m[4] ?? '';
-    const state = !m[2] ? STATES[raw.toLowerCase()] : undefined;
-    if (state) {
-      out.push({ field: 'state', words: [], neg: !!m[1], raw, state });
-      continue;
-    }
-    const words = tokenize(raw);
-    if (words.length === 0) continue;
-    out.push({ field: (m[2]?.toLowerCase() as Field | undefined) ?? 'any', words, neg: !!m[1], raw });
-  }
+  const walk = (n: QueryNode, neg: boolean) => {
+    if (n.kind === 'term') out.push({ ...n.term, neg });
+    else if (n.kind === 'not') walk(n.node, !neg);
+    else for (const p of n.parts) walk(p, neg);
+  };
+  const tree = parseTree(q);
+  if (tree) walk(tree, false);
   return out;
 }
 

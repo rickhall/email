@@ -1463,6 +1463,51 @@ describe('search', () => {
     }
   });
 
+  test('OR finds either word and marks both; NOT and brackets narrow it; a lone exclusion finds nothing', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      // The results' count, read in the page.
+      await page.evaluate(() => {
+        window.__resultCount = () => {
+          const text = document.querySelector('.search-count span')?.textContent?.trim() ?? '';
+          return /\d results?$/.test(text) ? Number(text.replace(/\D/g, '')) : null;
+        };
+      });
+      /** The count for one word, once every row shown has it (not the search before's count). */
+      const total = async (q, word) => {
+        await page.fill('.search-field input', q);
+        await page.waitForFunction((w) => {
+          const rows = [...document.querySelectorAll('.search-layer .row .row-subject')];
+          return rows.length > 0 && rows.every((r) => r.textContent.toLowerCase().includes(w)) && window.__resultCount() != null;
+        }, word);
+        return page.evaluate(() => window.__resultCount());
+      };
+      /** Waits for the count to be `n` (the results come after the typing). */
+      const becomes = async (q, n, what) => {
+        await page.fill('.search-field input', q);
+        await page.waitForFunction((n) => window.__resultCount() === n, n, { timeout: 5000 }).catch(() => {});
+        assert.equal(await page.evaluate(() => window.__resultCount()), n, what);
+      };
+      const invoices = await total('subject:invoice', 'invoice');
+      const receipts = await total('subject:receipt', 'receipt');
+      assert.ok(invoices > 0 && receipts > 0, `both among the mail: ${invoices}, ${receipts}`);
+      await becomes('subject:invoice OR subject:receipt', invoices + receipts, 'either');
+      // Both words are marked in the rows.
+      const marks = await page.locator('.search-layer .row .row-subject mark').allTextContents();
+      assert.deepEqual([...new Set(marks.map((m) => m.toLowerCase()))].sort(), ['invoice', 'receipt']);
+      // A group excluded, and an unclosed bracket, as typed.
+      await becomes('(subject:invoice OR subject:receipt) -subject:receipt', invoices, 'the group, less the receipts');
+      await becomes('(subject:invoice OR subject:receipt', invoices + receipts, 'closed at the end');
+      // Only an exclusion in a branch: nothing, rather than every message.
+      await page.fill('.search-field input', 'subject:invoice OR -subject:receipt');
+      await page.locator('.search-layer .row').first().waitFor({ state: 'detached', timeout: 5000 });
+      assert.equal(await page.locator('.search-layer .row').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('All accounts searches every account, each result marked with its account', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {

@@ -673,6 +673,8 @@ export const da = {
       words: 'begge ord, hvor som helst',
       phrase: 'præcis sætning',
       exclude: 'udelad et ord',
+      either: 'et af ordene',
+      group: 'parenteser samler ord; - udelader',
       from: 'kun afsender',
       to: 'kun modtagere',
       subject: 'kun emne',

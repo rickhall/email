@@ -752,6 +752,8 @@ export const en = {
       words: 'both words, anywhere',
       phrase: 'exact phrase',
       exclude: 'exclude a word',
+      either: 'either word',
+      group: 'brackets group words; - excludes',
       from: 'sender only',
       to: 'recipients only',
       subject: 'subject only',

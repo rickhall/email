@@ -41,6 +41,8 @@ const EXAMPLES: [string, string][] = [
   ['ada bob', t('searchBar.examples.words')],
   ['"weekly report"', t('searchBar.examples.phrase')],
   ['-draft', t('searchBar.examples.exclude')],
+  ['invoice OR receipt', t('searchBar.examples.either')],
+  ['(ada OR bob) -draft', t('searchBar.examples.group')],
   ['from:ada', t('searchBar.examples.from')],
   ['to:bob@corp', t('searchBar.examples.to')],
   ['subject:invoice', t('searchBar.examples.subject')],

@@ -2494,14 +2494,7 @@ impl Store {
         limit: u32,
         offset: u32,
     ) -> Result<Option<(String, Vec<Box<dyn rusqlite::ToSql>>)>> {
-        // `tag:work` / `tag:"to do"` / `tag:$label2` terms filter by keyword; the rest is FTS.
-        let (rest, states) = crate::search::split_states(query);
-        let (rest, tag_terms) = crate::search::split_tags(&rest);
-        let terms = crate::search::terms(&rest, fields);
-        if terms.is_none() && tag_terms.is_empty() && states.is_empty() {
-            return Ok(None);
-        }
-        let keywords: Vec<String> = tag_terms.iter().map(|t| self.tag_keyword(t)).collect::<Result<_>>()?;
+        let Some(node) = crate::search::parse_query(query, fields) else { return Ok(None) };
         let mut args: Vec<Box<dyn rusqlite::ToSql>> =
             vec![Box::new(account_id), Box::new(folder_id), Box::new(limit), Box::new(offset)];
         let mut scope = String::from(
@@ -2515,35 +2508,60 @@ impl Store {
         if filter.hide_trash && folder_id.is_none() {
             scope.push_str(&format!(" AND {OUTSIDE_TRASH}"));
         }
-        // A term matches in the header index or in the text: the union of the two.
-        for t in terms.into_iter().flatten() {
-            let mut sets = Vec::new();
-            for (table, expr) in [("msg_fts", t.head), ("body_fts", t.body), ("file_fts", t.files), ("head_fts", t.headers)] {
-                if let Some(expr) = expr {
-                    args.push(Box::new(expr));
-                    sets.push(format!("SELECT rowid FROM {table} WHERE {table} MATCH ?{}", args.len()));
-                }
-            }
-            if !sets.is_empty() {
-                scope.push_str(&format!(" AND m.id {}IN ({})", if t.negated { "NOT " } else { "" }, sets.join(" UNION ")));
-            }
-        }
-        for k in &keywords {
-            args.push(Box::new(format!("% {} %", k.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
-            scope.push_str(&format!(" AND m.keywords LIKE ?{} ESCAPE '\\'", args.len()));
-        }
-        // `is:starred`, `-is:read`…: as the Show filter, one opened since stays (read now, say).
-        for (state, negated) in states {
-            let cond = if negated { format!("NOT ({})", state.sql()) } else { state.sql().to_string() };
-            match filter.keep.is_empty() {
-                true => scope.push_str(&format!(" AND {cond}")),
-                false => {
-                    let ids = filter.keep.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-                    scope.push_str(&format!(" AND ({cond} OR m.id IN ({ids}))"));
-                }
-            }
+        // The query's own conditions: the parts of a top-level AND each on their own, as before
+        // OR came, so a plain search is the same SQL.
+        let parts = match node {
+            crate::search::Node::And(v) => v,
+            n => vec![n],
+        };
+        for n in &parts {
+            let cond = self.search_condition(n, filter, &mut args)?;
+            scope.push_str(&format!(" AND {cond}"));
         }
         Ok(Some((scope, args)))
+    }
+
+    /// One node of a search's tree as a condition on `messages m`, its values added to `args`.
+    fn search_condition(&self, node: &crate::search::Node, filter: &ListFilter, args: &mut Vec<Box<dyn rusqlite::ToSql>>) -> Result<String> {
+        use crate::search::{Leaf, Node};
+        // `is:starred`, `-is:read`…: as the Show filter, one opened since stays (read now, say).
+        let state = |cond: String| match filter.keep.is_empty() {
+            true => cond,
+            false => {
+                let ids = filter.keep.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+                format!("({cond} OR m.id IN ({ids}))")
+            }
+        };
+        Ok(match node {
+            // A term matches in any of its indexes: the union of them.
+            Node::Leaf(Leaf::Text(t)) => {
+                let mut sets = Vec::new();
+                for (table, expr) in [("msg_fts", &t.head), ("body_fts", &t.body), ("file_fts", &t.files), ("head_fts", &t.headers)] {
+                    if let Some(expr) = expr {
+                        args.push(Box::new(expr.clone()));
+                        sets.push(format!("SELECT rowid FROM {table} WHERE {table} MATCH ?{}", args.len()));
+                    }
+                }
+                if sets.is_empty() { "0".to_string() } else { format!("m.id IN ({})", sets.join(" UNION ")) }
+            }
+            // `tag:work` / `tag:"to do"` / `tag:$label2`: by keyword.
+            Node::Leaf(Leaf::Tag(name)) => {
+                let k = self.tag_keyword(name)?;
+                args.push(Box::new(format!("% {} %", k.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
+                format!("m.keywords LIKE ?{} ESCAPE '\\'", args.len())
+            }
+            Node::Leaf(Leaf::State(s)) => state(s.sql().to_string()),
+            Node::Not(inner) => match inner.as_ref() {
+                // (Kept when opened, as the Show filter's.)
+                Node::Leaf(Leaf::State(s)) => state(format!("NOT ({})", s.sql())),
+                n => format!("NOT ({})", self.search_condition(n, filter, args)?),
+            },
+            Node::And(v) | Node::Or(v) => {
+                let op = if matches!(node, Node::And(_)) { " AND " } else { " OR " };
+                let conds = v.iter().map(|n| self.search_condition(n, filter, args)).collect::<Result<Vec<_>>>()?;
+                format!("({})", conds.join(op))
+            }
+        })
     }
 
     /// Where message `id` is among a search's results (newest first), or None if it isn't one:
@@ -7150,6 +7168,62 @@ mod tests {
         // One opened from the results stays in them, as with the Show filter (read now, say).
         let april = store.search(acct.id, None, "april", &[], 0, 5).unwrap().messages[0].id;
         assert_eq!(hits("is:read", vec![april]), ["Lunch", "Invoice April", "Invoice March"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_with_or_not_and_brackets() {
+        let dir = std::env::temp_dir().join(format!("mail-core-search-or-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("x@example.com", "x", Provider::Imap, "h", 993).unwrap();
+        store
+            .sync_folder_list(acct.id, &[ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true }])
+            .unwrap();
+        let mk = |uid: u32, subject: &str, from: &str, keywords: &[&str], flags: i64| HeaderRecord {
+            gm_msgid: None,
+            gm_labels: None,
+            subject: subject.into(),
+            from_addr: from.into(),
+            keywords: keywords.iter().map(|k| k.to_string()).collect(),
+            flags,
+            ..rec(uid, 0, &[])
+        };
+        let inbox = store.folders(acct.id).unwrap()[0].id;
+        store
+            .upsert_headers(
+                acct.id,
+                inbox,
+                &[
+                    mk(1, "Invoice for March", "jane@example.com", &[], 1),
+                    mk(2, "Your receipt", "shop@example.net", &["$label2"], 1),
+                    mk(3, "Order shipped", "john@example.com", &[], 0),
+                    mk(4, "Weekly newsletter", "news@example.org", &[], 2 | 1),
+                ],
+                &HashMap::new(),
+            )
+            .unwrap();
+        let hits = |q: &str| -> Vec<String> {
+            let mut s: Vec<String> = store.search(acct.id, None, q, &[], 0, 50).unwrap().messages.into_iter().map(|m| m.subject).collect();
+            s.sort();
+            s
+        };
+        assert_eq!(hits("invoice OR receipt"), ["Invoice for March", "Your receipt"]);
+        // In lowercase "or" is a word ("order"), as before.
+        assert_eq!(hits("invoice or receipt"), Vec::<String>::new());
+        assert_eq!(hits("or"), ["Order shipped", "Weekly newsletter"], "order, example.org");
+        assert_eq!(hits("from:jane OR from:john"), ["Invoice for March", "Order shipped"]);
+        // (Work is a tag from the start: $label2.)
+        assert_eq!(hits("tag:work OR is:starred"), ["Weekly newsletter", "Your receipt"]);
+        assert_eq!(hits("tag:work OR is:unread"), ["Order shipped", "Your receipt"]);
+        // AND binds tighter; brackets group; a group can be excluded.
+        assert_eq!(hits("invoice march OR shipped"), ["Invoice for March", "Order shipped"]);
+        assert_eq!(hits("(invoice OR receipt OR shipped) -(from:jane OR tag:work)"), ["Order shipped"]);
+        assert_eq!(hits("(invoice OR receipt) NOT march"), ["Your receipt"]);
+        assert_eq!(hits("(from:jane OR from:john"), ["Invoice for March", "Order shipped"], "a missing bracket closes at the end");
+        // A branch of only exclusions finds nothing rather than reading every message.
+        assert!(hits("invoice OR -newsletter").is_empty());
+        assert_eq!(store.search(acct.id, None, "receipt OR invoice", &[], 0, 50).unwrap().total, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

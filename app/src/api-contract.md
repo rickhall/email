@@ -226,7 +226,8 @@ Matches sender (name + address), recipients (To/Cc names + addresses), subject a
 - `word` — any of the fields, the message's text and attachments included (`body`: its text, HTML as text, and its attachments' names; `attachments`: their names and, with `attachment_search` on, the text in its downloaded PDF and plain-text attachments; both for messages whose body is downloaded, indexed in the background)
 - `"exact phrase"` — phrase (last word still prefix-matched)
 - `from:x`, `to:x`, `subject:x`, `body:x`, `attachment:x`, `header:x` — restrict a term to one field (`from:"Ada L"` works); these override `fields`. `header:` looks in every header's name and value (`header:X-Mailer:Acme`: that header with that value, as a phrase), for messages whose body is downloaded
-- `-word` — exclude
+- `-word`, `!word`, `NOT word` — exclude (a group too: `-(a OR b)`)
+- `a OR b` — either; `( … )` groups; `AND` may be written out. AND binds tighter (`a b OR c` is `(a b) OR c`). Operators count only in capitals and unquoted (`or`, `"OR"` are words). A missing `)` closes at the end; a stray one or a dangling operator is left out. Each OR branch needs something a message has (a word, a tag, a state): `-word` alone, or `word OR -other`, finds nothing
 - `tag:work`, `tag:"to do"`, `tag:$label2` — messages with that tag (by tag name or keyword); may be used alone
 - `is:starred` (`is:flagged`), `is:unread`, `is:read`, `has:attachment` — the message's state, as `filter` does (a result in `filter.keep` stays); `-` negates; may be used alone. Any other `is:`/`has:` is text
 

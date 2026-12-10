@@ -15,7 +15,7 @@ import { folderLayout } from '../src/lib/folderLayout.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { devConfig, tauriArgs } from './tauri-args.js';
 import { translator } from '../src/lib/i18n.ts';
-import { parseQuery } from '../src/lib/query.ts';
+import { highlightRegex, parseQuery, parseTree, positive } from '../src/lib/query.ts';
 import { en } from '../src/locales/en.ts';
 import { da } from '../src/locales/da.ts';
 import { de } from '../src/locales/de.ts';
@@ -524,6 +524,44 @@ test('the translations check finds a missing text, one out of order, and a NOT_Y
   assert.deepEqual(catalogProblems('xx', { a: { one: 'Un' } }, en, ['a.two', 'a.count', 'b']), []);
   assert.deepEqual(catalogProblems('xx', { b: 'Abeille', a: { two: 'Deux', one: 'Un', count: { other: '{count} jours' } } }, en), ['xx: a.two: out of order (en.ts has a.one here)', 'xx: b: out of order (en.ts has a here)']);
   assert.deepEqual(catalogProblems('xx', { a: { one: 'Un', two: 'Deux', count: { other: '{count} jours' } }, b: 'Abeille' }, en, ['b']), ['xx: b: translated, so out of NOT_YET']);
+});
+
+test('search: OR, NOT and brackets as the core reads them, AND binding tighter', () => {
+  /** The tree in short: words, `#tag`, `is:state`, `-` for NOT, `( … )` AND, `[ … | … ]` OR. */
+  const show = (n) =>
+    n.kind === 'term'
+      ? n.term.field === 'tag' ? `#${n.term.raw}` : n.term.state ? `is:${n.term.state}` : n.term.words.join(' ')
+      : n.kind === 'not' ? `-${show(n.node)}`
+      : n.kind === 'and' ? `(${n.parts.map(show).join(' ')})` : `[${n.parts.map(show).join(' | ')}]`;
+  const tree = (q) => {
+    const n = parseTree(q);
+    return n && positive(n) ? show(n) : null;
+  };
+  assert.equal(tree('invoice OR receipt'), '[invoice | receipt]');
+  assert.equal(tree('a b OR c'), '[(a b) | c]');
+  assert.equal(tree('a AND b OR c AND d'), '[(a b) | (c d)]');
+  assert.equal(tree('(a OR b) -(c OR d)'), '([a | b] -[c | d])');
+  assert.equal(tree('NOT (a OR b) c'), '(-[a | b] c)');
+  assert.equal(tree('a !b'), '(a -b)');
+  assert.equal(tree('tag:work OR is:starred'), '[#work | is:starred]');
+  assert.equal(tree('from:jane OR from:john'), '[jane | john]');
+  // Lowercase or quoted, operators are words.
+  assert.equal(tree('invoice or receipt "OR"'), '(invoice or receipt or)');
+  // Typing never errs: a missing `)` closes at the end; strays and dangling operators are left out.
+  assert.equal(tree('(a OR b'), '[a | b]');
+  assert.equal(tree('a) OR b'), '(a b)');
+  assert.equal(tree('a OR'), 'a');
+  assert.equal(tree('OR a OR OR b'), '[a | b]');
+  assert.equal(tree('a NOT'), 'a');
+  assert.equal(tree('(subject:"q3 (draft)" OR b)'), '[q3 draft | b]');
+  // A branch of only exclusions finds nothing; a state's NOT is a state.
+  assert.equal(tree('-draft'), null);
+  assert.equal(tree('invoice OR -newsletter'), null);
+  assert.equal(tree('-is:read'), '-is:read');
+  assert.equal(tree('AND OR NOT'), null);
+  // The words marked: not those under a NOT.
+  assert.deepEqual(parseQuery('(invoice OR receipt) -(spam OR -ham)').map((t) => [t.words.join(' '), t.neg]), [['invoice', false], ['receipt', false], ['spam', true], ['ham', false]]);
+  assert.equal(String(highlightRegex('invoice OR receipt -draft')), String(/(^|[^\p{L}\p{N}])(invoice|receipt)/giu));
 });
 
 test('is: and has: terms are states, not words; one search doesn\'t know is text', () => {

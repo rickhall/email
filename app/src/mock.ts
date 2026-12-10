@@ -40,7 +40,7 @@ import type {
   SendRequest,
 } from './types';
 
-import { fieldMatches, norm, parseQuery, tokenize, type Term } from './lib/query';
+import { fieldMatches, norm, parseTree, positive, tokenize, type QueryNode, type Term } from './lib/query';
 import { sizeRangeLabel } from './lib/listGroups';
 
 const MOCK_DRAFTS = 'mock.drafts';
@@ -1714,8 +1714,10 @@ export function createMockBackend(): Backend {
       ((filter.read == null || filter.read === !m.unread) && (!filter.flagged || m.flagged) && (!filter.attachments || m.hasAttachments));
     // No fields: all but the headers (as the core).
     const inField = (f: SearchField) => (!fields || fields.length === 0 ? f !== 'headers' : fields.includes(f));
-    const terms: Term[] = parseQuery(query);
-    if (terms.length === 0) return [];
+    // OR, NOT and brackets as the core's `search::parse_query`: nothing for a query that names
+    // nothing a message has.
+    const tree = parseTree(query);
+    if (!tree || !positive(tree)) return [];
     const out: MessageSummary[] = [];
     for (const f of folders.values()) {
       if ((accountId != null && f.accountId !== accountId) || (folderId != null && f.id !== folderId)) continue;
@@ -1732,13 +1734,13 @@ export function createMockBackend(): Backend {
         // Attachments: the demo's have no text, only names.
         const filesT = tokenize((meta.get(m.id)?.attachments ?? []).map((a) => a.name).join(' '));
         const headT = () => tokenize(sourceHeaders(m).join(' '));
-        const ok = terms.every((t) => {
+        const matches = (t: Term) => {
           // A state, as the Show filter: one opened since stays.
           if (t.state) {
             if ((filter?.keep ?? []).includes(m.id)) return true;
             const on =
               t.state === 'starred' ? m.flagged : t.state === 'unread' ? m.unread : t.state === 'read' ? !m.unread : m.hasAttachments;
-            return t.neg ? !on : on;
+            return on;
           }
           const hit =
             t.field === 'tag'
@@ -1761,9 +1763,20 @@ export function createMockBackend(): Backend {
                       (inField('subject') && fieldMatches(subjT, t.words)) ||
                       (inField('recipients') && fieldMatches(toTokens, t.words)) ||
                       (inField('body') && fieldMatches(textT, t.words));
-          return t.neg ? !hit : hit;
-        });
-        if (ok) out.push(m);
+          return hit;
+        };
+        const holds = (n: QueryNode): boolean =>
+          n.kind === 'term'
+            ? matches(n.term)
+            : n.kind === 'not'
+              ? // (A state's NOT keeps an opened one too, as the core's.)
+                n.node.kind === 'term' && n.node.term.state
+                ? (filter?.keep ?? []).includes(m.id) || !matches(n.node.term)
+                : !holds(n.node)
+              : n.kind === 'and'
+                ? n.parts.every(holds)
+                : n.parts.some(holds);
+        if (holds(tree)) out.push(m);
       }
     }
     return out.sort((a, b) => b.date - a.date);
