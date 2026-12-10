@@ -218,6 +218,27 @@ const SCENES = [
     },
   },
   {
+    // Who a message is from (#104): a forged one, marked in the list, its shield's explanation open.
+    name: 'sender-check',
+    async run({ page, shot }) {
+      await openRow(page, '.row:has-text("Updated proposal attached")');
+      const addr = (await page.locator('.reader .reader-from-addr').first().textContent()).replace(/[<>]/g, '').trim().toLowerCase();
+      // (Single messages: a conversation's row isn't marked.)
+      await page.evaluate((a) => {
+        localStorage.setItem('mock.failedSenders', JSON.stringify([a]));
+        localStorage.setItem('ui.threaded', 'false');
+      }, addr);
+      await page.reload();
+      await page.waitForSelector('.folder-layer .row .row-forged');
+      await openRow(page, '.row:has-text("Updated proposal attached")');
+      await bodyShown(page);
+      await page.hover('.reader .sender-check');
+      await page.waitForSelector('.sender-check-tip');
+      await page.waitForTimeout(200);
+      await shot(page);
+    },
+  },
+  {
     // ✨ AI in a reply: a few words, and the reply written.
     name: 'writing-help',
     async run({ page, context, shot }) {

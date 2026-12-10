@@ -2532,7 +2532,7 @@ impl Core {
         });
     }
 
-    /// Bodies stored before `from_vouched` was recorded get it (`Store::mark_vouched_senders`),
+    /// Bodies stored before `from_vouched` or `sender_auth` was recorded get it (`Store::mark_vouched_senders`),
     /// in the background a batch at a time; the lists are told once it's done, so domain
     /// pictures show where they may.
     fn mark_vouched_senders(store: Arc<Store>, events: broadcast::Sender<CoreEvent>) {
@@ -2794,10 +2794,15 @@ impl Core {
                     // A reply's do load when the message it answers would load its own (#105).
                     if self.store.in_sent_or_drafts(id)? {
                         d.sender_own = true;
+                        d.sender_check = None;
                         d.sender_domain = None;
                         d.remote_allowed = self.store.allow_remote(id, false, false)? || self.original_loads_images(id)?;
                     } else {
                         d.remote_allowed = self.incoming_images(id, d)?;
+                        if let Some(c) = d.sender_check.as_mut() {
+                            (c.in_spam, c.earlier, c.written_to) = self.store.sender_history(id, &c.domain)?;
+                            c.name_fits = mime::name_fits_domain(d.from.name.as_deref().unwrap_or_default(), &d.from.addr);
+                        }
                         d.unsubscribe = self.unsubscribe_offer(id, &raw)?.map(|(offer, _)| offer);
                     }
                     d.tags = self.store.message_tags(id)?;
@@ -2851,6 +2856,10 @@ impl Core {
     /// sender, or its domain's when the user turned those on. Rules trust the From address only
     /// as far as the account's server checks it (`from_believed`); `d` is marked to match.
     fn incoming_images(&self, id: i64, d: &mut MessageDetail) -> Result<bool> {
+        // The sender's check (#104) only where the account's server wrote it.
+        if !self.server_checked(id, d.auth_server.as_deref())? {
+            d.sender_check = None;
+        }
         let believed = self.from_believed(id, d.auth_server.as_deref(), d.sender_verified)?;
         if !believed {
             d.sender_domain = None;
@@ -2886,6 +2895,14 @@ impl Core {
         let Some(account_id) = self.store.message_account(id)? else { return Ok(false) };
         let Some(account) = self.store.accounts()?.into_iter().find(|a| a.id == account_id) else { return Ok(false) };
         Ok(!Self::server_checks_senders(&account, auth_server) || vouched)
+    }
+
+    /// Whether message `id`'s topmost Authentication-Results is its account's server's own
+    /// (`server_checks_senders`), so what it says can be shown.
+    fn server_checked(&self, id: i64, auth_server: Option<&str>) -> Result<bool> {
+        let Some(account_id) = self.store.message_account(id)? else { return Ok(false) };
+        let Some(account) = self.store.accounts()?.into_iter().find(|a| a.id == account_id) else { return Ok(false) };
+        Ok(Self::server_checks_senders(&account, auth_server))
     }
 
     /// Whether `account`'s server checks who mail is from (`from_believed`).
@@ -4149,6 +4166,42 @@ mod unsubscribe_tests {
              List-Unsubscribe: <https://example.com/u?id=1>, <mailto:leave@example.com?subject=unsubscribe&body=Remove%20me>\r\n\
              List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nSubject: This week\r\n\r\nHi\r\n"
         )
+    }
+
+    /// The reader's shield (#104): the check only where the account's server wrote it, never on
+    /// the user's own mail; and what the user's own mail says beside it (Spam, earlier mail,
+    /// written to, the name against the domain).
+    #[test]
+    fn the_senders_check_is_shown_only_where_the_accounts_server_wrote_it() {
+        let dir = std::env::temp_dir().join(format!("mail-core-sender-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let lf = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role: Some(role), selectable: true };
+        let own = core.store.insert_account("jd@example.org", "J. Doe", Provider::Imap, "imap.example.org", 993).unwrap();
+        core.store.sync_folder_list(own.id, &[lf("INBOX", FolderRole::Inbox), lf("Sent", FolderRole::Sent), lf("Spam", FolderRole::Junk)]).unwrap();
+        let folder = |role| core.store.folders(own.id).unwrap().into_iter().find(|f| f.role == Some(role)).unwrap().id;
+        let put = |role, uid: u32, name: &str, from: &str, server: &str| {
+            let f = folder(role);
+            let rec = HeaderRecord { uid, subject: "Hi".into(), from_name: name.into(), from_addr: from.into(), date: 1_800_000_000 + uid as i64, ..Default::default() };
+            core.store.upsert_headers(own.id, f, &[rec], &std::collections::HashMap::new()).unwrap();
+            let id = core.store.message_ids_for_uids(f, &[uid]).unwrap()[0];
+            let domain = from.rsplit('@').next().unwrap();
+            let raw = format!("Authentication-Results: {server}; dmarc=pass header.from={domain}\r\nFrom: {name} <{from}>\r\nSubject: Hi\r\n\r\nHello\r\n");
+            core.store.store_body(id, raw.as_bytes(), None, false, None).unwrap();
+            id
+        };
+        let check = |id| core.get_message(id).unwrap().unwrap().sender_check;
+        // Written by the account's own server (by its name): shown, with the user's history.
+        let c = check(put(FolderRole::Inbox, 1, "Northwind Air", "news@northwind.example", "mx.example.org")).expect("its server's");
+        assert_eq!((c.state, c.in_spam, c.earlier, c.written_to, c.name_fits), (crate::model::SenderState::Verified, false, 0, false, true));
+        // By anyone else: the sender could have written it itself.
+        assert_eq!(check(put(FolderRole::Inbox, 2, "Northwind Air", "news@northwind.example", "mx.other.example")), None);
+        // A brand's name on a stranger's domain, in Spam: what the shield needs to be amber.
+        let c = check(put(FolderRole::Junk, 3, "MobilePay A/S", "webmaster@ff-niederhone.example", "mx.example.org")).unwrap();
+        assert_eq!((c.state, c.in_spam, c.earlier, c.name_fits), (crate::model::SenderState::Verified, true, 0, false));
+        // The user's own: none.
+        assert_eq!(check(put(FolderRole::Sent, 4, "J. Doe", "jd@example.org", "mx.example.org")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The reader's Unsubscribe button (#117): one-click only where the account's server checked

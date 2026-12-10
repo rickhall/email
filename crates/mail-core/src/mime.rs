@@ -391,6 +391,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
     let sender_domain = crate::icons::icon_domain(&from_addr);
     let sender_verified = sender_vouched(&msg, &from_addr);
     let auth_server = auth_server(&msg);
+    let sender_check = sender_check(&msg, &from_addr);
 
     Some(MessageDetail {
         id,
@@ -411,6 +412,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
         sender_unverified: false,
         sender_own: false,
         from_vouched: false,
+        sender_check,
         tags: Vec::new(),
         unsubscribe: None,
     })
@@ -424,6 +426,101 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
 pub fn sender_vouched(msg: &mail_parser::Message, from_addr: &str) -> bool {
     let Some(domain) = crate::icons::registrable_domain(from_addr) else { return false };
     top_auth_results(msg).is_some_and(|results| auth_results_vouch(results, &domain))
+}
+
+/// Whether the message's sender is who it says (#104), from the topmost Authentication-Results
+/// (None when there's none). Believed only where the account's server wrote it: the caller
+/// drops it elsewhere (`Core::server_checks_senders`). Verified as `sender_vouched` counts it;
+/// Failed when DMARC failed for the From domain, that domain asks for such mail to be
+/// quarantined or refused, and no forwarding server's seal (ARC) passed; else NotVerified.
+pub fn sender_check(msg: &mail_parser::Message, from_addr: &str) -> Option<crate::model::SenderCheck> {
+    use crate::model::{SenderCheck, SenderState};
+    let raw = top_auth_results(msg)?;
+    let domain = crate::icons::registrable_domain(from_addr)?;
+    let parts = auth_parts(raw);
+    let checked_by = parts.first().and_then(|p| without_comments(p).split_whitespace().next().map(str::to_string)).filter(|id| !id.contains('='));
+    let ours = |v: &str| {
+        let v = v.trim().trim_matches('"');
+        let host = v.rsplit_once('@').map_or(v, |(_, d)| d);
+        crate::icons::registrable_domain(&format!("x@{host}")).as_deref() == Some(domain.as_str())
+    };
+    // Each result: (method, outcome, its properties, its whole text with comments).
+    let results: Vec<(String, String, Vec<(String, String)>, String)> = parts
+        .iter()
+        .filter_map(|part| {
+            let plain = without_comments(part);
+            let mut words = plain.split_whitespace();
+            let (method, outcome) = words.next()?.split_once('=')?;
+            let props = words.filter_map(|w| w.split_once('=')).map(|(k, v)| (k.to_ascii_lowercase(), v.to_string())).collect();
+            Some((method.to_ascii_lowercase(), outcome.to_ascii_lowercase(), props, part.to_ascii_lowercase()))
+        })
+        .collect();
+    let prop = |props: &[(String, String)], k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    // Each method's result for the From domain where there's one, else its first.
+    let first = |method: &str, about: &[&str]| {
+        let all: Vec<_> = results.iter().filter(|r| r.0 == method).collect();
+        all.iter()
+            .find(|r| about.iter().any(|k| prop(&r.2, k).is_some_and(|v| ours(&v))) && r.1 == "pass")
+            .or_else(|| all.iter().find(|r| about.iter().any(|k| prop(&r.2, k).is_some_and(|v| ours(&v)))))
+            .or(all.first())
+            .map(|r| r.1.clone())
+    };
+    let dmarc_failed_by_policy = results.iter().any(|(method, outcome, props, text)| {
+        method == "dmarc"
+            && outcome == "fail"
+            && prop(props, "header.from").is_some_and(|v| ours(&v))
+            // The policy: Gmail writes it in a comment (p=REJECT), others as a property
+            // (policy.dmarc=reject), Microsoft as what it did (action=quarantine, action=oreject).
+            && ["p=reject", "p=quarantine", "policy.dmarc=reject", "policy.dmarc=quarantine", "action=quarantine", "action=reject", "action=oreject"]
+                .iter()
+                .any(|p| text.split(|c: char| c.is_whitespace() || c == '(' || c == ')').any(|w| w == *p))
+    });
+    let arc = first("arc", &[]);
+    let state = if auth_results_vouch(raw, &domain) {
+        SenderState::Verified
+    } else if dmarc_failed_by_policy && arc.as_deref() != Some("pass") {
+        SenderState::Failed
+    } else {
+        SenderState::NotVerified
+    };
+    let (spf, dkim, dmarc) = (first("spf", &["smtp.mailfrom"]), first("dkim", &["header.d", "header.i"]), first("dmarc", &["header.from"]));
+    Some(SenderCheck { state, domain, spf, dkim, dmarc, arc, checked_by, in_spam: false, earlier: 0, written_to: false, name_fits: true })
+}
+
+/// Whether a From name fits its address's domain (#104): it shares a word of three letters or
+/// more with the domain's name ("Northwind Air", northwind-air.com; "GitHub", github.com), or
+/// it's empty or the address itself, or the domain is a mail service anyone has an address at
+/// (no name to compare). Letters that look alike aren't read as the same: "MobiIePay" isn't
+/// "MobilePay", and fits nothing but its own domain.
+pub fn name_fits_domain(name: &str, addr: &str) -> bool {
+    let Some(domain) = crate::icons::icon_domain(addr) else { return true };
+    let label: String = domain.split('.').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let name = name.trim().trim_matches('"');
+    if name.is_empty() || name.eq_ignore_ascii_case(addr) {
+        return true;
+    }
+    let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(str::to_lowercase).collect();
+    let joined: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    words.iter().any(|w| label.contains(w.as_str())) || (label.chars().count() >= 3 && joined.contains(&label))
+}
+
+/// An Authentication-Results value's parts, split at the semicolons outside comments.
+fn auth_parts(results: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut depth = 0u32;
+    for c in results.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ';' if depth == 0 => {
+                parts.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        parts.last_mut().unwrap().push(c);
+    }
+    parts.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
 }
 
 /// The registrable domain of the server that wrote the topmost Authentication-Results, by the
@@ -967,6 +1064,47 @@ pub(crate) mod tests {
         // Only the topmost counts: one below it may be the sender's own.
         let forged = format!("Authentication-Results: mx.example.net; dmarc=fail header.from=mail.example.com\r\n{}", gmail);
         assert_eq!(domain(&msg(&forged)), None);
+    }
+
+    #[test]
+    fn a_senders_check_is_verified_not_verified_or_failed() {
+        use crate::model::SenderState::*;
+        let check = |headers: &str| {
+            let raw = format!("{headers}From: Shop <news@shop.example>\r\nSubject: Hi\r\n\r\nHello\r\n");
+            sender_check(&MessageParser::default().parse(raw.as_bytes()).unwrap(), "news@shop.example")
+        };
+        let state = |h: &str| check(h).map(|c| c.state);
+        let c = check("Authentication-Results: mx.example.com; dkim=pass header.d=shop.example; spf=pass smtp.mailfrom=bounce@shop.example; dmarc=pass header.from=shop.example\r\n").unwrap();
+        assert_eq!((c.state, c.spf.as_deref(), c.dkim.as_deref(), c.dmarc.as_deref(), c.checked_by.as_deref()), (Verified, Some("pass"), Some("pass"), Some("pass"), Some("mx.example.com")));
+        // Failed, the policy as Gmail writes it (a comment) and as Microsoft does (what it did).
+        assert_eq!(state("Authentication-Results: mx.google.com;\r\n dkim=fail header.d=shop.example;\r\n spf=fail (google.com: x) smtp.mailfrom=a@shop.example;\r\n dmarc=fail (p=REJECT sp=REJECT dis=REJECT) header.from=shop.example\r\n"), Some(Failed));
+        assert_eq!(state("Authentication-Results: spf=fail (sender IP is 192.0.2.1) smtp.mailfrom=shop.example; dkim=none (message not signed) header.d=none;dmarc=fail action=oreject header.from=shop.example;compauth=fail reason=000\r\n"), Some(Failed));
+        assert_eq!(state("Authentication-Results: mx.example.com; dmarc=fail policy.dmarc=quarantine header.from=shop.example\r\n"), Some(Failed));
+        let ms = check("Authentication-Results: spf=fail smtp.mailfrom=shop.example; dmarc=fail action=quarantine header.from=shop.example\r\n").unwrap();
+        assert_eq!(ms.checked_by, None, "Microsoft names no server");
+        // Not failed: a policy of none, no policy, a forwarder's seal, someone else's domain.
+        assert_eq!(state("Authentication-Results: mx.google.com; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=shop.example\r\n"), Some(NotVerified));
+        assert_eq!(state("Authentication-Results: mx.example.com; dmarc=fail header.from=shop.example\r\n"), Some(NotVerified));
+        assert_eq!(state("Authentication-Results: mx.google.com; arc=pass (i=1 spf=pass); dmarc=fail (p=REJECT) header.from=shop.example\r\n"), Some(NotVerified));
+        assert_eq!(state("Authentication-Results: mx.google.com; dmarc=fail (p=REJECT) header.from=other.example\r\n"), Some(NotVerified));
+        assert_eq!(state("Authentication-Results: mx.example.com; spf=none smtp.mailfrom=shop.example; dkim=none\r\n"), Some(NotVerified));
+        // A forwarder's seal never makes it verified.
+        assert_eq!(state("Authentication-Results: mx.example.com; arc=pass; dmarc=none header.from=shop.example\r\n"), Some(NotVerified));
+        // No results at all: nothing to say.
+        assert_eq!(state(""), None);
+    }
+
+    #[test]
+    fn a_from_name_fits_its_domain_or_doesnt() {
+        assert!(name_fits_domain("Northwind Air", "no-reply@northwind-air.example"));
+        assert!(name_fits_domain("GitHub", "noreply@github.com"));
+        assert!(name_fits_domain("Acme Billing", "billing@mail.acme.example"));
+        assert!(name_fits_domain("", "x@shop.example"));
+        assert!(name_fits_domain("John Doe", "john.doe@gmail.com"), "a mail service: nothing to compare");
+        // A brand on someone else's domain, letters that look alike included.
+        assert!(!name_fits_domain("MobiIePay A/S", "webmaster@ff-niederhone.example"));
+        assert!(!name_fits_domain("MobilePay A/S", "webmaster@ff-niederhone.example"));
+        assert!(!name_fits_domain("Jane Doe", "jane@ungoverned.example"), "a person at their own domain: the history decides");
     }
 
     #[test]

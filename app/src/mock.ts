@@ -5,6 +5,7 @@
 // or `?limited` for a connection-limit refusal.
 
 import type {
+  SenderCheck,
   Identity,
   Account,
   AddAccountArgs,
@@ -735,6 +736,32 @@ export function createMockBackend(): Backend {
     if (!d.includes('.') || /^(gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|hey)\.com$/.test(d)) return null;
     return d.split('.').slice(-2).join('.');
   };
+  /** Senders whose (pretend) domain check failed and asks for their mail to be refused (#104):
+   *  `mock.failedSenders` in localStorage (a JSON list of addresses). */
+  const forged = (addr: string): boolean => {
+    try {
+      return (JSON.parse(localStorage.getItem('mock.failedSenders') ?? '[]') as string[]).includes(addr.toLowerCase());
+    } catch {
+      return false;
+    }
+  };
+  /** Senders new to the user whose name doesn't fit their domain (#104): `mock.strangerSenders`. */
+  const stranger = (addr: string): boolean => {
+    try {
+      return (JSON.parse(localStorage.getItem('mock.strangerSenders') ?? '[]') as string[]).includes(addr.toLowerCase());
+    } catch {
+      return false;
+    }
+  };
+  /** The (pretend) server's checks on a message as it arrived, as the core's `sender_check`. */
+  const senderCheckOf = (m: MessageSummary, own: boolean): SenderCheck | null => {
+    if (own) return null;
+    const domain = m.fromAddr.split('@')[1]?.toLowerCase().split('.').slice(-2).join('.') ?? '';
+    const checkedBy = 'mx.example.net';
+    if (forged(m.fromAddr)) return { state: 'failed', domain, spf: 'fail', dkim: 'none', dmarc: 'fail', arc: null, checkedBy, inSpam: folders.get(m.folderId)?.role === 'junk', earlier: stranger(m.fromAddr) ? 0 : 3, writtenTo: false, nameFits: !stranger(m.fromAddr) };
+    if (unverified(m.fromAddr)) return { state: 'notVerified', domain, spf: 'softfail', dkim: 'none', dmarc: 'none', arc: null, checkedBy, inSpam: folders.get(m.folderId)?.role === 'junk', earlier: stranger(m.fromAddr) ? 0 : 3, writtenTo: false, nameFits: !stranger(m.fromAddr) };
+    return { state: 'verified', domain, spf: 'pass', dkim: 'pass', dmarc: 'pass', arc: null, checkedBy, inSpam: folders.get(m.folderId)?.role === 'junk', earlier: stranger(m.fromAddr) ? 0 : 3, writtenTo: false, nameFits: !stranger(m.fromAddr) };
+  };
   /** Senders the (pretend) server couldn't vouch for, as the core's `from_believed`: for tests,
    *  `mock.unverifiedSenders` in localStorage (a JSON list of addresses). */
   const unverified = (addr: string): boolean => {
@@ -1381,6 +1408,7 @@ export function createMockBackend(): Backend {
       senderDomain: own || fromUnverified ? null : senderDomainOf(m.fromAddr),
       senderUnverified: fromUnverified,
       senderOwn: own,
+      senderCheck: senderCheckOf(m, own),
       fromVouched: vouchedFor(m),
       unsubscribe: unsubscribeOffer(m),
     };
@@ -2404,7 +2432,7 @@ export function createMockBackend(): Backend {
       const list = sortedIn(folderId, sort ?? 'received', filter);
       return {
         total: list.length,
-        messages: list.slice(offset, offset + limit).map((m) => ({ ...m, elsewhere: elsewhereOf(folderId, m.id), fromVouched: vouchedFor(m) })),
+        messages: list.slice(offset, offset + limit).map((m) => ({ ...m, elsewhere: elsewhereOf(folderId, m.id), fromVouched: vouchedFor(m), senderFailed: !isOwn(m) && forged(m.fromAddr) })),
       };
     },
     async search_messages({ accountId, folderId, query, offset, limit, fields, filter, sort }) {
@@ -2417,7 +2445,7 @@ export function createMockBackend(): Backend {
         filter?.hideTrash && folderId == null
           ? runSearch(accountId, folderId, query, fields, { ...filter, hideTrash: false }).length - results.length
           : 0;
-      return { total: results.length, messages: results.slice(offset, offset + limit).map((m) => ({ ...m, fromVouched: vouchedFor(m) })), hiddenTrash };
+      return { total: results.length, messages: results.slice(offset, offset + limit).map((m) => ({ ...m, fromVouched: vouchedFor(m), senderFailed: !isOwn(m) && forged(m.fromAddr) })), hiddenTrash };
     },
     async search_index_of({ accountId, folderId, query, fields, filter, sort, id }) {
       await latency();
@@ -2478,7 +2506,7 @@ export function createMockBackend(): Backend {
         if (role === 'trash' || role === 'junk') hiddenTrash++;
         else hiddenOther++;
       }
-      return { messages: shown.map((m) => ({ ...m, fromVouched: vouchedFor(m) })), hiddenOther, hiddenTrash };
+      return { messages: shown.map((m) => ({ ...m, fromVouched: vouchedFor(m), senderFailed: !isOwn(m) && forged(m.fromAddr) })), hiddenOther, hiddenTrash };
     },
     async get_message({ id, allowRemote }) {
       await sleep(6);
@@ -3024,7 +3052,7 @@ export function createMockBackend(): Backend {
         name: all.find((x) => x.fromName)?.fromName ?? name,
         addr: from,
         total: all.length,
-        messages: all.slice(offset, offset + limit).map((x) => ({ ...x, fromVouched: vouchedFor(x) })),
+        messages: all.slice(offset, offset + limit).map((x) => ({ ...x, fromVouched: vouchedFor(x), senderFailed: !isOwn(x) && forged(x.fromAddr) })),
       };
     },
     async list_cards() {

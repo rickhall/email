@@ -21,6 +21,7 @@ import { runAction } from '../lib/actions';
 import { ForwardIcon, ImageIcon, MailIcon, PaperclipIcon, ReplyIcon } from './Icons';
 import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
 import { UnsubscribeButton } from './Unsubscribe';
+import { SenderCheckMark } from './SenderCheck';
 import { DRAG } from '../lib/platform';
 import { peekHandlers } from './LinkPeek';
 import { bodyMenu } from './BodyMenu';
@@ -469,9 +470,12 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
           <>
             {/* Fixed-height band: lines up with the message list's header border. */}
             <header class="reader-band" data-tauri-drag-region={DRAG}>
-              <h1 class="reader-subject" title={h().subject || t('common.noSubject')}>
-                {h().subject || t('common.noSubject')}
-              </h1>
+              <div class="band-title">
+                <h1 class="reader-subject" title={h().subject || t('common.noSubject')}>
+                  {h().subject || t('common.noSubject')}
+                </h1>
+                <SenderCheckMark check={ready()?.d.senderCheck} name={ready()?.d.from.name} />
+              </div>
               <div class="band-meta" data-tauri-drag-region={DRAG}>
                 <time dateTime={new Date(h().date * 1000).toISOString()}>{longDate(h().date)}</time>
                 {/* Icon only (title says which): the band's date mustn't be squeezed. */}

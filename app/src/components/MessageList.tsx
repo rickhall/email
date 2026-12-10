@@ -63,7 +63,7 @@ import {
   type QuickFilter,
 } from '../state';
 import { platform } from '../lib/platform';
-import { ChevronIcon, ClockIcon, ForwardIcon, PaperclipIcon, ReplyIcon, StarFilledIcon, TrashIcon } from './Icons';
+import { ChevronIcon, ClockIcon, ForwardIcon, PaperclipIcon, ReplyIcon, ShieldAlertIcon, StarFilledIcon, TrashIcon } from './Icons';
 import { confirmDialog } from './Actions';
 import { openContextMenu } from './ContextMenu';
 import { messageItems } from './BodyMenu';
@@ -241,6 +241,12 @@ function RowContent(props: {
         </Show>
         <TagDots tags={props.m.tags ?? []} />
         <span class="row-icons">
+          {/* Forged (#104): its domain's own check failed. */}
+          <Show when={props.m.senderFailed}>
+            <span class="row-forged" title={t('senderCheck.forgedRow', { domain: props.m.fromAddr.split('@')[1] ?? '' })}>
+              <ShieldAlertIcon size={12} class="icon forged" />
+            </span>
+          </Show>
           <Show when={props.m.answered}>
             <ReplyIcon size={12} class="icon marker" />
           </Show>

@@ -46,6 +46,10 @@
   --unread: #0a6cff;
   --flag: #ff9500;
   --danger: #d70015;
+  /* a sender's check that passed (#104) */
+  --verified: #1a7f45;
+  /* …and one to be careful with */
+  --caution: #b45f00;
   --danger-soft: rgba(215, 0, 21, 0.07);
 
   --skeleton: rgba(0, 0, 0, 0.055);
@@ -103,6 +107,8 @@
   --unread: #3d8bff;
   --flag: #ffa526;
   --danger: #ff5c5c;
+  --verified: #4cc77f;
+  --caution: #ffb547;
   --danger-soft: rgba(255, 92, 92, 0.1);
 
   --skeleton: rgba(255, 255, 255, 0.05);
@@ -2581,6 +2587,130 @@ body.resizing iframe {
 }
 /* The band mirrors the list's two rows beside it: the subject where the search field is (its
    30px box, 4px above the search row's foot), the info row centred where the folder title is. */
+/* The subject's line, with the sender's check at its end (#104): its slot always there, so the
+   subject never moves when it shows. */
+.reader-band .band-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: calc(var(--search-bar-h) - 34px) 0 0;
+  min-width: 0;
+}
+.reader-band .band-title .reader-subject {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sender-check-slot {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sender-check {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+}
+.sender-check:hover,
+.sender-check:focus-visible {
+  background: var(--bg-hover);
+}
+.sender-check.verified {
+  color: var(--verified);
+}
+.sender-check.danger {
+  color: var(--danger);
+}
+.row-icons .forged {
+  color: var(--danger);
+}
+.row-forged {
+  display: inline-flex;
+}
+.sender-check.caution {
+  color: var(--caution);
+}
+.sender-check-tip {
+  position: fixed;
+  z-index: 60;
+  width: 330px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.45;
+  box-shadow: var(--shadow-card), 0 0 0 1px var(--bg-active);
+  pointer-events: none;
+}
+.sender-check-tip .sc-title {
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.sender-check-tip.verified .sc-title {
+  color: var(--verified);
+}
+.sender-check-tip.danger .sc-title {
+  color: var(--danger);
+}
+.sender-check-tip.caution .sc-title {
+  color: var(--caution);
+}
+.sender-check-tip .sc-history {
+  margin: 0 0 10px;
+  color: var(--text-2);
+}
+.sender-check-tip .sc-text {
+  margin: 4px 0 10px;
+}
+.sender-check-tip .sc-head {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  margin-bottom: 4px;
+}
+.sender-check-tip .sc-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sender-check-tip .sc-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+}
+.sender-check-tip .sc-name {
+  color: var(--text-3);
+}
+.sender-check-tip .sc-result {
+  flex: none;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.sender-check-tip .sc-row.pass .sc-result {
+  color: var(--verified);
+}
+.sender-check-tip .sc-row.fail .sc-result {
+  color: var(--danger);
+}
+.sender-check-tip .sc-by {
+  margin: 8px 0 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
 .reader-band .reader-subject {
   margin: calc(var(--search-bar-h) - 34px) 0 0;
   flex: none;

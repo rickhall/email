@@ -228,6 +228,8 @@ pub struct MessageSummary {
     pub elsewhere: Option<i64>,
     /// Its From domain is vouched for (`Store::from_vouched`): its domain's picture may show.
     pub from_vouched: bool,
+    /// Its sender's check failed (#104, `messages.sender_auth`): forged, so the list marks it.
+    pub sender_failed: bool,
 }
 
 /// What the actions need about the messages behind several picked rows.
@@ -396,10 +398,56 @@ pub struct MessageDetail {
     pub sender_own: bool,
     /// Its From domain is vouched for (`Store::from_vouched`): its domain's picture may show.
     pub from_vouched: bool,
+    /// Whether its sender is who it says (#104), from the checks the account's server made on
+    /// arrival (`mime::sender_check`); None for the user's own mail, and where the account's
+    /// server can't be told to have written them (`Core::server_checks_senders`).
+    pub sender_check: Option<SenderCheck>,
     pub tags: Vec<String>,
     /// How to leave the list it came from, by its List-Unsubscribe headers (`Core::unsubscribe`);
     /// None for mail without them, the user's own, and mail in Trash or Spam.
     pub unsubscribe: Option<UnsubscribeOffer>,
+}
+
+/// A message's sender as the account's server checked it on arrival (#104): its
+/// Authentication-Results, the topmost.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderCheck {
+    pub state: SenderState,
+    /// The From address's registrable domain.
+    pub domain: String,
+    /// Each check's result as the server wrote it ("pass", "fail", "softfail", "none"…).
+    pub spf: Option<String>,
+    pub dkim: Option<String>,
+    pub dmarc: Option<String>,
+    /// A forwarding server's seal: only ever keeps a forwarded message from `Failed`.
+    pub arc: Option<String>,
+    /// The server that checked, by the name it wrote (its authserv-id); None when it wrote none.
+    pub checked_by: Option<String>,
+    /// What the user's own mail says (`Store::sender_history`), as the checks prove only the
+    /// address: a phisher's own domain passes them. In Spam.
+    pub in_spam: bool,
+    /// Messages from the domain before this one (not in Spam).
+    pub earlier: u32,
+    /// The user has sent mail to its From address.
+    pub written_to: bool,
+    /// Its From name shares a word with its domain ("Northwind Air", northwind-air.com), or the
+    /// domain is a mail service anyone has an address at, where a name can't be compared; false
+    /// for "MobilePay" at ff-niederhone.example.
+    pub name_fits: bool,
+}
+
+/// Not a score: a number would suggest a precision that isn't there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SenderState {
+    /// Its domain vouched for it: DMARC passed for it, or aligned DKIM or SPF (`sender_vouched`).
+    Verified,
+    /// Nothing vouched for it, and nothing says it's forged: much genuine mail is like this.
+    NotVerified,
+    /// DMARC failed for its domain, the domain asks for such mail to be quarantined or rejected,
+    /// and no forwarding server's seal (ARC) passed.
+    Failed,
 }
 
 /// What the reader's Unsubscribe button does for a message (#117), best method first.

@@ -42,9 +42,27 @@ fn vouched_by(account: &Account, from_addr: &str, raw: &[u8]) -> bool {
     crate::Core::server_checks_senders(account, crate::mime::auth_server(&msg).as_deref()) && crate::mime::sender_vouched(&msg, from_addr)
 }
 
+/// A message's sender's check as stored (`messages.sender_auth`, #104): 0 unknown (the user's
+/// own, or no results its account's server wrote), 1 verified, 2 not verified, 3 failed. The
+/// same as the reader's (`mime::sender_check`, kept only where `server_checks_senders`).
+fn sender_auth_of(account: Option<&Account>, from_addr: &str, own: bool, raw: &[u8]) -> i64 {
+    use crate::model::SenderState::*;
+    let Some(account) = account.filter(|_| !own) else { return 0 };
+    let Some(msg) = mail_parser::MessageParser::default().parse_headers(raw) else { return 0 };
+    if !crate::Core::server_checks_senders(account, crate::mime::auth_server(&msg).as_deref()) {
+        return 0;
+    }
+    match crate::mime::sender_check(&msg, from_addr).map(|c| c.state) {
+        None => 0,
+        Some(Verified) => 1,
+        Some(NotVerified) => 2,
+        Some(Failed) => 3,
+    }
+}
+
 /// A message as listed with its folder: id, folder, subject, from_name, from_addr, date, snippet,
 /// flags, has_attachments, has_body, keywords, (outgoing failed?), draft_id, size, to_addrs,
-/// from_vouched.
+/// from_vouched, sender_failed.
 fn placed_summary(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
     let flags: i64 = r.get(7)?;
     let keywords: String = r.get(10)?;
@@ -71,6 +89,7 @@ fn placed_summary(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
         to: crate::contacts::parse_list(&r.get::<_, String>(14)?),
         elsewhere: None,
         from_vouched: r.get(15)?,
+        sender_failed: r.get(16)?,
     })
 }
 
@@ -153,7 +172,10 @@ CREATE TABLE IF NOT EXISTS messages (
     -- its From domain is vouched for (`Store::from_vouched`): 1 yes, 0 no, NULL no body yet
     from_vouched    INTEGER,
     -- its List-Id (`unsubscribe::list_id`), from its body's headers: '' it has none, NULL no body yet
-    list_id         TEXT
+    list_id         TEXT,
+    -- its sender's check (#104, `sender_auth_of`): 0 unknown (no results its account's server
+    -- wrote, or the user's own), 1 verified, 2 not verified, 3 failed; NULL no body yet
+    sender_auth     INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS messages_gm ON messages(account_id, gm_msgid) WHERE gm_msgid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_nobody ON messages(account_id, has_body, date DESC);
@@ -635,6 +657,15 @@ const MIGRATIONS: &[fn(&Connection) -> Result<()>] = &[
         let has: bool = db.prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name='notify_muted'")?.exists([])?;
         if !has {
             db.execute_batch("ALTER TABLE accounts ADD COLUMN notify_muted INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        Ok(())
+    },
+    // 26: a message's sender's check (#104), so the list can mark a forged one (filled in as
+    // bodies are stored, and for those stored before by `mark_vouched_senders`)
+    |db| {
+        let has: bool = db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='sender_auth'")?.exists([])?;
+        if !has {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN sender_auth INTEGER;")?;
         }
         Ok(())
     },
@@ -2158,7 +2189,7 @@ impl Store {
             "SELECT m.id, m.subject, m.from_name, m.from_addr, m.date, m.snippet, m.flags,
                     m.has_attachments, m.has_body, m.keywords,
                     (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
-                    {elsewhere}, m.from_vouched IS 1
+                    {elsewhere}, m.from_vouched IS 1, m.sender_auth IS 3
              FROM entries e JOIN messages m ON m.id = e.message_id
              WHERE e.folder_id=?1{f} ORDER BY {order} LIMIT ?2 OFFSET ?3"
         ))?;
@@ -2187,6 +2218,7 @@ impl Store {
                 to: crate::contacts::parse_list(&r.get::<_, String>(13)?),
                 elsewhere: r.get(14)?,
                 from_vouched: r.get(15)?,
+                sender_failed: r.get(16)?,
             })
         })?;
         Ok(MessagePage { total, messages: rows.collect::<rusqlite::Result<_>>()?, hidden_trash: 0 })
@@ -2233,7 +2265,7 @@ impl Store {
         let mut members = db.prepare_cached(&format!(
             "SELECT m.id, m.subject, m.from_name, m.from_addr, m.flags, m.has_attachments, m.snippet, m.message_id,
                     m.keywords, (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.to_addrs,
-                    m.from_vouched IS 1
+                    m.from_vouched IS 1, m.sender_auth IS 3
              FROM messages m WHERE m.thread_id=?1 AND {SCOPE_FILTER} ORDER BY m.date, m.id"
         ))?;
         let mut threads = Vec::with_capacity(page.len());
@@ -2321,7 +2353,7 @@ impl Store {
                             WHERE e.message_id = m.id AND f.role IN ('trash', 'junk')),
                     m.keywords,
                     (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
-                    m.from_vouched IS 1
+                    m.from_vouched IS 1, m.sender_auth IS 3
              FROM messages m WHERE m.thread_id = ?1
              ORDER BY m.date, m.has_body DESC, m.id",
         )?;
@@ -2353,6 +2385,7 @@ impl Store {
                     to: crate::contacts::parse_list(&r.get::<_, String>(18)?),
                     elsewhere: None,
                     from_vouched: r.get(19)?,
+                    sender_failed: r.get(20)?,
                 },
             ))
         })?;
@@ -2681,7 +2714,7 @@ impl Store {
                     m.subject, m.from_name, m.from_addr, m.date, m.snippet, m.flags,
                     m.has_attachments, m.has_body, m.keywords,
                     (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
-                    m.from_vouched IS 1
+                    m.from_vouched IS 1, m.sender_auth IS 3
              FROM {from} WHERE {scope} ORDER BY {order} LIMIT ?3 OFFSET ?4"
         ))?;
         let rows = stmt.query_map(rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())), placed_summary)?;
@@ -2746,7 +2779,7 @@ impl Store {
                     m.subject, m.from_name, m.from_addr, m.date, m.snippet, m.flags,
                     m.has_attachments, m.has_body, m.keywords,
                     (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
-                    m.from_vouched IS 1
+                    m.from_vouched IS 1, m.sender_auth IS 3
              FROM messages m WHERE {scope} ORDER BY m.date DESC, m.id DESC LIMIT ?3 OFFSET ?4"
         ))?;
         let messages = stmt
@@ -3777,13 +3810,13 @@ impl Store {
         // Whether Remove would have something to take (true attachments, not text parts or
         // inline pictures): parsed only for whole bodies the parser says have attachments.
         let stored = omitted.is_none() && has_attachments && crate::partial::has_omittable(raw);
-        let vouched = self.from_vouched(id, raw)?;
+        let (vouched, auth) = self.sender_marks(id, raw)?;
         let list_id = crate::unsubscribe::list_headers_of(raw).list_id.unwrap_or_default();
         self.db().execute(
             "UPDATE messages SET has_body=1, snippet=?2, has_attachments=?3, omitted=?4, attachments_stored=?5, body_indexed=0, head_indexed=0,
-                                 from_vouched=?6, list_id=?7
+                                 from_vouched=?6, list_id=?7, sender_auth=?8
              WHERE id=?1",
-            params![id, snippet, has_attachments, omitted, stored, vouched, list_id],
+            params![id, snippet, has_attachments, omitted, stored, vouched, list_id, auth],
         )?;
         Ok(())
     }
@@ -5046,16 +5079,18 @@ impl Store {
     /// Authentication-Results passes for that domain (`mime::sender_vouched`); or it's the
     /// user's own, in Sent or Drafts. Only then is the domain's picture shown (#103): a forged
     /// message doesn't get the company's logo.
-    fn from_vouched(&self, id: i64, raw: &[u8]) -> Result<bool> {
+    /// And its sender's check as stored (`sender_auth_of`): (from_vouched, sender_auth).
+    fn sender_marks(&self, id: i64, raw: &[u8]) -> Result<(bool, i64)> {
         let row: Option<(i64, String, bool)> = self
             .rdb()
             .query_row(&format!("SELECT account_id, from_addr, {OWN} FROM messages m WHERE id=?1"), [id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
-        let Some((account_id, from_addr, own)) = row else { return Ok(false) };
+        let Some((account_id, from_addr, own)) = row else { return Ok((false, 0)) };
         let account = self.accounts()?.into_iter().find(|a| a.id == account_id);
-        Ok(own || account.is_some_and(|a| vouched_by(&a, &from_addr, raw)))
+        let vouched = own || account.as_ref().is_some_and(|a| vouched_by(a, &from_addr, raw));
+        Ok((vouched, sender_auth_of(account.as_ref(), &from_addr, own, raw)))
     }
 
     /// Whether message `id`'s From domain is vouched for, as recorded (false: not, or not known).
@@ -5063,16 +5098,17 @@ impl Store {
         Ok(self.rdb().query_row("SELECT from_vouched IS 1 FROM messages WHERE id=?1", [id], |r| r.get(0)).optional()?.unwrap_or(false))
     }
 
-    /// Fill in `from_vouched` for up to `batch` bodies stored before it was recorded, from the
-    /// message after `after` on: the last one done, None once there are none left. Run in the
-    /// background after an upgrade (`Core::mark_vouched_senders`), so it reads only the start of
-    /// each body (the headers are there), and writes a batch at a time.
+    /// Fill in `from_vouched` and `sender_auth` (#104) for up to `batch` bodies stored before
+    /// they were recorded, from the message after `after` on: the last one done, None once there
+    /// are none left. Run in the background after an upgrade (`Core::mark_vouched_senders`), so
+    /// it reads only the start of each body (the headers are there), and writes a batch at a
+    /// time. Each is set only where it's missing: a domain's picture doesn't go and come back.
     pub fn mark_vouched_senders(&self, after: i64, batch: u32) -> Result<Option<i64>> {
         let rows: Vec<(i64, i64, String, bool)> = self
             .rdb()
             .prepare(&format!(
                 "SELECT id, account_id, from_addr, {OWN} FROM messages m
-                 WHERE id > ?1 AND has_body=1 AND from_vouched IS NULL ORDER BY id LIMIT ?2"
+                 WHERE id > ?1 AND has_body=1 AND (from_vouched IS NULL OR sender_auth IS NULL) ORDER BY id LIMIT ?2"
             ))?
             .query_map(params![after, batch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -5083,20 +5119,21 @@ impl Store {
             let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
             let mut head = bodies.prepare_cached("SELECT substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
             for (id, account_id, from_addr, own) in rows {
-                let vouched = own || {
-                    let raw: Option<Vec<u8>> = head.query_row([id], |r| r.get(0)).optional()?;
-                    let account = accounts.iter().find(|a| a.id == account_id);
-                    matches!((raw, account), (Some(raw), Some(a)) if vouched_by(a, &from_addr, &raw))
-                };
-                found.push((id, vouched));
+                let raw: Option<Vec<u8>> = head.query_row([id], |r| r.get(0)).optional()?;
+                let account = accounts.iter().find(|a| a.id == account_id);
+                let vouched = own || matches!((&raw, account), (Some(raw), Some(a)) if vouched_by(a, &from_addr, raw));
+                let auth = raw.as_deref().map_or(0, |raw| sender_auth_of(account, &from_addr, own, raw));
+                found.push((id, vouched, auth));
             }
         }
         let mut db = self.db();
         let tx = db.transaction()?;
         {
-            let mut set = tx.prepare_cached("UPDATE messages SET from_vouched=?2 WHERE id=?1 AND from_vouched IS NULL")?;
-            for (id, vouched) in found {
-                set.execute(params![id, vouched])?;
+            let mut set = tx.prepare_cached(
+                "UPDATE messages SET from_vouched=coalesce(from_vouched, ?2), sender_auth=coalesce(sender_auth, ?3) WHERE id=?1",
+            )?;
+            for (id, vouched, auth) in found {
+                set.execute(params![id, vouched, auth])?;
             }
         }
         tx.commit()?;
@@ -5181,6 +5218,29 @@ impl Store {
                                 WHERE e.message_id = ?1 AND coalesce(f.role, '') NOT IN ('trash', 'junk'))",
             [id],
             |r| r.get(0),
+        )?)
+    }
+
+    /// What the user's own mail says about message `id`'s sender (#104): whether it's in Spam;
+    /// how many messages came before it from `domain` (its sender's registrable domain, or a
+    /// subdomain), in the same account and not in Spam; and whether the user ever sent mail to
+    /// its From address (in a Sent folder).
+    pub fn sender_history(&self, id: i64, domain: &str) -> Result<(bool, u32, bool)> {
+        let domain = domain.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        Ok(self.rdb().query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
+                            WHERE e.message_id = m.id AND f.role = 'junk'),
+                    (SELECT count(*) FROM messages o
+                      WHERE o.account_id = m.account_id AND o.id != m.id AND o.date < m.date
+                        AND (lower(o.from_addr) LIKE '%@' || ?2 ESCAPE '\\' OR lower(o.from_addr) LIKE '%.' || ?2 ESCAPE '\\')
+                        AND NOT EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
+                                        WHERE e.message_id = o.id AND f.role = 'junk')),
+                    m.from_addr != '' AND EXISTS (SELECT 1 FROM messages s JOIN entries e ON e.message_id = s.id JOIN folders f ON f.id = e.folder_id
+                            WHERE f.role = 'sent' AND s.account_id = m.account_id
+                              AND instr(lower(s.to_addrs), lower(m.from_addr)) > 0)
+             FROM messages m WHERE m.id = ?1",
+            params![id, domain],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?)
     }
 
@@ -7815,6 +7875,7 @@ mod tests {
              ALTER TABLE messages DROP COLUMN from_vouched;
              ALTER TABLE accounts DROP COLUMN mail_graph; ALTER TABLE folders DROP COLUMN delta_link;
              DROP INDEX messages_list; ALTER TABLE messages DROP COLUMN list_id;
+             ALTER TABLE messages DROP COLUMN sender_auth;
              DROP INDEX entries_remote; DROP INDEX entries_waiting; ALTER TABLE entries DROP COLUMN remote_id;
                  CREATE INDEX entries_waiting ON entries(folder_id) WHERE uid IS NULL;
              CREATE TABLE account_names (account_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -7823,8 +7884,8 @@ mod tests {
             // before the nickname step, which is followed by the ones for shared mailboxes, for
             // search in headers, for remote ids, for the waiting copies' index, for vouched
             // senders, for each account's notifications, for mail through Graph, for List-Ids and
-            // for muted accounts
-            SCHEMA_VERSION - 10
+            // for muted accounts and for senders' checks
+            SCHEMA_VERSION - 11
         ))
         .unwrap();
         drop(db);
@@ -7846,9 +7907,9 @@ mod tests {
             store.set_account_notifications(id, quiet).unwrap();
             id
         };
-        // As version 24 left it: no column for muting.
+        // As version 24 left it: no column for muting (the senders' checks step comes after).
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 1)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 2)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         // Added, not muted; what was set before is kept.
@@ -7856,6 +7917,69 @@ mod tests {
         let muted = AccountNotifications { muted: true, ..AccountNotifications::default() };
         store.set_account_notifications(id, muted).unwrap();
         assert_eq!(store.account_notifications(id).unwrap(), muted);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+fn a_senders_history_counts_earlier_mail_from_its_domain_and_mail_written_to_it() {
+        let dir = std::env::temp_dir().join(format!("mail-core-sender-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "h", 993).unwrap();
+        let folder = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role: Some(role), selectable: true };
+        store.sync_folder_list(acct.id, &[folder("INBOX", FolderRole::Inbox), folder("Sent", FolderRole::Sent), folder("Spam", FolderRole::Junk)]).unwrap();
+        let id_of = |name: &str| store.folders(acct.id).unwrap().into_iter().find(|f| f.raw_name == name).unwrap().id;
+        let (inbox, sent, spam) = (id_of("INBOX"), id_of("Sent"), id_of("Spam"));
+        let mk = |uid: u32, from: &str, to: &str| HeaderRecord { gm_msgid: None, gm_labels: None, from_addr: from.into(), to_addrs: to.into(), ..rec(uid, 0, &[]) };
+        store.upsert_headers(acct.id, inbox, &[mk(1, "news@mail.shop.example", ""), mk(2, "offers@shop.example", ""), mk(5, "ann@other.example", "")], &HashMap::new()).unwrap();
+        store.upsert_headers(acct.id, spam, &[mk(3, "x@shop.example", ""), mk(4, "webmaster@phish.example", "")], &HashMap::new()).unwrap();
+        store.upsert_headers(acct.id, sent, &[mk(6, "john.doe@example.com", "Ann <Ann@Other.example>")], &HashMap::new()).unwrap();
+        let id = |folder: i64, from: &str| store.list_messages(folder, 0, 10).unwrap().messages.into_iter().find(|m| m.from_addr == from).unwrap().id;
+        // One earlier from the domain (a subdomain counts), not the one in Spam; not written to.
+        assert_eq!(store.sender_history(id(inbox, "offers@shop.example"), "shop.example").unwrap(), (false, 1, false));
+        assert_eq!(store.sender_history(id(spam, "webmaster@phish.example"), "phish.example").unwrap(), (true, 0, false));
+        assert_eq!(store.sender_history(id(inbox, "ann@other.example"), "other.example").unwrap(), (false, 0, true), "written to, whatever the case");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn senders_checks_are_stored_with_the_body_and_filled_in_for_bodies_stored_before() {
+        let dir = std::env::temp_dir().join(format!("mail-core-sender-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (store, acct, inbox) = {
+            let store = Store::open(&dir).unwrap();
+            let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+            store
+                .sync_folder_list(acct.id, &[ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true }])
+                .unwrap();
+            let inbox = store.folders(acct.id).unwrap()[0].id;
+            (store, acct, inbox)
+        };
+        let mk = |uid: u32, from: &str| HeaderRecord { gm_msgid: None, gm_labels: None, subject: format!("m{uid}"), from_addr: from.into(), ..rec(uid, 0, &[]) };
+        store.upsert_headers(acct.id, inbox, &[mk(1, "news@shop.example"), mk(2, "news@shop.example"), mk(3, "ann@other.example")], &HashMap::new()).unwrap();
+        let ids: Vec<i64> = store.list_messages(inbox, 0, 10).unwrap().messages.into_iter().map(|m| m.id).collect();
+        let body = |from: &str, results: &str| format!("Authentication-Results: mx.google.com; {results}\r\nFrom: {from}\r\nSubject: Hi\r\n\r\nHello\r\n");
+        let by_from = |addr: &str| ids.iter().copied().filter(|&id| store.message_from_addr(id).unwrap().as_deref() == Some(addr)).collect::<Vec<_>>();
+        let (shop, ann) = (by_from("news@shop.example"), by_from("ann@other.example")[0]);
+        store.store_body(shop[0], body("news@shop.example", "dmarc=fail (p=REJECT) header.from=shop.example").as_bytes(), None, false, None).unwrap();
+        store.store_body(shop[1], body("news@shop.example", "dmarc=pass header.from=shop.example").as_bytes(), None, false, None).unwrap();
+        store.store_body(ann, body("ann@other.example", "spf=none smtp.mailfrom=other.example").as_bytes(), None, false, None).unwrap();
+        let auth = |id: i64| -> Option<i64> { store.rdb().query_row("SELECT sender_auth FROM messages WHERE id=?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!((auth(shop[0]), auth(shop[1]), auth(ann)), (Some(3), Some(1), Some(2)));
+        let failed: Vec<i64> = store.list_messages(inbox, 0, 10).unwrap().messages.into_iter().filter(|m| m.sender_failed).map(|m| m.id).collect();
+        assert_eq!(failed, [shop[0]], "the list marks the forged one only");
+        // As a version-25 database left them: no column, every body's from_vouched known. The
+        // step adds it, and the background batches fill it in.
+        drop(store);
+        let db = Connection::open(dir.join("mail.db")).unwrap();
+        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; PRAGMA user_version={};", SCHEMA_VERSION - 1)).unwrap();
+        drop(db);
+        let store = Store::open(&dir).unwrap();
+        let auth = |id: i64| -> Option<i64> { store.rdb().query_row("SELECT sender_auth FROM messages WHERE id=?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!(auth(shop[0]), None);
+        while store.mark_vouched_senders(0, 500).unwrap().is_some() {}
+        assert_eq!((auth(shop[0]), auth(shop[1]), auth(ann)), (Some(3), Some(1), Some(2)));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -7874,9 +7998,9 @@ mod tests {
             "ALTER TABLE accounts DROP COLUMN notify_mail; ALTER TABLE accounts DROP COLUMN notify_details;
              ALTER TABLE accounts DROP COLUMN notify_sound;
              PRAGMA user_version={};",
-            // at 22, before the Graph step (23), the one for List-Ids (24) and the one for muted
-            // accounts (25)
-            SCHEMA_VERSION - 3
+            // at 22, before the Graph step (23), the one for List-Ids (24), the one for muted
+            // accounts (25) and the one for senders' checks (26)
+            SCHEMA_VERSION - 4
         ))
         .unwrap();
         drop(db);

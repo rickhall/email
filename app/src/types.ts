@@ -130,6 +130,8 @@ export interface MessageSummary {
   elsewhere?: number | null;
   /** its From domain is vouched for (the shown sender's, in a conversation): its domain's picture may show */
   fromVouched?: boolean;
+  /** its sender's check failed (#104): forged, so its row is marked */
+  senderFailed?: boolean;
   /** bytes (the whole message, as the server counts it) */
   size?: number;
   /** its recipients (To, then Cc): shown instead of the sender for mail of ours (Sent, Drafts) */
@@ -187,6 +189,9 @@ export interface MessageDetail {
   /** The account's server checks senders and nothing vouched for this one: "Always load…"
    *  rules don't apply to it. */
   senderUnverified?: boolean;
+  /** Whether its sender is who it says (#104), from the account's server's checks on arrival;
+   *  null for the user's own mail and where the server's checks can't be told apart (Unknown). */
+  senderCheck?: SenderCheck | null;
   /** in the account's own Sent or Drafts: not "unverified", and no sender's or domain's rule loads its images */
   senderOwn?: boolean;
   /** its From domain is vouched for: its domain's picture may show */
@@ -1024,4 +1029,28 @@ export type EventName = keyof EventMap;
 export interface Backend {
   invoke<K extends CommandName>(cmd: K, args: CommandMap[K]['args']): Promise<CommandMap[K]['ret']>;
   listen<K extends EventName>(event: K, cb: (payload: EventMap[K]) => void): Promise<() => void>;
+}
+
+/** The checks the account's server made on a message as it arrived (Authentication-Results). */
+export interface SenderCheck {
+  /** verified: its domain vouched for it; failed: its domain's check failed and it asks for
+   *  such mail to be refused; notVerified: neither. */
+  state: 'verified' | 'notVerified' | 'failed';
+  /** the From address's domain (its registrable part) */
+  domain: string;
+  /** each check's result as the server wrote it (pass, fail, softfail, none…); null: not there */
+  spf: string | null;
+  dkim: string | null;
+  dmarc: string | null;
+  /** a forwarding server's seal (ARC): only ever keeps a forwarded message from "failed" */
+  arc: string | null;
+  /** the server that checked, by the name it wrote (mx.example.com); null when it wrote none */
+  checkedBy: string | null;
+  /** What the user's own mail says (the checks prove only the address: a phisher's own domain
+   *  passes them): in Spam; messages from the domain before this one; the user wrote to it;
+   *  its From name shares a word with its domain (or the domain is a mail service). */
+  inSpam: boolean;
+  earlier: number;
+  writtenTo: boolean;
+  nameFits: boolean;
 }

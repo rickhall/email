@@ -1307,6 +1307,10 @@ function GeneralSection() {
             <input type="checkbox" checked={showSenderAddress()} onChange={(e) => setShowSenderAddress(e.currentTarget.checked)} />
             {t('settings.general.senderAddress')}
           </label>
+          {/* Off, only the name shows: anyone can write any name (#104). */}
+          <Show when={!showSenderAddress()}>
+            <span class="st-muted st-field-note">{t('settings.general.senderAddressOff')}</span>
+          </Show>
         </Field>
         <Field label="">
           <label class="st-check">
