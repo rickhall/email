@@ -4028,6 +4028,7 @@ describe('unsubscribe', () => {
       await reader(page).filter({ hasText: subject }).waitFor();
       await page.waitForTimeout(400);
       assert.equal(await button(page).isVisible(), false, 'not for a personal message');
+      assert.equal(await button(page).locator('.unsub-labels > span').filter({ visible: true }).count(), 0, 'nor its label');
       assert.equal(await page.locator('.reader .unsub-slot').count(), 1, 'its room kept');
       // Spam: none.
       await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Spam/ }).first().click();
@@ -4035,6 +4036,7 @@ describe('unsubscribe', () => {
       await reader(page).filter({ hasText: 'a letter from the spam folder' }).waitFor();
       await page.waitForTimeout(400);
       assert.equal(await button(page).isVisible(), false, 'not in Spam');
+      assert.equal(await button(page).locator('.unsub-labels > span').filter({ visible: true }).count(), 0, 'nor its label in Spam');
       assert.deepEqual(errors, []);
     } finally {
       await close();

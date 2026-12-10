@@ -1069,7 +1069,8 @@ body.resizing iframe {
   visibility: hidden;
   white-space: nowrap;
 }
-.unsub-labels > span.on {
+/* (Not in a hidden button: a child's visibility: visible would show through its parent's hidden.) */
+.unsub-btn:not(.off) .unsub-labels > span.on {
   visibility: visible;
 }
 .unsub-tip {
