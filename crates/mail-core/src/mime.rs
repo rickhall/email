@@ -484,24 +484,7 @@ pub fn sender_check(msg: &mail_parser::Message, from_addr: &str) -> Option<crate
         SenderState::NotVerified
     };
     let (spf, dkim, dmarc) = (first("spf", &["smtp.mailfrom"]), first("dkim", &["header.d", "header.i"]), first("dmarc", &["header.from"]));
-    Some(SenderCheck { state, domain, spf, dkim, dmarc, arc, checked_by, in_spam: false, earlier: 0, written_to: false, name_fits: true })
-}
-
-/// Whether a From name fits its address's domain (#104): it shares a word of three letters or
-/// more with the domain's name ("Northwind Air", northwind-air.com; "GitHub", github.com), or
-/// it's empty or the address itself, or the domain is a mail service anyone has an address at
-/// (no name to compare). Letters that look alike aren't read as the same: "MobiIePay" isn't
-/// "MobilePay", and fits nothing but its own domain.
-pub fn name_fits_domain(name: &str, addr: &str) -> bool {
-    let Some(domain) = crate::icons::icon_domain(addr) else { return true };
-    let label: String = domain.split('.').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-    let name = name.trim().trim_matches('"');
-    if name.is_empty() || name.eq_ignore_ascii_case(addr) {
-        return true;
-    }
-    let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(str::to_lowercase).collect();
-    let joined: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-    words.iter().any(|w| label.contains(w.as_str())) || (label.chars().count() >= 3 && joined.contains(&label))
+    Some(SenderCheck { state, domain, spf, dkim, dmarc, arc, checked_by })
 }
 
 /// An Authentication-Results value's parts, split at the semicolons outside comments.
@@ -1092,19 +1075,6 @@ pub(crate) mod tests {
         assert_eq!(state("Authentication-Results: mx.example.com; arc=pass; dmarc=none header.from=shop.example\r\n"), Some(NotVerified));
         // No results at all: nothing to say.
         assert_eq!(state(""), None);
-    }
-
-    #[test]
-    fn a_from_name_fits_its_domain_or_doesnt() {
-        assert!(name_fits_domain("Northwind Air", "no-reply@northwind-air.example"));
-        assert!(name_fits_domain("GitHub", "noreply@github.com"));
-        assert!(name_fits_domain("Acme Billing", "billing@mail.acme.example"));
-        assert!(name_fits_domain("", "x@shop.example"));
-        assert!(name_fits_domain("John Doe", "john.doe@gmail.com"), "a mail service: nothing to compare");
-        // A brand on someone else's domain, letters that look alike included.
-        assert!(!name_fits_domain("MobiIePay A/S", "webmaster@ff-niederhone.example"));
-        assert!(!name_fits_domain("MobilePay A/S", "webmaster@ff-niederhone.example"));
-        assert!(!name_fits_domain("Jane Doe", "jane@ungoverned.example"), "a person at their own domain: the history decides");
     }
 
     #[test]

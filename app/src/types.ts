@@ -1031,7 +1031,8 @@ export interface Backend {
   listen<K extends EventName>(event: K, cb: (payload: EventMap[K]) => void): Promise<() => void>;
 }
 
-/** The checks the account's server made on a message as it arrived (Authentication-Results). */
+/** The checks the account's server made on a message as it arrived (Authentication-Results):
+ *  only for a forged one, as a pass proves the address and not the sender (#104). */
 export interface SenderCheck {
   /** verified: its domain vouched for it; failed: its domain's check failed and it asks for
    *  such mail to be refused; notVerified: neither. */
@@ -1046,11 +1047,4 @@ export interface SenderCheck {
   arc: string | null;
   /** the server that checked, by the name it wrote (mx.example.com); null when it wrote none */
   checkedBy: string | null;
-  /** What the user's own mail says (the checks prove only the address: a phisher's own domain
-   *  passes them): in Spam; messages from the domain before this one; the user wrote to it;
-   *  its From name shares a word with its domain (or the domain is a mail service). */
-  inSpam: boolean;
-  earlier: number;
-  writtenTo: boolean;
-  nameFits: boolean;
 }

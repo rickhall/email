@@ -258,19 +258,8 @@ export const BellOffIcon = (p: P) => (
     <path d="M2.5 2.5l11 11" />
   </Svg>
 );
-/** The sender's check (#104): a shield; with a tick when it passed, a ! when it failed. */
+/** A forged sender (#104): a shield with a !. */
 const SHIELD = 'M8 1.75 13 3.5v4.1c0 3.1-2.1 5.6-5 6.65-2.9-1.05-5-3.55-5-6.65V3.5z';
-export const ShieldIcon = (p: P) => (
-  <Svg {...p}>
-    <path d={SHIELD} />
-  </Svg>
-);
-export const ShieldCheckIcon = (p: P) => (
-  <Svg {...p}>
-    <path d={SHIELD} />
-    <path d="m5.7 8 1.6 1.6 3-3.3" />
-  </Svg>
-);
 export const ShieldAlertIcon = (p: P) => (
   <Svg {...p}>
     <path d={SHIELD} />

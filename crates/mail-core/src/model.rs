@@ -409,7 +409,9 @@ pub struct MessageDetail {
 }
 
 /// A message's sender as the account's server checked it on arrival (#104): its
-/// Authentication-Results, the topmost.
+/// Authentication-Results, the topmost. Shown only when it's forged (`Failed`): the checks
+/// prove only the address, and a phisher's own domain passes them, so a pass vouches for
+/// nothing the user should trust.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SenderCheck {
@@ -424,17 +426,6 @@ pub struct SenderCheck {
     pub arc: Option<String>,
     /// The server that checked, by the name it wrote (its authserv-id); None when it wrote none.
     pub checked_by: Option<String>,
-    /// What the user's own mail says (`Store::sender_history`), as the checks prove only the
-    /// address: a phisher's own domain passes them. In Spam.
-    pub in_spam: bool,
-    /// Messages from the domain before this one (not in Spam).
-    pub earlier: u32,
-    /// The user has sent mail to its From address.
-    pub written_to: bool,
-    /// Its From name shares a word with its domain ("Northwind Air", northwind-air.com), or the
-    /// domain is a mail service anyone has an address at, where a name can't be compared; false
-    /// for "MobilePay" at ff-niederhone.example.
-    pub name_fits: bool,
 }
 
 /// Not a score: a number would suggest a precision that isn't there.

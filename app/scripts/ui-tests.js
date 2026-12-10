@@ -3773,7 +3773,7 @@ describe('addresses in the header', () => {
       await page.locator('.st-check', { hasText: 'sender’s address' }).locator('input').uncheck();
       // Off: anyone can write any name; the shield still checks (#104).
       await warning.waitFor();
-      assert.match(await warning.textContent(), /The shield beside the subject still checks the sender\.$/);
+      assert.match(await warning.textContent(), /A forged sender is still marked with a red shield\.$/);
       await page.locator('.st-check', { hasText: 'recipients’ addresses' }).locator('input').check();
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.querySelector('.reader-head .reader-from-addr'));
@@ -4245,61 +4245,48 @@ describe('settings mailed to yourself', () => {
 });
 
 describe('sender check', () => {
-  // The shield at the top right of a message (#104), from the (pretend) server's checks: green
-  // when its domain vouched for it, gray when nothing did, amber in Spam or for a stranger whose
-  // name doesn't fit its domain, red when forged (`mock.failedSenders` and the others in src/mock.ts).
-  const level = async (page) => {
-    await page.locator('.reader .sender-check').waitFor({ timeout: 3000 }).catch(() => {});
-    return page.evaluate(() => document.querySelector('.reader .sender-check')?.className.replace('sender-check', '').trim() ?? null);
-  };
-  const tipTitle = async (page) => {
-    await page.locator('.reader .sender-check').hover();
-    const title = (await page.locator('.sender-check-tip .sc-title').textContent()).trim();
-    await page.mouse.move(5, 5);
-    await page.locator('.sender-check-tip').waitFor({ state: 'detached' });
-    return title;
-  };
-  /** Opens row `i` and waits for its shield (or for its message, when it has none). */
+  // A forged sender (#104): a red shield at the top right of the message and a mark on its row,
+  // from the (pretend) server's checks (`mock.failedSenders` in src/mock.ts). It only warns: a
+  // message that passed shows nothing, as a phisher's own domain passes too.
+  /** Opens row `i` and waits for its message. */
   const openRow = async (page, i) => {
     const row = page.locator('.folder-layer .row').nth(i);
     const subject = (await row.locator('.row-subject').textContent()).trim();
     await row.click();
     await hasText(reader(page), subject, 'open');
-    await page.waitForFunction(() => document.querySelector('.reader .reader-from-addr') && document.querySelector('.reader .reader-body, .reader iframe, .reader .plain'));
+    await page.waitForFunction(() => document.querySelector('.reader .reader-from-addr'));
     await page.waitForTimeout(200);
   };
+  const fromAddr = async (page) => (await page.locator('.reader .reader-from-addr').first().textContent()).replace(/[<>]/g, '').trim().toLowerCase();
 
-  test('green, gray, amber for a stranger, red for a forged one, marked in the list; the subject stays put', async () => {
-    let { page, errors, close } = await open({ threaded: false });
-    let addrs;
+  test('only a forged sender gets the red shield, and a mark in the list; the subject stays put', async () => {
+    const { page, errors, close } = await open({ threaded: false });
     try {
-      // Four senders of the first rows, each made one kind.
-      addrs = [];
-      for (let i = 0; addrs.length < 4 && i < 30; i++) {
+      // Two senders of the first rows: one forged, one not.
+      await openRow(page, 0);
+      const forged = { i: 0, addr: await fromAddr(page) };
+      let other;
+      for (let i = 1; !other && i < 30; i++) {
         await openRow(page, i);
-        const a = (await page.locator('.reader .reader-from-addr').first().textContent()).replace(/[<>]/g, '').trim().toLowerCase();
-        if (!addrs.some((x) => x.addr === a)) addrs.push({ i, addr: a });
+        const a = await fromAddr(page);
+        if (a !== forged.addr) other = { i, addr: a };
       }
-      assert.equal(addrs.length, 4, 'four senders');
-    } finally {
-      await close();
-    }
-    const [verified, gray, stranger, forged] = addrs;
-    ({ page, errors, close } = await open({ threaded: false }));
-    try {
-      await page.evaluate(([g, s, f]) => {
-        localStorage.setItem('mock.unverifiedSenders', JSON.stringify([g]));
-        localStorage.setItem('mock.strangerSenders', JSON.stringify([s]));
-        localStorage.setItem('mock.failedSenders', JSON.stringify([f]));
-      }, [gray.addr, stranger.addr, forged.addr]);
+      assert.ok(other, 'another sender');
+      // Nothing for mail that passed (the mock's own checks pass): its slot kept.
+      assert.equal(await page.locator('.reader .sender-check').count(), 0, 'no shield for a pass');
+      assert.equal(await page.locator('.reader .sender-check-slot').count(), 1, 'its room kept');
+      assert.equal(await page.locator('.folder-layer .row .row-forged').count(), 0, 'no marks');
+      await page.evaluate((f) => localStorage.setItem('mock.failedSenders', JSON.stringify([f])), forged.addr);
       await page.reload();
-      await page.waitForSelector('.folder-layer .row');
       // The forged sender's rows are marked in the list, and only theirs.
       const marks = page.locator('.folder-layer .row .row-forged');
       await marks.first().waitFor();
-      assert.equal(await marks.first().getAttribute('title'), `Forged: not from ${forged.addr.split('@')[1]}`);
+      const domain = forged.addr.split('@')[1].split('.').slice(-2).join('.');
+      assert.equal(await marks.first().getAttribute('title'), `Forged: not from ${domain}`);
       assert.equal(await page.locator('.folder-layer .row').nth(forged.i).locator('.row-forged').count(), 1, 'its row');
-      assert.equal(await page.locator('.folder-layer .row').nth(verified.i).locator('.row-forged').count(), 0, 'not the others');
+      assert.equal(await page.locator('.folder-layer .row').nth(other.i).locator('.row-forged').count(), 0, 'not the others');
+      await openRow(page, other.i);
+      assert.equal(await page.locator('.reader .sender-check').count(), 0);
       // The subject doesn't move as the shield comes.
       await page.evaluate(() => {
         const seen = new Set();
@@ -4311,26 +4298,18 @@ describe('sender check', () => {
         window.__subjectSeen = seen;
         sample();
       });
-      await openRow(page, verified.i);
-      assert.equal(await level(page), 'verified');
-      assert.equal(await tipTitle(page), `Really from ${verified.addr.split('@')[1].split('.').slice(-2).join('.')}`);
+      await page.locator('.folder-layer .row').nth(forged.i).click();
+      await page.locator('.reader .sender-check.danger').waitFor();
+      await page.waitForTimeout(300);
       const seen = await page.evaluate(() => {
         cancelAnimationFrame(window.__subjectWatch);
         return [...window.__subjectSeen];
       });
-      assert.equal(seen.length, 1, `the subject stayed where it was: ${seen.join(' | ')}`);
-      await openRow(page, gray.i);
-      assert.equal(await level(page), 'neutral');
-      assert.equal(await tipTitle(page), 'Sender not confirmed');
-      await openRow(page, stranger.i);
-      assert.equal(await level(page), 'caution');
-      assert.equal(await tipTitle(page), 'Check who sent this');
-      await openRow(page, forged.i);
-      assert.equal(await level(page), 'danger');
-      assert.match(await tipTitle(page), /^Not from /);
+      assert.ok(new Set(seen.map((x) => x.split(',').slice(0, 1).join())).size === 1 && new Set(seen.map((x) => x.split(',')[1])).size === 1, `the subject stayed where it was: ${seen.join(' | ')}`);
       // The popover explains in words first, then each check by name.
       await page.locator('.reader .sender-check').hover();
       const tip = page.locator('.sender-check-tip');
+      assert.equal((await tip.locator('.sc-title').textContent()).trim(), `Not from ${domain}`);
       assert.match(await tip.locator('.sc-text').first().textContent(), /claims to be from .+, but it isn’t/);
       assert.deepEqual(await tip.locator('.sc-name').allTextContents(), ['(DMARC)', '(DKIM)', '(SPF)']);
       assert.equal((await tip.locator('.sc-row').first().locator('.sc-result').textContent()).trim(), 'Failed');
@@ -4340,18 +4319,19 @@ describe('sender check', () => {
     }
   });
 
-  test('mail in Spam is amber whatever its checks; the user\'s own has none, its room kept; a conversation\'s cards have it too', async () => {
-    // (`&newsletters` puts one in Spam, src/mock.ts.)
-    const { page, errors, close } = await open({ threaded: false, query: '&newsletters' });
+  test('none on the user\'s own mail, its room kept; a conversation\'s card has it too', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    let addr;
     try {
-      await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Spam/ }).first().click();
-      await page.locator('.folder-layer .row', { hasText: 'a letter from the spam folder' }).first().click();
-      await reader(page).filter({ hasText: 'a letter from the spam folder' }).waitFor();
-      await page.locator('.reader .sender-check').waitFor();
-      assert.equal(await level(page), 'caution');
-      assert.equal(await tipTitle(page), 'In Spam');
       await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Sent/ }).first().click();
       await openRow(page, 0);
+      // (Forged or not, the user's own never has one.)
+      addr = await fromAddr(page);
+      await page.evaluate((a) => localStorage.setItem('mock.failedSenders', JSON.stringify([a])), addr);
+      await page.reload();
+      await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Sent/ }).first().click();
+      await openRow(page, 0);
+      assert.equal(await fromAddr(page), addr);
       assert.equal(await page.locator('.reader .sender-check').count(), 0, 'not for the user\'s own');
       assert.equal(await page.locator('.reader .sender-check-slot').count(), 1, 'its room kept');
       assert.deepEqual(errors, []);
@@ -4360,9 +4340,15 @@ describe('sender check', () => {
     }
     const conv = await open({ threaded: true });
     try {
+      // The newest card's sender, forged: its card has the shield.
       await conv.page.locator('.folder-layer .row').first().click();
-      await conv.page.locator('.cm-head .sender-check').first().waitFor();
-      assert.ok((await conv.page.locator('.cm-head .sender-check-slot').count()) >= 1);
+      const card = conv.page.locator('.cm-head').last();
+      await card.locator('.reader-from-addr').waitFor();
+      const from = (await card.locator('.reader-from-addr').textContent()).replace(/[<>]/g, '').trim().toLowerCase();
+      await conv.page.evaluate((a) => localStorage.setItem('mock.failedSenders', JSON.stringify([a])), from);
+      await conv.page.reload();
+      await conv.page.locator('.folder-layer .row').first().click();
+      await conv.page.locator('.cm-head .sender-check.danger').first().waitFor();
       assert.deepEqual(conv.errors, []);
     } finally {
       await conv.close();

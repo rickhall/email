@@ -49,7 +49,6 @@
   /* a sender's check that passed (#104) */
   --verified: #1a7f45;
   /* …and one to be careful with */
-  --caution: #b45f00;
   --danger-soft: rgba(215, 0, 21, 0.07);
 
   --skeleton: rgba(0, 0, 0, 0.055);
@@ -108,7 +107,6 @@
   --flag: #ffa526;
   --danger: #ff5c5c;
   --verified: #4cc77f;
-  --caution: #ffb547;
   --danger-soft: rgba(255, 92, 92, 0.1);
 
   --skeleton: rgba(255, 255, 255, 0.05);
@@ -2625,9 +2623,6 @@ body.resizing iframe {
 .sender-check:focus-visible {
   background: var(--bg-hover);
 }
-.sender-check.verified {
-  color: var(--verified);
-}
 .sender-check.danger {
   color: var(--danger);
 }
@@ -2636,9 +2631,6 @@ body.resizing iframe {
 }
 .row-forged {
   display: inline-flex;
-}
-.sender-check.caution {
-  color: var(--caution);
 }
 .sender-check-tip {
   position: fixed;
@@ -2657,18 +2649,8 @@ body.resizing iframe {
   font-size: 13.5px;
   font-weight: 650;
 }
-.sender-check-tip.verified .sc-title {
-  color: var(--verified);
-}
 .sender-check-tip.danger .sc-title {
   color: var(--danger);
-}
-.sender-check-tip.caution .sc-title {
-  color: var(--caution);
-}
-.sender-check-tip .sc-history {
-  margin: 0 0 10px;
-  color: var(--text-2);
 }
 .sender-check-tip .sc-text {
   margin: 4px 0 10px;

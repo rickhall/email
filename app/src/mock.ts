@@ -745,22 +745,12 @@ export function createMockBackend(): Backend {
       return false;
     }
   };
-  /** Senders new to the user whose name doesn't fit their domain (#104): `mock.strangerSenders`. */
-  const stranger = (addr: string): boolean => {
-    try {
-      return (JSON.parse(localStorage.getItem('mock.strangerSenders') ?? '[]') as string[]).includes(addr.toLowerCase());
-    } catch {
-      return false;
-    }
-  };
-  /** The (pretend) server's checks on a message as it arrived, as the core's `sender_check`. */
+  /** The (pretend) server's checks on a message as it arrived, as the core's `sender_check`:
+   *  only for a forged one (a pass proves the address, not the sender). */
   const senderCheckOf = (m: MessageSummary, own: boolean): SenderCheck | null => {
-    if (own) return null;
+    if (own || !forged(m.fromAddr)) return null;
     const domain = m.fromAddr.split('@')[1]?.toLowerCase().split('.').slice(-2).join('.') ?? '';
-    const checkedBy = 'mx.example.net';
-    if (forged(m.fromAddr)) return { state: 'failed', domain, spf: 'fail', dkim: 'none', dmarc: 'fail', arc: null, checkedBy, inSpam: folders.get(m.folderId)?.role === 'junk', earlier: stranger(m.fromAddr) ? 0 : 3, writtenTo: false, nameFits: !stranger(m.fromAddr) };
-    if (unverified(m.fromAddr)) return { state: 'notVerified', domain, spf: 'softfail', dkim: 'none', dmarc: 'none', arc: null, checkedBy, inSpam: folders.get(m.folderId)?.role === 'junk', earlier: stranger(m.fromAddr) ? 0 : 3, writtenTo: false, nameFits: !stranger(m.fromAddr) };
-    return { state: 'verified', domain, spf: 'pass', dkim: 'pass', dmarc: 'pass', arc: null, checkedBy, inSpam: folders.get(m.folderId)?.role === 'junk', earlier: stranger(m.fromAddr) ? 0 : 3, writtenTo: false, nameFits: !stranger(m.fromAddr) };
+    return { state: 'failed', domain, spf: 'fail', dkim: 'none', dmarc: 'fail', arc: null, checkedBy: 'mx.example.net' };
   };
   /** Senders the (pretend) server couldn't vouch for, as the core's `from_believed`: for tests,
    *  `mock.unverifiedSenders` in localStorage (a JSON list of addresses). */

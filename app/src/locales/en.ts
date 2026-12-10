@@ -199,7 +199,7 @@ export const en = {
       addresses: 'Addresses',
       senderAddress: 'Show the sender’s address after their name',
       /** Under it while it's off. */
-      senderAddressOff: 'Without the address, a stranger can use the name of someone you know. The shield beside the subject still checks the sender.',
+      senderAddressOff: 'Without the address, a stranger can use the name of someone you know. A forged sender is still marked with a red shield.',
       recipientAddresses: 'Show the recipients’ addresses after their names (To, Cc, Bcc)',
       favorites: 'Favorites',
       pinFavorites: 'Keep them at the top of the sidebar while the folders scroll',
@@ -1011,22 +1011,10 @@ export const en = {
    *  server checked it on arrival. Plain words first: not everyone knows SPF, DKIM or DMARC. */
   senderCheck: {
     label: 'Is this message really from who it says?',
-    verified: 'Really from {domain}',
-    verifiedText: 'Your mail server checked that {domain} sent this. That confirms the address, not who’s behind it or that the message is safe.',
-    notVerified: 'Sender not confirmed',
-    notVerifiedText: 'Nothing confirms this message comes from {domain}. Plenty of genuine mail is like this, but take care with its links, attachments and anything it asks you to do.',
-    spam: 'In Spam',
-    spamText: 'Your mail server put this message in Spam. Take care with its links, attachments and anything it asks you to do.',
-    stranger: 'Check who sent this',
-    /** {name}: the From name; {domain}: its address's domain. */
-    strangerText: 'The name says “{name}”, but the address is at {domain}, and you’ve had no mail from there before. Companies write from their own domain: don’t click its links or give it any details.',
     failed: 'Not from {domain}',
     /** On a forged message's row in the list. */
     forgedRow: 'Forged: not from {domain}',
     failedText: 'This message claims to be from {domain}, but it isn’t: it fails {domain}’s own check, and {domain} asks for mail like this to be refused. Don’t open its links or attachments, and don’t answer it.',
-    first: 'First message from {domain}.',
-    earlier: { one: '{count} earlier message from {domain}.', other: '{count} earlier messages from {domain}.' },
-    writtenTo: 'You’ve written to this address.',
     checks: 'What was checked',
     spf: 'Sent from a server {domain} allows',
     dkim: 'Signed when it was sent, and unchanged since',

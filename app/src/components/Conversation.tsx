@@ -151,7 +151,7 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
             {/* A newsletter's (#117), as in the reader: its room kept for every card. */}
             <UnsubscribeButton messageId={id} detail={detail()} from={{ name: props.m.fromName || null, addr: props.m.fromAddr }} folderId={props.m.folderId} />
             {/* Who it's from, as checked on arrival (#104), as in the reader: its room kept too. */}
-            <SenderCheckMark check={detail()?.id === id ? detail()?.senderCheck : null} name={props.m.fromName || null} />
+            <SenderCheckMark check={detail()?.id === id ? detail()?.senderCheck : null} />
           </div>
           <div class="recips">
             <Show when={detail()} fallback={<span class="recips-label">&nbsp;</span>}>

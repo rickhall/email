@@ -5221,29 +5221,6 @@ impl Store {
         )?)
     }
 
-    /// What the user's own mail says about message `id`'s sender (#104): whether it's in Spam;
-    /// how many messages came before it from `domain` (its sender's registrable domain, or a
-    /// subdomain), in the same account and not in Spam; and whether the user ever sent mail to
-    /// its From address (in a Sent folder).
-    pub fn sender_history(&self, id: i64, domain: &str) -> Result<(bool, u32, bool)> {
-        let domain = domain.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-        Ok(self.rdb().query_row(
-            "SELECT EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
-                            WHERE e.message_id = m.id AND f.role = 'junk'),
-                    (SELECT count(*) FROM messages o
-                      WHERE o.account_id = m.account_id AND o.id != m.id AND o.date < m.date
-                        AND (lower(o.from_addr) LIKE '%@' || ?2 ESCAPE '\\' OR lower(o.from_addr) LIKE '%.' || ?2 ESCAPE '\\')
-                        AND NOT EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
-                                        WHERE e.message_id = o.id AND f.role = 'junk')),
-                    m.from_addr != '' AND EXISTS (SELECT 1 FROM messages s JOIN entries e ON e.message_id = s.id JOIN folders f ON f.id = e.folder_id
-                            WHERE f.role = 'sent' AND s.account_id = m.account_id
-                              AND instr(lower(s.to_addrs), lower(m.from_addr)) > 0)
-             FROM messages m WHERE m.id = ?1",
-            params![id, domain],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?)
-    }
-
     /// Whether message `id` is in a Sent or Drafts folder: the user's own, sent or being written.
     pub fn in_sent_or_drafts(&self, id: i64) -> Result<bool> {
         Ok(self.rdb().query_row(
@@ -7918,28 +7895,6 @@ mod tests {
         store.set_account_notifications(id, muted).unwrap();
         assert_eq!(store.account_notifications(id).unwrap(), muted);
         drop(store);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-fn a_senders_history_counts_earlier_mail_from_its_domain_and_mail_written_to_it() {
-        let dir = std::env::temp_dir().join(format!("mail-core-sender-history-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::open(&dir).unwrap();
-        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "h", 993).unwrap();
-        let folder = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role: Some(role), selectable: true };
-        store.sync_folder_list(acct.id, &[folder("INBOX", FolderRole::Inbox), folder("Sent", FolderRole::Sent), folder("Spam", FolderRole::Junk)]).unwrap();
-        let id_of = |name: &str| store.folders(acct.id).unwrap().into_iter().find(|f| f.raw_name == name).unwrap().id;
-        let (inbox, sent, spam) = (id_of("INBOX"), id_of("Sent"), id_of("Spam"));
-        let mk = |uid: u32, from: &str, to: &str| HeaderRecord { gm_msgid: None, gm_labels: None, from_addr: from.into(), to_addrs: to.into(), ..rec(uid, 0, &[]) };
-        store.upsert_headers(acct.id, inbox, &[mk(1, "news@mail.shop.example", ""), mk(2, "offers@shop.example", ""), mk(5, "ann@other.example", "")], &HashMap::new()).unwrap();
-        store.upsert_headers(acct.id, spam, &[mk(3, "x@shop.example", ""), mk(4, "webmaster@phish.example", "")], &HashMap::new()).unwrap();
-        store.upsert_headers(acct.id, sent, &[mk(6, "john.doe@example.com", "Ann <Ann@Other.example>")], &HashMap::new()).unwrap();
-        let id = |folder: i64, from: &str| store.list_messages(folder, 0, 10).unwrap().messages.into_iter().find(|m| m.from_addr == from).unwrap().id;
-        // One earlier from the domain (a subdomain counts), not the one in Spam; not written to.
-        assert_eq!(store.sender_history(id(inbox, "offers@shop.example"), "shop.example").unwrap(), (false, 1, false));
-        assert_eq!(store.sender_history(id(spam, "webmaster@phish.example"), "phish.example").unwrap(), (true, 0, false));
-        assert_eq!(store.sender_history(id(inbox, "ann@other.example"), "other.example").unwrap(), (false, 0, true), "written to, whatever the case");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

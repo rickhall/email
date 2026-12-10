@@ -217,13 +217,12 @@
       <a href="screenshots/unsubscribe.png"><img src="screenshots/unsubscribe.png" width="1376" height="896" loading="lazy"
         alt="A newsletter's Unsubscribe button, its tooltip counting the list's messages"></a>
     </figure>
-    <p><strong>Who a message is from</strong> shows as a shield at the top right of it. Hover over
-    it for the answer in plain words: whether your mail server confirmed the address, what each
-    check means (SPF, DKIM, DMARC) and whether it passed, and how well you know the sender: how
-    much mail you've had from their domain, and whether you've written to them. Green means the
-    address is genuine and nothing else gives pause; that's not a promise the message is safe,
-    since a scammer's own domain passes the checks too. Mail in Spam, or from a stranger whose
-    name doesn't fit their address, is amber, and a forged message is red, in the list as well.</p>
+    <p>A <strong>forged sender</strong> gets a red shield beside the subject, and a mark on its
+    row in the list: the message claims to be from a domain whose own check it fails, and that
+    domain asks for such mail to be refused. Hover over it for what that means in plain words,
+    and what each check (SPF, DKIM, DMARC) found. Mail that passes shows nothing: the checks
+    prove only the address, and a scammer's own domain passes them too, so a green mark would
+    vouch for exactly the mail it should warn about.</p>
     <figure>
       <a href="screenshots/sender-check.png"><img src="screenshots/sender-check.png" width="1376" height="896" loading="lazy"
         alt="A forged message marked in the list, its shield explaining that it isn't from the domain it claims"></a>

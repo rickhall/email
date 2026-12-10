@@ -1,12 +1,14 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import type { SenderCheck } from '../types';
-import { ShieldAlertIcon, ShieldCheckIcon, ShieldIcon } from './Icons';
+import { ShieldAlertIcon } from './Icons';
 import { t } from '../locales';
 
-// Whether a message is from who it says (#104): a shield at the top right of the reader, from the
-// checks the account's server made as it arrived. Hovering (or focusing) it explains in plain
-// words, then each check by name. Its slot is always there, so nothing moves when it shows.
+// A forged sender (#104): a red shield at the top right of the reader, from the checks the
+// account's server made as the message arrived. It only warns: a pass proves the address, not
+// who's behind it (a phisher's own domain passes), so a message that passed shows nothing.
+// Hovering (or focusing) it explains in plain words, then each check by name. Its slot is
+// always there, so nothing moves when it shows.
 
 /** A check's result in words: passed, failed or nothing to say. */
 const outcome = (r: string | null): 'pass' | 'fail' | 'none' => {
@@ -16,18 +18,7 @@ const outcome = (r: string | null): 'pass' | 'fail' | 'none' => {
   return 'none';
 };
 
-/** What the shield shows. The checks prove only the address (a phisher's own domain passes
- *  them), so green needs more than that: not in Spam, and not a name that doesn't fit its domain
- *  from somewhere the user has never had mail from nor written to. */
-export type Level = 'verified' | 'neutral' | 'caution' | 'danger';
-export function levelOf(c: SenderCheck): Level {
-  if (c.state === 'failed') return 'danger';
-  if (c.inSpam || stranger(c)) return 'caution';
-  return c.state === 'verified' ? 'verified' : 'neutral';
-}
-const stranger = (c: SenderCheck) => !c.nameFits && !c.writtenTo && c.earlier === 0;
-
-export function SenderCheckMark(props: { check: SenderCheck | null | undefined; name: string | null | undefined }) {
+export function SenderCheckMark(props: { check: SenderCheck | null | undefined }) {
   const [tip, setTip] = createSignal<{ top: number; right: number } | null>(null);
   let btn: HTMLButtonElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -44,27 +35,6 @@ export function SenderCheckMark(props: { check: SenderCheck | null | undefined; 
     setTip(null);
   };
   onCleanup(() => clearTimeout(timer));
-  const title = (c: SenderCheck) => {
-    const d = { domain: c.domain };
-    if (c.state === 'failed') return t('senderCheck.failed', d);
-    if (c.inSpam) return t('senderCheck.spam');
-    if (stranger(c)) return t('senderCheck.stranger');
-    return c.state === 'verified' ? t('senderCheck.verified', d) : t('senderCheck.notVerified');
-  };
-  /** The plain words: what's wrong first, then what the checks say. */
-  const texts = (c: SenderCheck): string[] => {
-    const d = { domain: c.domain };
-    if (c.state === 'failed') return [t('senderCheck.failedText', d)];
-    const out: string[] = [];
-    if (c.inSpam) out.push(t('senderCheck.spamText'));
-    if (stranger(c)) out.push(t('senderCheck.strangerText', { name: props.name ?? '', domain: c.domain }));
-    out.push(c.state === 'verified' ? t('senderCheck.verifiedText', d) : t('senderCheck.notVerifiedText', d));
-    return out;
-  };
-  const history = (c: SenderCheck) =>
-    [c.earlier === 0 ? t('senderCheck.first', { domain: c.domain }) : t('senderCheck.earlier', { count: c.earlier, domain: c.domain }), c.writtenTo ? t('senderCheck.writtenTo') : '']
-      .filter(Boolean)
-      .join(' ');
   const rows = (c: SenderCheck) =>
     [
       { name: 'DMARC', what: t('senderCheck.dmarc', { domain: c.domain }), result: c.dmarc },
@@ -75,14 +45,14 @@ export function SenderCheckMark(props: { check: SenderCheck | null | undefined; 
 
   return (
     <span class="sender-check-slot">
-      <Show when={props.check}>
+      <Show when={props.check?.state === 'failed' ? props.check : null}>
         {(c) => (
           <>
             <button
               ref={btn}
               type="button"
-              class={`sender-check ${levelOf(c())}`}
-              aria-label={`${t('senderCheck.label')} ${title(c())}`}
+              class="sender-check danger"
+              aria-label={`${t('senderCheck.label')} ${t('senderCheck.failed', { domain: c().domain })}`}
               onPointerEnter={() => open(150)}
               onPointerLeave={close}
               onFocus={() => open(0)}
@@ -95,17 +65,14 @@ export function SenderCheckMark(props: { check: SenderCheck | null | undefined; 
               }}
               onKeyDown={(e) => e.stopPropagation()}
             >
-              <Show when={levelOf(c()) === 'verified'} fallback={<Show when={levelOf(c()) === 'neutral'} fallback={<ShieldAlertIcon size={18} />}><ShieldIcon size={18} /></Show>}>
-                <ShieldCheckIcon size={18} />
-              </Show>
+              <ShieldAlertIcon size={18} />
             </button>
             <Show when={tip()}>
               {(p) => (
                 <Portal>
-                  <div class={`sender-check-tip ${levelOf(c())}`} role="tooltip" style={{ top: `${p().top}px`, right: `${p().right}px` }}>
-                    <div class="sc-title">{title(c())}</div>
-                    <For each={texts(c())}>{(x) => <p class="sc-text">{x}</p>}</For>
-                    <p class="sc-history">{history(c())}</p>
+                  <div class="sender-check-tip danger" role="tooltip" style={{ top: `${p().top}px`, right: `${p().right}px` }}>
+                    <div class="sc-title">{t('senderCheck.failed', { domain: c().domain })}</div>
+                    <p class="sc-text">{t('senderCheck.failedText', { domain: c().domain })}</p>
                     <div class="sc-head">{t('senderCheck.checks')}</div>
                     <ul class="sc-rows">
                       <For each={rows(c())}>
