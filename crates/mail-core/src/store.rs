@@ -7209,6 +7209,8 @@ mod tests {
             s
         };
         assert_eq!(hits("invoice OR receipt"), ["Invoice for March", "Your receipt"]);
+        // Thousands of brackets (a query from an AI app reading a stranger's mail): searched, not a crash.
+        assert_eq!(hits(&format!("{}invoice OR receipt{}", "(".repeat(5000), ")".repeat(5000))), ["Invoice for March", "Your receipt"]);
         // In lowercase "or" is a word ("order"), as before.
         assert_eq!(hits("invoice or receipt"), Vec::<String>::new());
         assert_eq!(hits("or"), ["Order shipped", "Weekly newsletter"], "order, example.org");

@@ -149,12 +149,20 @@ fn leaf(raw: &str, plain: &[&str]) -> Option<Leaf> {
     text.chars().any(|c| c.is_alphanumeric()).then(|| Leaf::Text(term_match(&Term { field, text }, plain)))
 }
 
+/// How deep brackets and NOTs may nest. Each level is a recursion here, in the SQL and in
+/// dropping the tree, and a query can come from an AI app reading a stranger's mail: tens of
+/// thousands of `(` would overflow the stack and abort the app. Deeper ones are left out, as a
+/// stray `)` is.
+const MAX_DEPTH: usize = 32;
+
 /// The grammar's parser, over the tokens: or = and ("OR" and)*; and = unary (["AND"] unary)*;
 /// unary = "NOT" unary | "(" or ")" | word.
 struct Parser<'a> {
     tokens: Vec<Token>,
     at: usize,
     plain: &'a [&'a str],
+    /// The brackets and NOTs open around this point (at most `MAX_DEPTH`).
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -198,15 +206,24 @@ impl Parser<'_> {
         let token = self.tokens.get(self.at)?;
         self.at += 1;
         match token {
+            // Nested too deep: left out (what follows is read as if it weren't there).
+            Token::Not | Token::Open if self.depth >= MAX_DEPTH => None,
             Token::Not => {
                 // (A NOT before an operator or the end is nothing.)
                 match self.peek() {
                     None | Some(Token::Or) | Some(Token::And) | Some(Token::Close) => None,
-                    _ => self.unary().map(|n| Node::Not(Box::new(n))),
+                    _ => {
+                        self.depth += 1;
+                        let inner = self.unary();
+                        self.depth -= 1;
+                        inner.map(|n| Node::Not(Box::new(n)))
+                    }
                 }
             }
             Token::Open => {
+                self.depth += 1;
                 let inner = self.or();
+                self.depth -= 1;
                 if self.peek() == Some(&Token::Close) {
                     self.at += 1;
                 }
@@ -301,7 +318,7 @@ pub fn parse_query(query: &str, fields: &[&str]) -> Option<Node> {
     if plain.is_empty() {
         plain = DEFAULT_FIELDS.to_vec();
     }
-    let mut p = Parser { tokens: tokens(query), at: 0, plain: &plain };
+    let mut p = Parser { tokens: tokens(query), at: 0, plain: &plain, depth: 0 };
     let mut parts = Vec::new();
     // A stray `)` ends `or` early: what follows it is still the query.
     while p.at < p.tokens.len() {
@@ -399,6 +416,37 @@ mod tests {
         assert_eq!(terms("-draft"), None);
         assert_eq!(terms(" @ \" "), None);
         assert_eq!(terms("AND OR NOT"), None);
+    }
+
+    /// How deep a tree goes.
+    fn depth(n: &Node) -> usize {
+        match n {
+            Node::Leaf(_) => 1,
+            Node::Not(inner) => 1 + depth(inner),
+            Node::And(v) | Node::Or(v) => 1 + v.iter().map(depth).max().unwrap_or(0),
+        }
+    }
+
+    /// Brackets and NOTs nest at most `MAX_DEPTH` deep: thousands of them (from a stranger's
+    /// mail, through an AI app) don't overflow the stack; what's deeper is left out.
+    #[test]
+    fn nesting_is_capped() {
+        let word = |n: &Node| matches!(n, Node::Leaf(Leaf::Text(_)));
+        let n = 5000;
+        let deep = format!("{}invoice{}", "(".repeat(n), ")".repeat(n));
+        let tree = super::parse_query(&deep, &[]).expect("still a search");
+        assert!(word(&tree), "{tree:?}");
+        // Unclosed, and with words at each level: still capped.
+        let tree = super::parse_query(&format!("{}invoice", "(a OR ".repeat(n)), &[]).unwrap();
+        assert!(depth(&tree) <= 2 * super::MAX_DEPTH + 2, "{}", depth(&tree));
+        // NOTs: an even count is the word; the ones too deep are left out.
+        let tree = super::parse_query(&format!("invoice {}draft", "-".repeat(n)), &[]).unwrap();
+        assert!(depth(&tree) <= super::MAX_DEPTH + 2, "{}", depth(&tree));
+        let tree = super::parse_query(&format!("invoice {}draft", "NOT ".repeat(n)), &[]).unwrap();
+        assert!(depth(&tree) <= super::MAX_DEPTH + 2, "{}", depth(&tree));
+        // Within the cap, nothing changes.
+        assert_eq!(super::parse_query("((invoice))", &[]), super::parse_query("invoice", &[]));
+        assert!(matches!(super::parse_query("invoice NOT NOT draft", &[]), Some(Node::And(_))));
     }
 
     #[test]
