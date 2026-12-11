@@ -661,11 +661,18 @@ const MIGRATIONS: &[fn(&Connection) -> Result<()>] = &[
         Ok(())
     },
     // 26: a message's sender's check (#104), so the list can mark a forged one (filled in as
-    // bodies are stored, and for those stored before by `mark_vouched_senders`)
+    // bodies are stored, and for those stored before by `mark_vouched_senders`). A database that
+    // had this step as 25 (builds of #104 before step 25 above) is at 25 without the muted
+    // accounts' column, so it's added here too when missing.
     |db| {
-        let has: bool = db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='sender_auth'")?.exists([])?;
-        if !has {
+        let has = |table: &str, column: &str| -> Result<bool> {
+            Ok(db.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?.exists([table, column])?)
+        };
+        if !has("messages", "sender_auth")? {
             db.execute_batch("ALTER TABLE messages ADD COLUMN sender_auth INTEGER;")?;
+        }
+        if !has("accounts", "notify_muted")? {
+            db.execute_batch("ALTER TABLE accounts ADD COLUMN notify_muted INTEGER NOT NULL DEFAULT 0;")?;
         }
         Ok(())
     },
@@ -7970,6 +7977,26 @@ mod tests {
         .unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
+        assert_eq!(store.account_notifications(id).unwrap(), AccountNotifications::default());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_database_that_had_the_senders_step_as_25_gets_the_muted_column() {
+        let dir = std::env::temp_dir().join(format!("mail-core-senders-25-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = {
+            let store = Store::open(&dir).unwrap();
+            store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap().id
+        };
+        // As a build of #104 left it: its step (the sender_auth column) as 25, so at 25 without
+        // the muted accounts' column; the step for muted accounts (25) is skipped, as done.
+        let db = Connection::open(dir.join("mail.db")).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 1)).unwrap();
+        drop(db);
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.accounts().unwrap().len(), 1, "the accounts read, the column there");
         assert_eq!(store.account_notifications(id).unwrap(), AccountNotifications::default());
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
