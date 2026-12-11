@@ -7,6 +7,7 @@ import { parseMailto } from './mailto';
 import { defaultSignature, loadSignatures, withSignature } from './signatures';
 import { defaultIdentity, identityById, loadIdentities } from './identities';
 import { t } from '../locales';
+import { localSetting } from './settings';
 
 // Writing mail happens in compose windows, one per draft (see lib/windows.ts). The main window
 // starts them (new message, reply, forward) and shows "Sending… Undo" once one sends; the core
@@ -58,6 +59,13 @@ export interface ComposeState {
 }
 
 let keySeq = 0;
+
+/** How long a sent message waits so Undo can take it back (Settings › General › Sending): 0
+ *  sends at once. */
+export const UNDO_SECONDS = [0, 5, 10, 20, 30] as const;
+export const [undoSeconds, setUndoSeconds] = localSetting<number>('send.undoSeconds', (raw) =>
+  UNDO_SECONDS.includes(raw as (typeof UNDO_SECONDS)[number]) ? (raw as number) : 10,
+);
 
 /** What the core needs to build (save or send) the message this state describes. */
 function request(c: ComposeState, draftId: number | null): SendRequest {
@@ -396,6 +404,8 @@ if (isComposeWindow) {
 if (!isComposeWindow && !isSettingsWindow) {
   // A compose window sent a message (and closed): the undo window plays out here.
   onBroadcast('compose-sent', ({ id, sendAt }) => {
+    // Sent at once (Undo is off): no "Sending…" just before "Sent".
+    if (sendAt - Date.now() < 1000) return;
     const toast = showToast({
       kind: 'ok',
       text: t('composer.sending'),
@@ -495,7 +505,7 @@ export async function send(c: ComposeState): Promise<void> {
   }
   clearTimeout(saveTimer);
   try {
-    const q = await api.sendMessage(request(c, composeDraftId));
+    const q = await api.sendMessage({ ...request(c, composeDraftId), delaySecs: undoSeconds() });
     broadcast('compose-sent', { id: q.id, sendAt: q.sendAt });
     await closeThisWindow();
   } catch (e) {

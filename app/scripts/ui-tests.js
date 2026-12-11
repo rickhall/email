@@ -3196,6 +3196,69 @@ describe('compose', () => {
     }
   });
 
+  test('Undo send: 10 seconds unless changed in Settings; Off sends at once, with no "Sending…" first', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      /** Writes a message to Jane in a compose window and sends it with Ctrl+Enter (⌘↵). */
+      const send = async (text) => {
+        const popup = context.waitForEvent('page');
+        await page.keyboard.press('c');
+        const w = await popup;
+        w.on('pageerror', (e) => errors.push(e.message));
+        const to = w.locator('input[aria-label="To"]');
+        await to.click();
+        await w.keyboard.type('jane.doe@example.com');
+        await w.keyboard.press('Enter');
+        await w.locator('.addr-chip', { hasText: 'jane.doe@example.com' }).waitFor();
+        await w.locator('.cmp-editor .ProseMirror').click();
+        await w.keyboard.type(text);
+        await w.keyboard.press('ControlOrMeta+Enter');
+        await w.waitForEvent('close');
+        await page.bringToFront();
+      };
+      /** How long the newest queued message waits (s), as the core was asked. */
+      const waits = () =>
+        page.evaluate(() => {
+          const q = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}'));
+          return Math.round((q[q.length - 1].sendAt - Date.now()) / 1000);
+        });
+      // As it was: 10 seconds, with Undo.
+      await send('First');
+      await page.locator('.toast', { hasText: 'Sending…' }).getByRole('button', { name: 'Undo' }).waitFor();
+      assert.ok((await waits()) >= 8, 'about 10 s');
+      // Off in Settings › General › Sending.
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      // (Scrolled to first: scrolling closes an open menu.)
+      await page.locator('.st-undo-send').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+      await choose(page.locator('.st-undo-send'), 'Off: sent at once');
+      await page.keyboard.press('Escape');
+      await page.locator('.toast', { hasText: 'Sending…' }).waitFor({ state: 'detached', timeout: 15_000 });
+      // Sent at once: no "Sending…" and Undo, just "Sent".
+      await page.evaluate(() => {
+        window.__sawSending = false;
+        new MutationObserver(() => {
+          if ([...document.querySelectorAll('.toast')].some((x) => x.textContent?.includes('Sending…'))) window.__sawSending = true;
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      });
+      await send('Second');
+      assert.ok((await waits()) <= 0, 'queued to go at once');
+      // (The demo's "Sent" stays in the compose window, which has closed; the app's reaches here.)
+      await page.waitForTimeout(1500);
+      assert.equal(await page.evaluate(() => window.__sawSending), false, 'no "Sending…" and Undo');
+      // Remembered.
+      await page.reload();
+      await page.locator('.folder-layer .row').first().waitFor();
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      assert.equal((await page.locator('.st-undo-send').textContent()).trim(), 'Off: sent at once');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('Ctrl+Enter (⌘↵) in the text sends: no line break goes in first', async () => {
     const { page, errors, context, close } = await open({ threaded: false });
     try {

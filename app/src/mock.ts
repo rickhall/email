@@ -3222,7 +3222,8 @@ export function createMockBackend(): Backend {
       if (request.to.length + request.cc.length + request.bcc.length === 0) throw 'Add at least one recipient.';
       // Unique across preview pages (a compose popup sends, the main page may undo).
       const id = Date.now() * 10 + (++sendSeq % 10);
-      const sendAt = Date.now() + 10_000;
+      const delay = Math.min(request.delaySecs ?? 10, 60) * 1000;
+      const sendAt = Date.now() + delay;
       try {
         const q = JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}') as Record<number, { draft: unknown; sendAt: number }>;
         q[id] = { draft: request.draft, sendAt };
@@ -3293,7 +3294,7 @@ export function createMockBackend(): Backend {
             emit('messages-changed', { folderIds: [sent.id] });
           }
           emit('message-sent', { accountId: request.accountId, id, message: null });
-        }, 10_000),
+        }, delay),
       });
       return { id, sendAt };
     },

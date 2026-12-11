@@ -81,7 +81,7 @@ mail in the background; you can read and write while it runs.
 - **Tags and snooze** that sync with Thunderbird and Outlook, and with every computer you use
   Email on.
 - **Writing** in its own window: formatting or Markdown, signatures for each address, sending as
-  other addresses, and 10 seconds to undo a send.
+  other addresses, and time to undo a send (10 seconds, or your choice).
 - **Everything from a sender** in a panel, to clear out at once, and **Unsubscribe** from a
   newsletter with one button.
 - **An address book**, synced both ways with Google Contacts if you like.

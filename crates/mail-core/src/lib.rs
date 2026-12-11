@@ -414,8 +414,11 @@ pub struct NewAccount {
     pub smtp_port: Option<u16>,
 }
 
-/// The undo-send window: queued mail waits this long before it goes out.
+/// The undo-send window: queued mail waits this long before it goes out, unless the request
+/// says otherwise (`SendRequest::delay_secs`, the user's choice).
 pub const SEND_DELAY_MS: i64 = 10_000;
+/// The longest a request can ask for.
+pub const MAX_SEND_DELAY_MS: i64 = 60_000;
 
 /// Keychain names: the user's Google OAuth client, and each account's Google sign-in.
 const GOOGLE_CLIENT_KEY: &str = "#google:client";
@@ -1872,7 +1875,8 @@ impl Core {
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
         let raw = compose::build(&msg, &compose::new_message_id(&account.email), now.as_secs() as i64)?;
-        let send_at = now.as_millis() as i64 + SEND_DELAY_MS;
+        let delay = req.delay_secs.map_or(SEND_DELAY_MS, |s| (i64::from(s) * 1000).min(MAX_SEND_DELAY_MS));
+        let send_at = now.as_millis() as i64 + delay;
         let id = self.store.enqueue_outgoing(&store::NewOutgoing {
             account_id: account.id,
             raw,
@@ -2991,6 +2995,7 @@ impl Core {
                     from_identity: identities::for_reply(&account.email, &ids, &came_to),
                     listed: true,
                     replaces: None,
+                    delay_secs: None,
                 };
                 self.queue_message(req, false).await?;
                 UnsubscribeOutcome { ok: true, ..Default::default() }
@@ -4075,6 +4080,16 @@ mod send_as_tests {
         assert!(sent.iter().all(|(_, env)| env == "john@example.com"), "the account's own address as the envelope sender");
         // An address that isn't the account's (or no longer is): not sent.
         assert!(core.send_message(req(Some(9999))).await.is_err());
+
+        // The undo window: the user's choice, 10 s when there's none, at most a minute.
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        for (delay, want) in [(None, SEND_DELAY_MS), (Some(0), 0), (Some(5), 5_000), (Some(3600), MAX_SEND_DELAY_MS)] {
+            let before = now();
+            let q = core.send_message(SendRequest { delay_secs: delay, ..req(None) }).await.unwrap();
+            assert!((before + want..=now() + want).contains(&q.send_at), "{delay:?}: {} after", q.send_at - before);
+            let o = core.store.claim_due_outgoing(acct.id, q.send_at).unwrap().expect("due then");
+            assert_eq!(o.id, q.id);
+        }
 
         // A reply goes out from the address the mail came to, and leaves all of them out.
         let inbox = core.store.folders(acct.id).unwrap().into_iter().find(|f| f.raw_name == "INBOX").unwrap().id;

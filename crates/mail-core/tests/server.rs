@@ -632,6 +632,7 @@ async fn sent_mail_goes_out_and_into_sent_once() {
             from_identity: None,
             listed: true,
             replaces: None,
+            delay_secs: None,
         })
         .await
         .expect("queueing");
@@ -689,6 +690,7 @@ async fn a_server_draft_opened_here_and_changed_goes_to_trash() {
         from_identity: None,
         listed,
         replaces: Some(old),
+        delay_secs: None,
     };
     // Opened (saved unlisted): the server's draft stays.
     let id = a.core.save_draft(None, req(false)).unwrap();
@@ -749,6 +751,7 @@ async fn deleting_a_draft_that_replaced_a_server_draft_leaves_that_in_trash() {
         from_identity: None,
         listed: true,
         replaces: Some(old),
+        delay_secs: None,
     };
     let id = a.core.save_draft(None, req).unwrap();
     let in_trash = || async {

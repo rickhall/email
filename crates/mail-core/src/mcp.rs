@@ -622,6 +622,8 @@ async fn compose<H: Host>(core: &Core, _host: &H, s: &Settings, a: &Args<'_>) ->
         from_identity,
         listed: true,
         replaces: None,
+        // (An AI's mail always waits the 10 s, for the user's Undo.)
+        delay_secs: None,
     };
     Ok((req, state))
 }

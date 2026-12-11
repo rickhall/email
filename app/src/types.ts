@@ -610,6 +610,8 @@ export interface SendRequest {
   /** a draft from the server this one was opened from: to Trash once this one is saved with a
    *  change, or sent */
   replaces?: number | null;
+  /** send_message: seconds it waits for Undo (0: at once); none: 10. At most 60. */
+  delaySecs?: number;
 }
 
 export type ReplyMode = 'reply' | 'replyAll' | 'forward';

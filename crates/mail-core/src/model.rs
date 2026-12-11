@@ -630,6 +630,10 @@ pub struct SendRequest {
     /// to Trash once this one is saved with a change, or sent, so Drafts shows one of them.
     #[serde(default)]
     pub replaces: Option<i64>,
+    /// Seconds it waits before it goes out, for Undo (0: at once); none: `SEND_DELAY_MS`. The
+    /// user's choice in Settings, for mail and for a chat's replies; at most `MAX_SEND_DELAY_MS`.
+    #[serde(default)]
+    pub delay_secs: Option<u32>,
 }
 
 fn yes() -> bool {

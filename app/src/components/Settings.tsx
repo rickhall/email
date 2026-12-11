@@ -7,6 +7,7 @@ import { BrowserSignIn, SwitchToGoogle } from './AccountSignIn';
 import { pictureLevel, setPictureLevel, type PictureLevel } from '../lib/senderIcons';
 import { attachmentSearch, domainRules, httpPictures, setAttachmentSearch, setDomainRules, setHttpPictures } from '../lib/privacy';
 import { setTheme, theme, THEMES } from '../lib/theme';
+import { setUndoSeconds, undoSeconds, UNDO_SECONDS } from '../lib/compose';
 import { pinFavorites, setPinFavorites } from '../lib/favorites';
 import { SendSettings } from './SettingsImport';
 import { accountLogo, logoFromFile, setAccountLogo } from '../lib/accountLogos';
@@ -1221,6 +1222,11 @@ function SettingsGroup(props: { title: string; class?: string; children: JSX.Ele
   );
 }
 
+const UNDO_OPTIONS = UNDO_SECONDS.map((n) => ({
+  value: n as number,
+  label: n === 0 ? t('settings.general.undoOff') : t('settings.general.undoSeconds', { n }),
+}));
+
 function GeneralSection() {
   const [status, { refetch }] = createResource(() => api.defaultMailStatus().catch(() => null));
   const [msg, setMsg] = createSignal<string | null>(null);
@@ -1375,6 +1381,20 @@ function GeneralSection() {
             />
           </Field>
         </Show>
+      </SettingsGroup>
+      <SettingsGroup title={t('settings.general.sending')}>
+        <Field label={t('settings.general.undoSend')} class="st-field-top">
+          <div class="st-stack">
+            <Select
+              value={undoSeconds()}
+              options={UNDO_OPTIONS}
+              onChange={setUndoSeconds}
+              label={t('settings.general.undoSend')}
+              class="st-undo-send"
+            />
+            <span class="st-muted st-field-note">{t('settings.general.undoNote')}</span>
+          </div>
+        </Field>
       </SettingsGroup>
       <SettingsGroup title={t('settings.general.emailLinks')}>
         <Field label={t('settings.general.defaultApp')}>
