@@ -387,6 +387,39 @@ impl Relay {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_move_the_server_made_but_refused_is_done_not_put_back() {
+    let Some(mut s) = servers() else { return };
+    let user = new_user("move-no");
+    let mut other = other_client(&s, &user).await;
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "Delete me", 1), None).await;
+    let relay = DroppingRelay::start(s.imap.clone()).await;
+    relay.refuse_moves();
+    s.imap = (s.imap.0.clone(), relay.port);
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    until("the message", 30, || a.messages(FolderRole::Inbox).len() == 1).await;
+    let id = a.messages(FolderRole::Inbox)[0].id;
+    let mut events = a.core.subscribe();
+    a.core.apply_action(Action::Trash, &[id], a.folder(FolderRole::Inbox).id).unwrap();
+    // On the server it moved, as on Gmail, whatever the answer said.
+    let end = Instant::now() + Duration::from_secs(20);
+    while on_server(&mut other, "Trash", "Delete me").await.is_empty() {
+        assert!(Instant::now() < end, "the move never reached the server");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    // Neither put back in the Inbox nor said to have failed: it's done.
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        assert!(a.messages(FolderRole::Inbox).is_empty(), "put back in the Inbox");
+        while let Ok(e) = events.try_recv() {
+            assert!(!matches!(e, CoreEvent::ActionFailed { .. }), "said to have failed: {e:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(a.subjects(FolderRole::Trash), ["Delete me"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_change_made_after_the_connection_went_quiet_goes_on_a_new_one() {
     let Some(mut s) = servers() else { return };
     let user = new_user("quiet");
@@ -934,11 +967,13 @@ async fn a_renamed_folder_keeps_its_mail_and_takes_its_subfolders_along() {
 /// A relay to the test IMAP server that ends TLS itself (with the test server's certificate)
 /// and can play QQ Mail: take a keyword out of the STORE commands passing through (the server
 /// answers OK and doesn't keep it, though it lists `\*` among its permanent flags), and change
-/// what the server says (`rewrite`: a BODYSTRUCTURE without a media type).
+/// what the server says (`rewrite`: a BODYSTRUCTURE without a media type); or play Gmail,
+/// answering a UID MOVE the server made with "NO System Error (Failure)" (`refuse_moves`).
 struct DroppingRelay {
     port: u16,
     drop: Arc<std::sync::Mutex<Option<String>>>,
     rewrite: Arc<std::sync::Mutex<Option<(Vec<u8>, Vec<u8>)>>>,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl DroppingRelay {
@@ -959,11 +994,15 @@ impl DroppingRelay {
         let port = listener.local_addr().unwrap().port();
         let drop: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
         let rewrite: Arc<std::sync::Mutex<Option<(Vec<u8>, Vec<u8>)>>> = Arc::default();
-        let (dropping, rewriting) = (drop.clone(), rewrite.clone());
+        let refuse: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let (dropping, rewriting, refusing) = (drop.clone(), rewrite.clone(), refuse.clone());
         tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
-                let (server_tls, client_tls, to, dropping, rewriting) =
-                    (server_tls.clone(), client_tls.clone(), to.clone(), dropping.clone(), rewriting.clone());
+                let (server_tls, client_tls, to, dropping, rewriting, refusing) =
+                    (server_tls.clone(), client_tls.clone(), to.clone(), dropping.clone(), rewriting.clone(), refusing.clone());
+                // The tag of a move to answer with NO, seen going to the server.
+                let moving: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+                let seen = moving.clone();
                 tokio::spawn(async move {
                     let Ok(client) = tokio_rustls::TlsAcceptor::from(server_tls).accept(client).await else { return };
                     let Ok(tcp) = tokio::net::TcpStream::connect((to.0.as_str(), to.1)).await else { return };
@@ -989,6 +1028,11 @@ impl DroppingRelay {
                                         line = line.replace(k, "");
                                     }
                                 }
+                                if refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                                    if let Some(at) = line.find(" UID MOVE ") {
+                                        *seen.lock().unwrap() = Some(line[..at].to_string());
+                                    }
+                                }
                                 if sw.write_all(line.as_bytes()).await.is_err() {
                                     return;
                                 }
@@ -1010,6 +1054,13 @@ impl DroppingRelay {
                                     line.splice(i..i + from.len(), to.iter().copied());
                                 }
                             }
+                            let tag = moving.lock().unwrap().clone();
+                            if let Some(tag) = tag {
+                                if line.starts_with(format!("{tag} OK").as_bytes()) {
+                                    line = format!("{tag} NO System Error (Failure)\r\n").into_bytes();
+                                    *moving.lock().unwrap() = None;
+                                }
+                            }
                             if cw.write_all(&line).await.is_err() {
                                 return;
                             }
@@ -1018,7 +1069,11 @@ impl DroppingRelay {
                 });
             }
         });
-        DroppingRelay { port, drop, rewrite }
+        DroppingRelay { port, drop, rewrite, refuse }
+    }
+
+    fn refuse_moves(&self) {
+        self.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn rewrite(&self, from: &str, to: &str) {

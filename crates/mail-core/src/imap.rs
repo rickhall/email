@@ -780,6 +780,11 @@ impl Connection {
         Ok(f.flags().any(|x| matches!(x, async_imap::types::Flag::Custom(k) if k.eq_ignore_ascii_case(keyword))))
     }
 
+    /// Whether message `uid` is still in the selected folder (`UID SEARCH UID`).
+    async fn still_here(&mut self, uid: u32) -> Result<bool> {
+        Ok(self.session.uid_search(format!("UID {uid}")).await?.contains(&uid))
+    }
+
     async fn run_addressed(&mut self, op: &crate::actions::ServerOp) -> Result<()> {
         use crate::actions::{ServerOp, quote};
         async fn store(c: &mut Connection, uid: u32, query: String) -> Result<()> {
@@ -803,7 +808,15 @@ impl Connection {
                 let uid = &imap_uid(at)?;
                 self.ensure_selected(folder).await?;
                 if self.caps.move_ext {
-                    self.session.uid_mv(uid.to_string(), target).await?;
+                    if let Err(e) = self.session.uid_mv(uid.to_string(), target).await {
+                        // Gmail sometimes answers a move it made with NO ("System Error
+                        // (Failure)"): the message has left this folder, so the move is done.
+                        // Still here, it's a real refusal.
+                        if !matches!(e, async_imap::error::Error::No(_)) || self.still_here(*uid).await? {
+                            return Err(e.into());
+                        }
+                        tracing::info!(folder, target, "the server refused a move it made: the message has left the folder");
+                    }
                 } else {
                     self.session.uid_copy(uid.to_string(), target).await?;
                     store(self, *uid, "+FLAGS.SILENT (\\Deleted)".into()).await?;
