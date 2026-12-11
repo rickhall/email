@@ -7624,7 +7624,11 @@ describe('answering inline', () => {
     try {
       const blocks = w.locator('.cmp-editor .qb');
       await blocksIn(w, 7);
-      const texts = () => blocks.evaluateAll((els) => els.map((e) => e.querySelector('iframe').contentDocument.body.innerText.replace(/\s+/g, ' ').trim()));
+      // (Once each part's frame has its page: a part cut or put back is drawn again, and loads.)
+      const texts = async () => {
+        await w.waitForFunction(() => [...document.querySelectorAll('.cmp-editor .qb iframe')].every((f) => f.contentDocument?.body));
+        return blocks.evaluateAll((els) => els.map((e) => e.querySelector('iframe').contentDocument.body.innerText.replace(/\s+/g, ' ').trim()));
+      };
       const shape = async () => (await w.locator('.cmp-editor .ProseMirror > :not(.qb-fold)').evaluateAll((els) => els.map((e) => (e.classList.contains('qb') ? 'Q' : e.textContent.trim() ? 'T' : '_')))).filter((k) => k !== '_').join('');
       const all = await texts();
       // The line at `y` down the block, then a click on one of its buttons. (Again if the line went
