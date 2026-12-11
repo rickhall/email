@@ -2182,6 +2182,26 @@ body.resizing iframe {
   padding: 6px 24px 0 62px;
   box-sizing: border-box;
 }
+/* A picture pasted into the box: a thumbnail over it, with × to take it out again. */
+.chat-pasted {
+  position: relative;
+  display: inline-flex;
+}
+.chat-pasted img {
+  height: 48px;
+  max-width: 120px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--sep);
+}
+.chat-pasted .addr-x {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  background: var(--bg-elev);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--sep);
+}
 .chat-too-large {
   flex-basis: 100%;
   color: var(--danger, #d93025);

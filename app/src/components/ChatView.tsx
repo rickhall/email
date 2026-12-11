@@ -5,6 +5,7 @@ import { createMessageBody } from '../lib/body';
 import { commonTail, newText, PICTURE, pictureLine, withoutSignOff, withoutTail } from '../lib/chat';
 import { GMAIL_LIMIT, sendingToast, sendReplyNow } from '../lib/compose';
 import { onFileDropOn, pickFiles } from '../lib/windows';
+import { pastedPictures, scalePicture } from '../lib/pictures';
 import { dayLabel, fmtSize, longDate, timeOfDay } from '../lib/format';
 import { localSetting } from '../lib/settings';
 import { accountMark, accounts, accountTitle, folderById, readChangeCount } from '../state';
@@ -304,7 +305,21 @@ export function ChatView(props: {
   };
   const filesBytes = () => files().reduce((n, f) => n + f.size, 0);
   const tooLarge = () => filesBytes() > GMAIL_LIMIT;
-  const canSend = () => (!!draft().trim() || files().length > 0) && !tooLarge() && !busy();
+  // Pictures pasted into the box (a screenshot, a picture copied from a page): in the reply under
+  // its text, as the compose window puts a pasted one in the message (not attached).
+  const [pics, setPics] = createSignal<{ src: string; width: number; height: number }[]>([]);
+  const onPaste = (e: ClipboardEvent) => {
+    const found = pastedPictures(e.clipboardData);
+    if (!found.length) return;
+    e.preventDefault();
+    for (const f of found) {
+      scalePicture(f, { max: 1600, budget: 900_000, showMax: 480 }).then(
+        (p) => setPics((cur) => [...cur, p]),
+        () => showToast({ kind: 'error', text: t('pictures.unreadable') }),
+      );
+    }
+  };
+  const canSend = () => (!!draft().trim() || files().length > 0 || pics().length > 0) && !tooLarge() && !busy();
   const [dropping, setDropping] = createSignal(false);
   // The emoji picker, over the box: a pick goes in where the cursor was; a click outside or Esc
   // closes it, back in the box.
@@ -364,21 +379,25 @@ export function ChatView(props: {
   async function send() {
     const text = draft();
     const sending = files();
+    const pasted = pics();
     const to = replyTo();
     if (!canSend() || !to) return;
     setBusy(true);
     try {
-      const q = await sendReplyNow(to.id, people() > 1, html(text), sending);
+      const pictures = pasted.map((p) => `<p><img src="${p.src}" width="${p.width}" height="${p.height}"></p>`).join('');
+      const q = await sendReplyNow(to.id, people() > 1, html(text) + pictures, sending);
       setDraft('');
       setFiles([]);
+      setPics([]);
       stick = true;
       props.onSent();
       // Undo: what was written, and the files, come back into the box (unless something else
       // is in it now).
       sendingToast(q.id, q.sendAt, () => {
-        if (!draft().trim() && !files().length) {
+        if (!draft().trim() && !files().length && !pics().length) {
           setDraft(text);
           setFiles(sending);
+          setPics(pasted);
         }
         props.onSent();
         box?.focus();
@@ -449,8 +468,18 @@ export function ChatView(props: {
         </div>
       </div>
       {/* The files going with the reply, over the box (their size; over the limit, said so). */}
-      <Show when={files().length > 0}>
+      <Show when={files().length > 0 || pics().length > 0}>
         <div class="chat-files" aria-label={t('composer.attachments')}>
+          <For each={pics()}>
+            {(p) => (
+              <span class="chat-pasted">
+                <img src={p.src} alt="" />
+                <button type="button" class="addr-x" aria-label={t('composer.remove')} title={t('composer.remove')} onClick={() => setPics(pics().filter((x) => x !== p))}>
+                  <CloseIcon size={9} />
+                </button>
+              </span>
+            )}
+          </For>
           <For each={files()}>
             {(f) => (
               <span class="cmp-att" title={f.path}>
@@ -508,6 +537,7 @@ export function ChatView(props: {
             placeholder={replyTo() ? (people() > 1 ? t('chat.replyAll') : t('chat.replyTo', { name: firstName(replyTo()!) ?? '' })) : ''}
             aria-label={t('chat.box')}
             onInput={(e) => setDraft(e.currentTarget.value)}
+            onPaste={onPaste}
             onKeyDown={(e) => {
               // Enter sends; Shift+Enter is a new line. (Not while an input method is composing.)
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {

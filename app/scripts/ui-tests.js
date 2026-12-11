@@ -8730,6 +8730,51 @@ describe('a conversation as a chat', () => {
     }
   });
 
+  test('a picture pasted into the box: a thumbnail over it, sent in the reply; Undo brings it back', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Saturday');
+      const box = page.locator('.chat-box textarea');
+      await box.click();
+      await page.keyboard.type('Here it is');
+      const paste = () =>
+        page.evaluate(async () => {
+          const c = document.createElement('canvas');
+          c.width = 40;
+          c.height = 30;
+          c.getContext('2d').fillRect(0, 0, 40, 30);
+          const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+          const dt = new DataTransfer();
+          dt.items.add(new File([blob], 'shot.png', { type: 'image/png' }));
+          document.querySelector('.chat-box textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        });
+      // A thumbnail, not text in the box; × takes it out again.
+      await paste();
+      await page.locator('.chat-pasted img').waitFor();
+      assert.equal(await box.inputValue(), 'Here it is');
+      await page.locator('.chat-pasted .addr-x').click();
+      await page.locator('.chat-pasted').waitFor({ state: 'detached' });
+      // Sent: in the reply under its text, the box empty again.
+      await paste();
+      await page.locator('.chat-pasted img').waitFor();
+      await box.press('Enter');
+      await page.locator('.chat-pasted').waitFor({ state: 'detached' });
+      const html = await page.evaluate(() => {
+        const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.html);
+        return all[all.length - 1];
+      });
+      assert.match(html, /^<p>Here it is<\/p><p><img src="data:image\/png;base64,[^"]+" width="40" height="30"><\/p>/);
+      assert.equal(await box.inputValue(), '');
+      // Undo: the text and the picture are back in the box.
+      await page.locator('.toast', { hasText: 'Sending…' }).getByRole('button', { name: 'Undo' }).click();
+      await page.locator('.chat-pasted img').waitFor();
+      assert.equal(await box.inputValue(), 'Here it is');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('with more than one other person: their names over their bubbles, a run as one block, and the box answers everyone', async () => {
     const { page, errors, close } = await open({ threaded: true, query: '&chat' });
     try {
