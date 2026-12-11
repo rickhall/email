@@ -86,6 +86,25 @@ const SCENES = [
     },
   },
   {
+    name: 'emoji',
+    async run({ page, context, shot }) {
+      const popup = context.waitForEvent('page');
+      await page.focus('.list-scroll');
+      await page.keyboard.press('c');
+      const w = await popup;
+      await w.setViewportSize({ width: 760, height: 560 });
+      await w.waitForSelector('.addr-input');
+      await w.waitForTimeout(400);
+      await w.fill('.cmp-subject input, input.cmp-subject', 'We did it').catch(() => {});
+      await w.click('.ProseMirror');
+      await w.keyboard.type('Hi Jane,\nThe release is out. Thanks for all the help ');
+      await w.getByRole('button', { name: 'Emoji', exact: true }).click();
+      await w.waitForSelector('.emoji-picker');
+      await w.waitForTimeout(200);
+      await shot(w);
+    },
+  },
+  {
     // Quick search with a query and its results.
     name: 'search',
     async run({ page, shot }) {

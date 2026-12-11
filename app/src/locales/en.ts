@@ -1266,10 +1266,28 @@ export const en = {
       numberedList: 'Numbered list',
       quote: 'Quote',
       codeBlock: 'Code block',
+      emoji: 'Emoji',
       writingHelp: 'Writing help',
       writingHelpKey: 'Writing help ({key})',
       ai: '✨ AI',
       attach: 'Attach files',
+    },
+    /** The emoji picker (the toolbar's Emoji button). */
+    emoji: {
+      title: 'Emoji',
+      search: 'Search emoji',
+      recent: 'Recently used',
+      none: 'No emoji match',
+      categories: {
+        smileys: 'Smileys & emotion',
+        people: 'People & gestures',
+        nature: 'Animals & nature',
+        food: 'Food & drink',
+        activities: 'Activities',
+        travel: 'Travel & places',
+        objects: 'Objects',
+        symbols: 'Symbols',
+      },
     },
     /** The text and highlight colors. */
     colors: {

@@ -12,6 +12,7 @@ import { monthGrid, parseTime, stepTime } from '../src/lib/clock.ts';
 import { declaredSize, rescueHttpImages } from '../src/lib/images.ts';
 import { autoLinks, fencedParts } from '../src/lib/textParts.ts';
 import { folderLayout } from '../src/lib/folderLayout.ts';
+import { EMOJI, searchEmoji } from '../src/lib/emoji.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { devConfig, tauriArgs } from './tauri-args.js';
 import { translator } from '../src/lib/i18n.ts';
@@ -568,4 +569,21 @@ test('is: and has: terms are states, not words; one search doesn\'t know is text
   const t = parseQuery('invoice -is:read HAS:Attachments is:important');
   assert.deepEqual(t.map((x) => [x.field, x.state ?? null, x.neg]), [['any', null, false], ['state', 'read', true], ['state', 'attachment', false], ['any', null, false]]);
   assert.deepEqual(t[3].words, ['is', 'important']);
+});
+
+test("emoji: each once in its category, found by a word's start, the name's matches first", () => {
+  for (const c of EMOJI) {
+    const seen = c.list.map((x) => x.e);
+    assert.equal(new Set(seen).size, seen.length, `a duplicate in ${c.id}`);
+    for (const x of c.list) assert.match(x.w, /^[a-z0-9+-]+( [a-z0-9+-]+)*$/, `${x.e}'s words`);
+  }
+  assert.deepEqual(searchEmoji('  '), []);
+  assert.equal(searchEmoji('thumbs')[0].e, '👍');
+  assert.deepEqual(searchEmoji('red he').map((x) => x.e), ['❤️']);
+  // "party" names 🥳's party face; 🎉 is a party popper, 🎈 a balloon found by it.
+  assert.deepEqual(searchEmoji('party').map((x) => x.e), ['🥳', '🎉', '🎈']);
+  assert.deepEqual(searchEmoji('PARTY POP').map((x) => x.e), ['🎉']);
+  // In two categories, found once.
+  assert.equal(searchEmoji('christmas').length, 1);
+  assert.deepEqual(searchEmoji('zzzzqq'), []);
 });

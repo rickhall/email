@@ -50,6 +50,7 @@ import { Modal } from './Modal';
 import { QuoteBlock, blockId, lettingGo, quoteStart } from './QuoteBlock';
 import { splitQuote } from '../lib/quoteBlocks';
 import { t } from '../locales';
+import { EmojiPicker } from './EmojiPicker';
 
 /** The quoted original under the text: read-only, at the composer's margins. */
 const QUOTE_FRAME_CSS = 'html{overflow-y:hidden}body{padding:0 0 12px}';
@@ -464,6 +465,35 @@ function Toolbar(props: {
       </Show>
     </span>
   );
+  // The emoji picker: under its button, closed by a click outside or Esc; a pick goes in at the
+  // cursor, and the picker stays closed after it.
+  const [emojiOpen, setEmojiOpen] = createSignal(false);
+  let emojiEl: HTMLDivElement | undefined;
+  createEffect(() => {
+    if (!emojiOpen()) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Element;
+      if (!emojiEl?.contains(t) && !t.closest?.('.fmt-emoji-btn')) setEmojiOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setEmojiOpen(false);
+        props.editor()?.commands.focus();
+      }
+    };
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    onCleanup(() => {
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    });
+  });
+  const insertEmoji = (e: string) => {
+    setEmojiOpen(false);
+    props.editor()?.chain().focus().insertContent(e).run();
+  };
   const openLink = () => setLinking(true);
   // Opened from the button or ⌘K: start from the link under the cursor, if any.
   createEffect(() => {
@@ -563,6 +593,25 @@ function Toolbar(props: {
         <B label={t('composer.toolbar.codeBlock')} key={keyText('C', { alt: true })} name="codeBlock" onClick={run((e) => e.chain().focus().toggleCodeBlock().run())}>
           {'{ }'}
         </B>
+        <span class="fmt-sep" />
+        <span class="fmt-color">
+          <button
+            class="fmt-btn fmt-emoji-btn"
+            tabIndex={-1}
+            classList={{ on: emojiOpen() }}
+            title={t('composer.toolbar.emoji')}
+            aria-label={t('composer.toolbar.emoji')}
+            aria-haspopup="dialog"
+            aria-expanded={emojiOpen()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setEmojiOpen(!emojiOpen())}
+          >
+            ☺
+          </button>
+          <Show when={emojiOpen()}>
+            <EmojiPicker ref={(el) => (emojiEl = el)} onPick={insertEmoji} />
+          </Show>
+        </span>
         <span class="fmt-fill" />
         <button
           class="fmt-btn fmt-ai"

@@ -502,6 +502,49 @@ describe('compose', () => {
     }
   });
 
+  test('the Emoji button: search, a click puts it in at the cursor, Enter picks the first, the recent ones first', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('c');
+      const w = await popup;
+      w.on('pageerror', (e) => errors.push(e.message));
+      const editor = w.locator('.cmp-editor .ProseMirror');
+      await editor.waitFor();
+      await editor.click();
+      await w.keyboard.type('Great work ');
+      const button = w.getByRole('button', { name: 'Emoji', exact: true });
+      const picker = w.locator('.emoji-picker');
+      // Search; a click puts it in where the cursor was, and closes the picker.
+      await button.click();
+      await picker.waitFor();
+      const box = await picker.boundingBox();
+      await w.keyboard.type('thumbs');
+      assert.deepEqual(await picker.boundingBox(), box, 'the same size, searched');
+      await picker.getByRole('button', { name: 'thumbs', exact: true }).first().click();
+      await picker.waitFor({ state: 'detached' });
+      await hasText(editor, 'Great work 👍', 'in at the cursor');
+      // Enter picks the first match; nothing found says so.
+      await button.click();
+      await w.keyboard.type('zzzzqq');
+      await picker.getByText('No emoji match').waitFor();
+      await w.locator('.emoji-search').fill('party popper');
+      await w.keyboard.press('Enter');
+      await hasText(editor, 'Great work 👍🎉', 'Enter');
+      // The recent ones first, the latest first; Esc closes it, back in the message.
+      await button.click();
+      assert.deepEqual(await picker.locator('.emoji-recent .emoji-cell').allTextContents(), ['🎉', '👍']);
+      await w.keyboard.press('Escape');
+      await picker.waitFor({ state: 'detached' });
+      await w.waitForFunction(() => document.activeElement?.closest('.ProseMirror'), null, { timeout: 2000 });
+      await w.keyboard.type('!');
+      await hasText(editor, 'Great work 👍🎉!', 'typing goes on in the message');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('pasted text keeps its formatting and colors, but none too light to read on white; code from an editor stays code', async () => {
     const { page, errors, context, close } = await open({ threaded: false });
     try {
