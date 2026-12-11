@@ -72,7 +72,11 @@ export function SenderCheckMark(props: { check: SenderCheck | null | undefined; 
                 if (tip()) close();
                 else open(0);
               }}
-              onKeyDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                // (Enter and Space press it; in a conversation's card they'd also fold the
+                // message. Every other key is the app's: j/k, e, #…)
+                if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+              }}
             >
               <ShieldAlertIcon size={18} />
             </button>

@@ -1014,7 +1014,7 @@ export const en = {
     failed: 'Not from {domain}',
     /** On a forged message's row in the list. */
     forgedRow: 'Forged: not from {domain}',
-    failedText: 'This message claims to be from {domain}, but it isn’t: it fails {domain}’s own check, and {domain} asks for mail like this to be refused. Don’t open its links or attachments, and don’t answer it.',
+    failedText: 'This message claims to be from {domain}, but it isn’t: it fails {domain}’s own check, and {domain} asks for mail like this to be refused or treated as spam. Don’t open its links or attachments, and don’t answer it.',
     spam: 'In Spam',
     spamText: 'Your mail provider put this message in Spam. Be careful with its links, attachments and anything it asks of you.',
     spamFilter: 'Marked as spam',

@@ -4259,6 +4259,23 @@ describe('sender check', () => {
   };
   const fromAddr = async (page) => (await page.locator('.reader .reader-from-addr').first().textContent()).replace(/[<>]/g, '').trim().toLowerCase();
 
+  test('the shield doesn\'t take the app\'s keys: with it focused, j still opens the next message', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await openRow(page, 0);
+      await page.evaluate((a) => localStorage.setItem('mock.failedSenders', JSON.stringify([a])), await fromAddr(page));
+      await page.reload();
+      await openRow(page, 0);
+      const first = (await page.locator('.reader .reader-subject').textContent()).trim();
+      await page.locator('.reader .sender-check').focus();
+      await page.keyboard.press('j');
+      await page.waitForFunction((s) => document.querySelector('.reader .reader-subject')?.textContent?.trim() !== s, first, { timeout: 5000 });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('only a forged sender gets the red shield, and a mark in the list; the subject stays put', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {

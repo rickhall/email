@@ -899,7 +899,7 @@ export const de = {
     label: 'Ist diese Nachricht wirklich von dem, der sie zu sein vorgibt?',
     failed: 'Nicht von {domain}',
     forgedRow: 'Gefälscht: nicht von {domain}',
-    failedText: 'Diese Nachricht gibt vor, von {domain} zu sein, ist es aber nicht: Sie besteht die eigene Prüfung von {domain} nicht, und {domain} verlangt, solche Mails abzuweisen. Öffne keine Links oder Anhänge und antworte nicht.',
+    failedText: 'Diese Nachricht gibt vor, von {domain} zu sein, ist es aber nicht: Sie besteht die eigene Prüfung von {domain} nicht, und {domain} verlangt, solche Mails abzuweisen oder als Spam zu behandeln. Öffne keine Links oder Anhänge und antworte nicht.',
     spam: 'Im Spam',
     spamText: 'Dein Mailanbieter hat diese Nachricht in den Spam gelegt. Sei vorsichtig mit ihren Links, Anhängen und allem, worum sie dich bittet.',
     spamFilter: 'Als Spam markiert',

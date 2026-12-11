@@ -899,7 +899,7 @@ export const da = {
     label: 'Er denne besked virkelig fra den, den siger?',
     failed: 'Ikke fra {domain}',
     forgedRow: 'Forfalsket: ikke fra {domain}',
-    failedText: 'Beskeden påstår at være fra {domain}, men det er den ikke: den består ikke {domain}s eget tjek, og {domain} beder om, at mail som denne afvises. Åbn ikke dens links eller vedhæftede filer, og svar ikke på den.',
+    failedText: 'Beskeden påstår at være fra {domain}, men det er den ikke: den består ikke {domain}s eget tjek, og {domain} beder om, at mail som denne afvises eller behandles som spam. Åbn ikke dens links eller vedhæftede filer, og svar ikke på den.',
     spam: 'I spam',
     spamText: 'Din mailudbyder har lagt beskeden i spam. Vær forsigtig med dens links, vedhæftede filer og det, den beder dig om.',
     spamFilter: 'Markeret som spam',

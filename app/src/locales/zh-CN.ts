@@ -896,7 +896,7 @@ export const zhCN = {
     label: '这封邮件真的来自它所声称的发件人吗？',
     failed: '并非来自 {domain}',
     forgedRow: '伪造：并非来自 {domain}',
-    failedText: '此邮件声称来自 {domain}，但实际并非如此：它未通过 {domain} 自己的检查，且 {domain} 要求拒收此类邮件。请勿打开其中的链接或附件，也不要回复。',
+    failedText: '此邮件声称来自 {domain}，但实际并非如此：它未通过 {domain} 自己的检查，且 {domain} 要求拒收此类邮件或将其视为垃圾邮件。请勿打开其中的链接或附件，也不要回复。',
     spam: '在垃圾邮件中',
     spamText: '你的邮件服务商已将此邮件放入垃圾邮件。请小心其中的链接、附件以及它要求你做的事。',
     spamFilter: '已标记为垃圾邮件',
