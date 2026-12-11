@@ -140,10 +140,44 @@ export function selectMessage(m: MessageSummary | null): void {
 
 // ------------------------------------------------------------- main view
 
-/** What fills the window beside the sidebar: mail, or the address book. */
-export type MainView = 'mail' | 'contacts';
+/** What fills the window beside the sidebar: mail, the address book, or the chats (#131). */
+export type MainView = 'mail' | 'contacts' | 'chats';
 const [mainView, setMainView] = createSignal<MainView>('mail');
 export { mainView, setMainView };
+
+/** A chat: a conversation, and the Inbox it's a chat in (#131). */
+export interface ChatAt {
+  threadId: number;
+  folderId: number;
+}
+/** The chat the Chat tab opens. */
+const [chatOpen, setChatOpen] = createSignal<ChatAt | null>(null);
+/** A chat's message opened from the Chat tab ("View message"): the Inbox shows it while it's
+ *  read, and its reader offers "Back to chat". */
+const [chatPeek, setChatPeek] = createSignal<(ChatAt & { messageId: number; shownIn: number }) | null>(null);
+export { chatOpen, chatPeek };
+
+/** The Chat tab, at this chat (or the one it had). */
+export function openChat(at?: ChatAt): void {
+  if (at) setChatOpen(at);
+  setChatPeek(null);
+  setMainView('chats');
+}
+
+/** The Chat tab, or back to the mail from it (the rail's and sidebar's button, ⌘⇧C). */
+export function toggleChats(): void {
+  if (mainView() === 'chats') setMainView('mail');
+  else openChat();
+}
+
+/** A chat's message in the mail view's reader (where it is: the Inbox, or Sent for the user's
+ *  own), with a way back. */
+export function viewChatMessage(at: ChatAt, m: { id: number; folderId: number }): void {
+  setChatOpen(at);
+  setChatPeek({ ...at, messageId: m.id, shownIn: m.folderId });
+  setMainView('mail');
+  revealMessage(m.folderId, m.id);
+}
 
 // ------------------------------------------------------------- sender pane
 
@@ -589,6 +623,9 @@ function pushNotifySettings(): void {
 export function selectFolder(id: number): void {
   // Picking a folder is for its mail: away from the address book, if that's open.
   setMainView('mail');
+  // And from a chat's message opened from the Chat tab, unless it's the folder it's in.
+  const peek = chatPeek();
+  if (peek && id !== peek.folderId && id !== peek.shownIn) setChatPeek(null);
   // And away from a saved search's or a tag's mail (a search typed stays, for the folder).
   if (activeSearchView()) setSearchQuery('');
   showFolder(id);

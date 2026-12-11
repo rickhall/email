@@ -4,11 +4,11 @@ import { accountMenu, folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Account, type Folder, type FolderRole, type SyncStatus } from '../api';
-import { checkNow, checking, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, mutedAccount } from '../state';
+import { checkNow, checking, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, toggleChats, setMainView, accountName, accountTitle, mutedAccount } from '../state';
 import { AccountDot } from './FolderSwitcher';
 import { cancelExport, exportLabel, exportNow } from '../lib/exports';
 import { fmtNum, loadPref, savePref } from '../lib/format';
-import { AlertIcon, BellOffIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
+import { AlertIcon, BellOffIcon, ChatIcon, CheckIcon, ChevronIcon, FolderIcon, LockIcon, MailIcon, PeopleIcon, RefreshIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
 import { tagInfo } from '../lib/tags';
 import { SavedSearchIcon } from './SaveSearch';
 import { ContactSources } from './ContactSources';
@@ -912,11 +912,11 @@ export function Sidebar(props: { flyout?: boolean }) {
         <span class="sidebar-top-btns">
           <button
             class="icon-btn"
-            classList={{ on: !contacts() }}
+            classList={{ on: mainView() === 'mail' }}
             onClick={() => setMainView('mail')}
             title={t('sidebar.mail')}
             aria-label={t('sidebar.mail')}
-            aria-pressed={!contacts()}
+            aria-pressed={mainView() === 'mail'}
           >
             <MailIcon />
           </button>
@@ -929,6 +929,16 @@ export function Sidebar(props: { flyout?: boolean }) {
             aria-pressed={contacts()}
           >
             <PeopleIcon />
+          </button>
+          <button
+            class="icon-btn"
+            classList={{ on: mainView() === 'chats' }}
+            onClick={toggleChats}
+            title={t('sidebar.chats')}
+            aria-label={t('sidebar.chats')}
+            aria-pressed={mainView() === 'chats'}
+          >
+            <ChatIcon />
           </button>
           <button
             class="icon-btn"

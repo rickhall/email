@@ -17,6 +17,7 @@ import {
   takeConversationFocus,
 } from '../state';
 import { ForwardIcon, ImageIcon, PaperclipIcon, ReplyIcon } from './Icons';
+import { ChatButton } from './ChatView';
 import { WhoStrip } from './WhoStrip';
 import { AlwaysLoad, Recipients, AttachmentChips, Avatar, BodySkeleton, buildSrcdoc, PlainBody, ReaderEmpty } from './Reader';
 import { DRAG } from '../lib/platform';
@@ -643,6 +644,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
               />
             )}
           </Show>
+          <ChatButton messageId={thread.latestMessageId} folderId={thread.folderId} threadId={thread.id} />
           <HeaderActions target={headerTarget()} />
         </div>
       </header>

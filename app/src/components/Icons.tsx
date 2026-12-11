@@ -98,6 +98,12 @@ export const ReplyIcon = (p: P) => (
     <path d="M6 3.5 2.5 7 6 10.5M2.5 7H9a4.5 4.5 0 0 1 4.5 4.5v1" />
   </Svg>
 );
+/** A speech bubble: a conversation as a chat (#131). */
+export const ChatIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M3 3.5h10a1 1 0 0 1 1 1V10a1 1 0 0 1-1 1H7.5L4.5 13.5V11H3a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z" />
+  </Svg>
+);
 export const ReplyAllIcon = (p: P) => (
   <Svg {...p}>
     <path d="M5 3.5 1.5 7 5 10.5M8.5 3.5 5 7l3.5 3.5M5 7h5a4 4 0 0 1 4 4v1.5" />

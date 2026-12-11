@@ -4812,6 +4812,30 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// A conversation's messages in a folder, with whether each has `tags::CHAT` (#131).
+    pub fn thread_chat_marks(&self, folder_id: i64, thread_id: i64) -> Result<Vec<(i64, bool)>> {
+        let db = self.rdb();
+        let mut stmt = db.prepare(
+            "SELECT e.message_id, m.keywords LIKE '% $chat %' FROM entries e JOIN messages m ON m.id = e.message_id
+             WHERE e.folder_id=?1 AND e.thread_id=?2",
+        )?;
+        let rows = stmt.query_map([folder_id, thread_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Messages in a folder (the Inbox) without `tags::CHAT` whose conversation is a chat there:
+    /// mail that came in, or came back, since it became one.
+    pub fn chat_strays(&self, folder_id: i64) -> Result<Vec<i64>> {
+        let db = self.rdb();
+        let mut stmt = db.prepare(&format!(
+            "SELECT e.message_id FROM entries e JOIN messages m ON m.id = e.message_id
+             WHERE e.folder_id=?1 AND m.keywords NOT LIKE '% $chat %' AND {}",
+            crate::sort::IN_CHAT
+        ))?;
+        let rows = stmt.query_map([folder_id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The conversation a message belongs to.
     pub fn message_thread_id(&self, id: i64) -> Result<Option<i64>> {
         Ok(self.rdb().query_row("SELECT thread_id FROM messages WHERE id=?1", [id], |r| r.get(0)).optional()?.flatten())

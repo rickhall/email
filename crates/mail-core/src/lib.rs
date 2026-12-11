@@ -1426,6 +1426,18 @@ impl Core {
 
     /// An attachment's (name, mime, bytes): from the stored message, the attachment cache, or
     /// (for attachments omitted from the body download) fetched from the server and cached.
+    /// A picture attachment as a `data:` URL, for the chat (#131): PNG, JPEG, GIF or WebP only
+    /// (not SVG), at most 15 MB; None for anything else.
+    pub async fn picture_data_url(&self, message_id: i64, index: usize) -> Result<Option<String>> {
+        use base64::Engine;
+        let (_name, mime, data) = self.attachment(message_id, index).await?;
+        let mime = mime.to_ascii_lowercase();
+        if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp") || data.len() > 15 << 20 {
+            return Ok(None);
+        }
+        Ok(Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&data))))
+    }
+
     pub async fn attachment(&self, message_id: i64, index: usize) -> Result<(String, String, Vec<u8>)> {
         let raw = self
             .store
@@ -3271,7 +3283,7 @@ pub(crate) fn queue_action(
     let account = store.accounts()?.into_iter().find(|a| a.id == account_id).ok_or_else(|| anyhow!("no such account"))?;
     // Exchange keeps no keywords; with Graph allowed, tags and snooze go there instead.
     if action.needs_keywords() && account.keywords == Some(false) && !account.graph {
-        bail!("This account's mail server doesn't keep tags or snooze times.");
+        bail!("This account's mail server doesn't keep tags, snooze times or chats (keywords on messages), so they'd be lost.");
     }
     let gmail = account.provider == Provider::Gmail;
     let snooze = matches!(action, actions::Action::Snooze { .. } | actions::Action::Unsnooze | actions::Action::Wake);
@@ -4228,6 +4240,39 @@ mod unsubscribe_tests {
         assert_eq!(spam(flagged), Some(crate::model::SpamMark::Filter));
         assert_eq!(spam(put(FolderRole::Inbox, 7, "pay@brandpay-dk.example", "mx.example.org", "dmarc=pass")), None);
         assert_eq!(spam(put_with(FolderRole::Sent, 8, "jd@example.org", "mx.example.org", "dmarc=pass", "X-Spam-Flag: YES\r\n")), None, "the user's own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The chat's pictures (#131): an attached PNG as a data: URL; not another kind of file, not
+    /// an SVG (it can hold scripts), not past the attachments there are.
+    #[tokio::test]
+    async fn a_picture_attachment_comes_as_a_data_url_and_nothing_else_does() {
+        let dir = std::env::temp_dir().join(format!("mail-core-chat-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let lf = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role: Some(role), selectable: true };
+        let acct = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap();
+        core.store.sync_folder_list(acct.id, &[lf("INBOX", FolderRole::Inbox)]).unwrap();
+        let inbox = core.store.folders(acct.id).unwrap().into_iter().find(|f| f.role == Some(FolderRole::Inbox)).unwrap().id;
+        let rec = HeaderRecord { uid: 1, subject: "Photos".into(), from_addr: "jane.doe@example.com".into(), date: 1_800_000_000, ..Default::default() };
+        core.store.upsert_headers(acct.id, inbox, &[rec], &std::collections::HashMap::new()).unwrap();
+        let id = core.store.message_ids_for_uids(inbox, &[1]).unwrap()[0];
+        let part = |mime: &str, name: &str, b64: &str| {
+            format!("--b\r\nContent-Type: {mime}; name=\"{name}\"\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{b64}\r\n")
+        };
+        // (A 1×1 PNG; "hello" as a text file; an SVG.)
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let raw = format!(
+            "From: Jane Doe <jane.doe@example.com>\r\nSubject: Photos\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nFrom the weekend.\r\n{}{}{}--b--\r\n",
+            part("image/png", "beach.png", PNG),
+            part("text/plain", "notes.txt", "aGVsbG8="),
+            part("image/svg+xml", "logo.svg", "PHN2Zy8+"),
+        );
+        core.store.store_body(id, raw.as_bytes(), None, false, None).unwrap();
+        assert_eq!(core.picture_data_url(id, 0).await.unwrap(), Some(format!("data:image/png;base64,{PNG}")));
+        assert_eq!(core.picture_data_url(id, 1).await.unwrap(), None, "not a picture");
+        assert_eq!(core.picture_data_url(id, 2).await.unwrap(), None, "an SVG");
+        assert!(core.picture_data_url(id, 3).await.is_err(), "no such attachment");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

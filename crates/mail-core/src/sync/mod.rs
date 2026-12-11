@@ -1090,12 +1090,37 @@ async fn snooze_task(shared: Arc<Shared>) {
         if let Err(e) = wake_snoozed(&shared) {
             tracing::warn!("waking snoozed mail: {}", crate::imap::readable(&e));
         }
+        if let Err(e) = join_chats(&shared) {
+            tracing::warn!("adding new mail to its chat: {}", crate::imap::readable(&e));
+        }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(30)) => {}
             _ = woke.changed() => {}
             _ = shared.new_headers.notified() => {}
         }
     }
+}
+
+/// Mail in the Inbox whose conversation is a chat there (#131), come in or come back since
+/// (from another program too), gets `tags::CHAT`, for the other programs that show chats. The
+/// Inbox leaves it out already. Not where the server drops keywords: it would come back every
+/// time.
+fn join_chats(shared: &Shared) -> Result<()> {
+    let account_id = shared.account.id;
+    let Some(account) = shared.store.accounts()?.into_iter().find(|a| a.id == account_id) else { return Ok(()) };
+    if account.keywords == Some(false) && !account.graph {
+        return Ok(());
+    }
+    let Some(inbox) = shared.store.folders(account_id)?.into_iter().find(|f| f.role == Some(FolderRole::Inbox)) else { return Ok(()) };
+    let strays = shared.store.chat_strays(inbox.id)?;
+    if strays.is_empty() {
+        return Ok(());
+    }
+    tracing::info!(n = strays.len(), "new mail in a chat");
+    let action = crate::actions::Action::SetKeyword { keyword: crate::tags::CHAT.into(), on: true };
+    crate::queue_action(&shared.store, &shared.events, action, &strays, inbox.id)?;
+    shared.outbox.notify_one();
+    Ok(())
 }
 
 fn wake_snoozed(shared: &Shared) -> Result<()> {

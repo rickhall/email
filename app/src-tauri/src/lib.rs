@@ -723,6 +723,11 @@ async fn attachment_matches(core: State<'_, Arc<Core>>, message_id: i64, words: 
 }
 
 #[tauri::command]
+async fn picture_attachment(core: State<'_, Arc<Core>>, message_id: i64, index: usize) -> Res<Option<String>> {
+    core.picture_data_url(message_id, index).await.map_err(err)
+}
+
+#[tauri::command]
 async fn open_attachment(
     app: tauri::AppHandle,
     core: State<'_, Arc<Core>>,
@@ -1637,6 +1642,7 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
             &MenuItem::with_id(app, "new-message", "New Message", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "address-book", "Address Book", true, Some("CmdOrCtrl+Shift+B"))?,
+            &MenuItem::with_id(app, "chats", "Chats", true, Some("CmdOrCtrl+Shift+C"))?,
             &PredefinedMenuItem::separator(app)?,
             // ⌘W: closes a compose window (asking about its draft), hides the main one.
             &PredefinedMenuItem::close_window(app, None)?,
@@ -2259,6 +2265,7 @@ pub fn run() {
             result_folders,
             message_in_folder,
             open_attachment,
+            picture_attachment,
             attachment_matches,
             save_attachment,
             save_all_attachments,

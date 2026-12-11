@@ -53,6 +53,17 @@ setInterval(() => {
   }
 }, 60_000);
 
+/** A time of day (Unix seconds), on the system's clock: 14:05, or 2:05 pm. */
+export function timeOfDay(ts: number): string {
+  return timeFmt.format(new Date(ts * 1000));
+}
+
+const dayFmt = new Intl.DateTimeFormat(intlLocale, { weekday: 'long', month: 'long', day: 'numeric' });
+/** A day (Unix seconds), as a line between days: Tuesday, October 13. */
+export function dayLine(ts: number): string {
+  return dayFmt.format(new Date(ts * 1000));
+}
+
 export function smartDate(ts: number): string {
   const today = dayStart(); // tracked
   const hit = cache.get(ts);

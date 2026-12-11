@@ -831,6 +831,10 @@ export function createMockBackend(): Backend {
   let searchCache: { key: string; results: MessageSummary[] } | null = null;
   /** threadId -> every message of the conversation (any folder) */
   const threads = new Map<number, MessageSummary[]>();
+  /** Messages with the `$chat` keyword (#131): a conversation's in the Inbox, as a chat. Kept
+   *  across reloads, as the server would. */
+  const chatIds = new Set<number>(JSON.parse(localStorage.getItem('mock.chats') ?? '[]') as number[]);
+  const saveChats = () => localStorage.setItem('mock.chats', JSON.stringify([...chatIds]));
   const meta = new Map<number, Meta>();
   const downloaded = new Set<number>();
   const pendingDownloads = new Set<number>();
@@ -1253,6 +1257,10 @@ export function createMockBackend(): Backend {
     for (const m of list) if (m.unread) u++;
     f.unread = u;
   }
+  /** The conversations that are chats in a folder (the Inbox): one of their messages there has `$chat`. */
+  function chatThreadsIn(folderId: number): Set<number> {
+    return new Set((folderMsgs.get(folderId) ?? []).filter((m) => chatIds.has(m.id)).map(threadOf));
+  }
 
   function setStatus(accountId: number, phase: SyncPhase, folderId: number | null, done: number, total: number, message: string | null) {
     const s: SyncStatus = { accountId, phase, folderId, done, total, message };
@@ -1447,6 +1455,7 @@ export function createMockBackend(): Backend {
   if (typeof window !== 'undefined') {
     const w = window as unknown as {
       __clickNotification: (subjectOrId: string | number, gone?: boolean) => boolean;
+      __setSender: (id: number, name?: string, addr?: string) => boolean;
       __olderInConversation: (role: FolderRole) => { id: number; subject: string } | null;
       __busySync: (listMs: number, everyMs: number) => void;
       __stopBusySync: () => void;
@@ -1546,6 +1555,18 @@ export function createMockBackend(): Backend {
       const inbox = [...folders.values()].find((f) => f.accountId === acc.id && f.role === 'inbox')!;
       emit('messages-changed', { folderIds: [inbox.id] });
       return (folderMsgs.get(inbox.id) ?? [])[0]?.subject ?? '';
+    };
+    // A message as from someone else (the chat's sides, #131: as from the user's other account);
+    // without a name and address, only said to have changed (the list loaded again).
+    w.__setSender = (id: number, name?: string, addr?: string) => {
+      const m = byId.get(id);
+      if (!m) return false;
+      if (name != null && addr != null) {
+        m.fromName = name;
+        m.fromAddr = addr;
+      }
+      emit('messages-changed', { folderIds: [m.folderId] });
+      return true;
     };
     // A notification click for the newest Inbox message with this subject (or id), as the
     // desktop one does (the `open-message` event).
@@ -1884,7 +1905,13 @@ export function createMockBackend(): Backend {
   const sortKey = (m: MessageSummary, sort: ListSort) => sortShown(m, sort).toLowerCase() || '\u{10FFFF}';
   /** The folder's messages its list filter lets through (the core's ListFilter), newest first. */
   function filteredIn(folderId: number, f: ListFilter | undefined, threaded: boolean): MessageSummary[] {
-    const list = folderMsgs.get(folderId) ?? [];
+    let list = folderMsgs.get(folderId) ?? [];
+    // Only the Inbox's chats (#131, the Chat tab), or the Inbox without them.
+    if (f?.chats != null) {
+      const chats = chatThreadsIn(folderId);
+      const keep = f.keep ?? [];
+      list = list.filter((m) => (f.chats ? chats.has(threadOf(m)) : !chats.has(threadOf(m)) || keep.includes(threaded ? threadOf(m) : m.id)));
+    }
     if (!f || (f.read == null && !f.flagged && !f.attachments)) return list;
     return list.filter(
       (m) =>
@@ -1934,9 +1961,14 @@ export function createMockBackend(): Backend {
   function relocate(ms: MessageSummary[], to: Folder | null): () => void {
     const moved: { m: MessageSummary; from: Folder }[] = [];
     const touched = new Set<number>();
+    const chatsBefore = new Set(chatIds);
     for (const m of ms) {
       const from = folders.get(m.folderId);
       if (!from || from.id === to?.id) continue;
+      // Out of the Inbox, out of its chat; back in, into it again (#131).
+      if (to?.role === 'inbox') {
+        if (chatThreadsIn(to.id).has(threadOf(m))) chatIds.add(m.id);
+      } else chatIds.delete(m.id);
       const src = folderMsgs.get(from.id) ?? [];
       const i = src.indexOf(m);
       if (i >= 0) src.splice(i, 1);
@@ -1961,6 +1993,7 @@ export function createMockBackend(): Backend {
         if (acc != null) emit('folders-changed', { accountId: acc });
       }
     };
+    saveChats();
     changed();
     return () => {
       for (const { m, from } of moved) {
@@ -1978,6 +2011,9 @@ export function createMockBackend(): Backend {
           m.folderId = from.id;
         }
       }
+      chatIds.clear();
+      for (const id of chatsBefore) chatIds.add(id);
+      saveChats();
       changed();
     };
   }
@@ -2048,6 +2084,31 @@ export function createMockBackend(): Backend {
           }, 300);
         }
         return r;
+      }
+      case 'chat': {
+        // The conversations' Inbox messages, as a chat or not (#131).
+        const inbox = roleFolder(ctx.accountId, 'inbox');
+        const want = new Set(ms.map(threadOf));
+        const members = inbox ? (folderMsgs.get(inbox.id) ?? []).filter((m) => want.has(threadOf(m))) : [];
+        if (action.on && members.length === 0) throw "Only a conversation with mail in the Inbox can be a chat: it's made of its Inbox messages.";
+        const before = new Set(chatIds);
+        for (const m of members) action.on ? chatIds.add(m.id) : chatIds.delete(m.id);
+        saveChats();
+        const changedChats = () => {
+          if (inbox) recount(inbox);
+          emit('messages-changed', { folderIds: inbox ? [inbox.id] : [] });
+          emit('folders-changed', { accountId: ctx.accountId });
+        };
+        changedChats();
+        const opId = nextOpId++;
+        const rollback = () => {
+          chatIds.clear();
+          for (const id of before) chatIds.add(id);
+          saveChats();
+          changedChats();
+        };
+        pendingOps.set(opId, { rollback, timer: setTimeout(() => pendingOps.delete(opId), 5000) });
+        return { opId, undoable: true };
       }
       case 'archive':
         target = acc?.provider === 'gmail' ? roleFolder(ctx.accountId, 'all') : roleFolder(ctx.accountId, 'archive');
@@ -2812,6 +2873,13 @@ export function createMockBackend(): Backend {
       // The demo's attachments have no text: by name.
       return (meta.get(messageId)?.attachments ?? []).filter((a) => tokenize(a.name).some((t) => words.some((w) => t.startsWith(w)))).map((a) => a.index);
     },
+    async picture_attachment({ messageId, index }) {
+      const a = await fetchAttachment(messageId, index);
+      if (!a.mime.startsWith('image/')) return null;
+      // A made-up picture: a colored square with its name.
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#9ab8e8"/><text x="160" y="105" font-family="sans-serif" font-size="16" text-anchor="middle" fill="#1d1d1f">${a.name.replace(/[<&]/g, '')}</text></svg>`;
+      return `data:image/svg+xml;base64,${btoa(svg)}`;
+    },
     async open_attachment({ messageId, index }) {
       const a = await fetchAttachment(messageId, index);
       if (!a.openable) throw `${a.name} can't be opened directly — save it instead`;
@@ -3294,7 +3362,10 @@ export function createMockBackend(): Backend {
         };
         const c = copy;
         if (request.replyingTo != null) repliesTo.set(c.id, request.replyingTo);
-        meta.set(c.id, { kind: 'person', seed: c.id, accountId: acc.id, attachments: [], cc: false, threadId: c.id });
+        // A reply joins its original's conversation, as the core threads it by its headers.
+        const threadId = (request.replyingTo != null ? meta.get(request.replyingTo)?.threadId : undefined) ?? c.id;
+        meta.set(c.id, { kind: 'person', seed: c.id, accountId: acc.id, attachments: [], cc: false, threadId });
+        if (threadId !== c.id) addToThread(threadId, c);
         downloaded.add(c.id);
         byId.set(c.id, c);
         folderMsgs.get(sent.id)?.unshift(c);
@@ -3306,6 +3377,8 @@ export function createMockBackend(): Backend {
           const i = list.indexOf(c);
           if (i >= 0) list.splice(i, 1);
           byId.delete(c.id);
+          const members = threads.get(threadId);
+          if (members && threadId !== c.id) members.splice(members.indexOf(c) >>> 0, members.includes(c) ? 1 : 0);
           recount(sent);
           emit('messages-changed', { folderIds: [sent.id] });
           emit('folders-changed', { accountId: acc.id });

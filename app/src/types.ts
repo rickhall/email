@@ -262,6 +262,9 @@ export interface ListFilter {
   keep?: number[];
   /** A search of every folder: without what's only in Trash or Spam (see MessagePage.hiddenTrash) */
   hideTrash?: boolean;
+  /** The Inbox's chats (#131): true shows only them (the Chat tab), false leaves them out. The
+   *  Inbox itself shows them too, so mail is never only in the Chat tab. */
+  chats?: boolean | null;
 }
 
 /** A person in the address book (id 0: not saved yet). */
@@ -559,7 +562,9 @@ export type Action =
   /** a reminder: at `until` (Unix seconds) back unread at the top of the Inbox; nothing moves now */
   | { kind: 'snooze'; until: number }
   /** cancel the reminder */
-  | { kind: 'unsnooze' };
+  | { kind: 'unsnooze' }
+  /** the messages' conversations as chats (#131), or not: their Inbox messages get (lose) the $chat keyword */
+  | { kind: 'chat'; on: boolean };
 export type ActionKind = Action['kind'];
 
 /** Tag definition. Tags are IMAP keywords on messages (Thunderbird-compatible: $label1..$label5).
@@ -773,7 +778,8 @@ export type MenuActionId =
   | 'sort-size'
   | 'show-source'
   | 'sender-panel'
-  | 'address-book';
+  | 'address-book'
+  | 'chats';
 export interface MenuActionPayload {
   id: MenuActionId;
 }
@@ -905,6 +911,7 @@ export interface CommandMap {
   check_now: { args: undefined; ret: void };
   set_read: { args: { id: number; read: boolean }; ret: void };
   open_attachment: { args: { messageId: number; index: number }; ret: void };
+  picture_attachment: { args: { messageId: number; index: number }; ret: string | null };
   attachment_matches: { args: { messageId: number; words: string[] }; ret: number[] };
   save_attachment: { args: { messageId: number; index: number }; ret: string };
   save_all_attachments: { args: { messageId: number }; ret: string[] };

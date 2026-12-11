@@ -39,7 +39,14 @@ const NOT_TAGS: &[&str] = &[
     "$istrusted", "$seen", "nonjunk", "$label0",
     // another program's "show this message's images"
     "loadremoteimages",
+    // a conversation shown as a chat (`CHAT`)
+    CHAT,
 ];
+
+/// A conversation shown as a chat (#131): on its messages in the Inbox, which the Inbox then
+/// leaves out and the Chat tab shows. Leaving the Inbox takes it off; mail coming into the
+/// Inbox in that conversation gets it. A chat ends when none of its messages is in the Inbox.
+pub const CHAT: &str = "$chat";
 
 /// Normalise a keyword for storage and comparison (IMAP keywords are case-insensitive).
 pub fn normalize(k: &str) -> String {
@@ -49,7 +56,7 @@ pub fn normalize(k: &str) -> String {
 /// Keywords a Microsoft account keeps through Graph (`crate::graph`), not IMAP: its tags (as
 /// Outlook categories) and snooze markers. IMAP flag sync leaves these alone there.
 pub fn kept_by_graph(keyword: &str) -> bool {
-    is_tag(keyword) || snooze_time(keyword).is_some() || woke_time(keyword).is_some()
+    is_tag(keyword) || snooze_time(keyword).is_some() || woke_time(keyword).is_some() || normalize(keyword) == CHAT
 }
 
 /// Whether a message keyword should be shown as a tag.

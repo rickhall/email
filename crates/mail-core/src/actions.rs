@@ -57,6 +57,9 @@ pub enum Action {
     Unsnooze,
     /// The reminder went off (sent at once; see `tags::SNOOZE_PREFIX`).
     Wake,
+    /// The messages' conversations as chats (#131), or not: `tags::CHAT` on (off) their
+    /// messages in the Inbox.
+    Chat { on: bool },
     /// A bookkeeping keyword (not a tag) on or off.
     #[serde(skip)]
     SetKeyword { keyword: String, on: bool },
@@ -74,13 +77,14 @@ impl Action {
                 | Action::MarkReplied
                 | Action::MarkForwarded
                 | Action::Wake
+                | Action::Chat { .. }
                 | Action::SetKeyword { .. }
         )
     }
 
     /// It needs a server that keeps keywords we make up (`Account::keywords`).
     pub fn needs_keywords(&self) -> bool {
-        matches!(self, Action::Tag { on: true, .. } | Action::Snooze { .. })
+        matches!(self, Action::Tag { on: true, .. } | Action::Snooze { .. } | Action::Chat { on: true })
     }
 }
 
@@ -160,9 +164,55 @@ fn plan_wake(store: &Store, account_id: i64, gmail: bool, ids: &[i64], context: 
     }
     parts.push(plan_basic(store, account_id, gmail, Action::Unread, ids, context)?);
     if !away.is_empty() && inbox.id != context {
-        parts.push(plan_basic(store, account_id, gmail, Action::Move { target_folder_id: inbox.id }, &away, context)?);
+        let back = plan_basic(store, account_id, gmail, Action::Move { target_folder_id: inbox.id }, &away, context)?;
+        parts.push(joining_chats(store, account_id, gmail, back, &away, context)?);
     }
     Ok(merge(parts, 0))
+}
+
+/// A chat or not (#131): `tags::CHAT` on the Inbox messages of the conversations of `ids`
+/// that haven't it (on), or off those that have.
+fn plan_chat(store: &Store, account_id: i64, gmail: bool, on: bool, ids: &[i64], context: i64) -> Result<Planned> {
+    let folders = store.folders(account_id)?;
+    let inbox = find_role(&folders, FolderRole::Inbox, gmail).ok_or_else(|| anyhow!("This account has no Inbox."))?;
+    let mut threads: Vec<i64> = ids.iter().map(|&id| Ok(store.message_thread_id(id)?.unwrap_or(id))).collect::<Result<_>>()?;
+    threads.sort_unstable();
+    threads.dedup();
+    let mut targets = Vec::new();
+    for t in threads {
+        targets.extend(store.thread_chat_marks(inbox.id, t)?.into_iter().filter(|&(_, chat)| chat != on).map(|(id, _)| id));
+    }
+    if targets.is_empty() {
+        if on && !ids.iter().any(|&id| store.message_folder_ids(id).map(|f| f.contains(&inbox.id)).unwrap_or(false)) {
+            bail!("Only a conversation with mail in the Inbox can be a chat: it's made of its Inbox messages.");
+        }
+        return Ok(merge(vec![], UNDO_WINDOW_MS));
+    }
+    plan_basic(store, account_id, gmail, Action::SetKeyword { keyword: crate::tags::CHAT.into(), on }, &targets, context)
+}
+
+/// Mail going back to the Inbox (`back`) into a conversation that's a chat there joins it
+/// (#131): `tags::CHAT` first, so on servers where keywords belong to a folder's copy it moves
+/// along.
+fn joining_chats(store: &Store, account_id: i64, gmail: bool, back: Planned, ids: &[i64], context: i64) -> Result<Planned> {
+    let folders = store.folders(account_id)?;
+    let Some(inbox) = find_role(&folders, FolderRole::Inbox, gmail) else { return Ok(back) };
+    let mut joining = Vec::new();
+    for &id in ids {
+        let thread = store.message_thread_id(id)?.unwrap_or(id);
+        let marks = store.thread_chat_marks(inbox.id, thread)?;
+        let chat = marks.iter().any(|&(other, on)| on && other != id);
+        let has = crate::tags::parse(&store.message_keywords(id)?).iter().any(|k| k == crate::tags::CHAT);
+        if chat && !has {
+            joining.push(id);
+        }
+    }
+    if joining.is_empty() {
+        return Ok(back);
+    }
+    let delay = back.delay_ms;
+    let on = plan_basic(store, account_id, gmail, Action::SetKeyword { keyword: crate::tags::CHAT.into(), on: true }, &joining, context)?;
+    Ok(merge(vec![on, back], delay))
 }
 
 /// Archive, delete, move: a message whose snooze went off loses `$woke-` on the way out (it
@@ -178,10 +228,21 @@ fn plan_leaving(store: &Store, account_id: i64, gmail: bool, action: Action, ids
             .any(|f| f.id == *target_folder_id && matches!(f.role, Some(FolderRole::Trash | FolderRole::Junk))),
         _ => false,
     };
+    let into_inbox = match &action {
+        Action::Move { target_folder_id } => store.folders(account_id)?.iter().any(|f| f.id == *target_folder_id && f.role == Some(FolderRole::Inbox)),
+        _ => false,
+    };
     let moved = plan_basic(store, account_id, gmail, action, ids, context)?;
+    if into_inbox {
+        return joining_chats(store, account_id, gmail, moved, ids, context);
+    }
     let mut off = Vec::new();
     for &id in ids {
         off.extend(snooze_keywords(store, id, |k| !binned && crate::tags::snooze_time(k).is_some())?.into_iter().map(|k| (id, k)));
+        // Out of the Inbox, out of its chat (#131): an ordinary message where it goes.
+        if crate::tags::parse(&store.message_keywords(id)?).iter().any(|k| k == crate::tags::CHAT) {
+            off.push((id, crate::tags::CHAT.to_string()));
+        }
     }
     if off.is_empty() {
         return Ok(moved);
@@ -477,6 +538,11 @@ pub fn plan(
         Action::Snooze { until } => plan_snooze(store, account_id, gmail, until, message_ids, context),
         Action::Unsnooze => plan_unsnooze(store, account_id, gmail, message_ids, context),
         Action::Wake => plan_wake(store, account_id, gmail, message_ids, context),
+        Action::Chat { on } => plan_chat(store, account_id, gmail, on, message_ids, context),
+        Action::NotSpam => {
+            let back = plan_basic(store, account_id, gmail, action, message_ids, context)?;
+            joining_chats(store, account_id, gmail, back, message_ids, context)
+        }
         Action::Archive | Action::Trash | Action::Spam | Action::Move { .. } => {
             plan_leaving(store, account_id, gmail, action, message_ids, context)
         }
@@ -813,7 +879,7 @@ fn plan_basic(
                 }
             }
             // Planned above, from the actions here.
-            Action::Snooze { .. } | Action::Unsnooze | Action::Wake => unreachable!(),
+            Action::Snooze { .. } | Action::Unsnooze | Action::Wake | Action::Chat { .. } => unreachable!(),
         }
     }
 
@@ -1420,6 +1486,71 @@ mod tests {
         none_archive.store.upsert_headers(none_archive.acct, none_archive.id("INBOX"), &[rec(1, None, None, "c@x", 0)], &none).unwrap();
         let m = none_archive.store.message_ids_for_uids(none_archive.id("INBOX"), &[1]).unwrap()[0];
         assert!(plan(&none_archive.store, none_archive.acct, false, Action::Archive, &[m], none_archive.id("INBOX")).is_err());
+    }
+
+    /// A chat (#131) is a conversation's Inbox messages with `$chat`: the Inbox and its badge
+    /// leave it out, mail leaving the Inbox loses it, mail coming in (or back) gets it.
+    #[test]
+    fn a_chat_is_its_inbox_messages_with_the_chat_keyword() {
+        let env = Env::new("chat", Provider::Imap, &[lf("INBOX", Some(FolderRole::Inbox)), lf("Archive", Some(FolderRole::Archive))]);
+        let none = HashMap::new();
+        let (inbox, archive) = (env.id("INBOX"), env.id("Archive"));
+        let reply = |uid: u32, mid: &str| HeaderRecord { in_reply_to: Some("a@x".into()), refs: Some("<a@x>".into()), ..rec(uid, None, None, mid, 0) };
+        env.store.upsert_headers(env.acct, inbox, &[rec(1, None, None, "a@x", 0), reply(2, "b@x"), rec(3, None, None, "c@x", 0)], &none).unwrap();
+        let id = |uid: u32| env.store.message_ids_for_uids(inbox, &[uid]).unwrap()[0];
+        let (a, b, c) = (id(1), id(2), id(3));
+        assert_eq!(env.store.message_thread_id(b).unwrap(), env.store.message_thread_id(a).unwrap(), "one conversation");
+        env.store.set_folder_counts(inbox, 3, 3).unwrap();
+        let chat = |m: i64| crate::tags::parse(&env.store.message_keywords(m).unwrap()).iter().any(|k| k == crate::tags::CHAT);
+        let listed = |chats: Option<bool>| -> Vec<i64> {
+            let f = crate::sort::ListFilter { chats, ..Default::default() };
+            let mut v: Vec<i64> = env.store.list_messages_by(inbox, Default::default(), &f, 0, 50).unwrap().messages.into_iter().map(|m| m.id).collect();
+            v.sort();
+            v
+        };
+        let unread = || env.store.folders(env.acct).unwrap().into_iter().find(|f| f.id == inbox).unwrap().unread;
+        let flag = |folder: &str, uid: u32, on| ServerOp::Flags { folder: folder.into(), at: uid.into(), flag: "$chat".into(), on };
+
+        // On, from one of its messages: all of the conversation's in the Inbox.
+        let p = plan(&env.store, env.acct, false, Action::Chat { on: true }, &[a], inbox).unwrap();
+        assert_eq!(p.ops, vec![flag("INBOX", 1, true), flag("INBOX", 2, true)]);
+        env.store.apply_local(&p.change).unwrap();
+        assert!(chat(a) && chat(b) && !chat(c));
+        assert_eq!(listed(Some(false)), [c], "the Inbox without it");
+        assert_eq!(listed(Some(true)), [a, b], "the Chat tab");
+        assert_eq!(listed(None).len(), 3);
+        assert_eq!(unread(), 3, "a chat's mail is in the Inbox too, and counted there");
+        assert!(!crate::tags::is_tag("$chat"), "not shown as a tag");
+
+        // Archived: out of the chat first (the keyword goes before the move), then moved.
+        let p = plan(&env.store, env.acct, false, Action::Archive, &[b], inbox).unwrap();
+        assert_eq!(p.ops[0], flag("INBOX", 2, false));
+        assert!(matches!(p.ops[1], ServerOp::Move { .. }));
+        env.store.apply_local(&p.change).unwrap();
+        assert!(!chat(b));
+        // A reply comes in: the Inbox leaves it out at once; the sync's pass gives it the keyword.
+        env.store.upsert_headers(env.acct, inbox, &[reply(4, "d@x")], &none).unwrap();
+        let d = id(4);
+        assert_eq!(listed(Some(false)), [c]);
+        assert_eq!(env.store.chat_strays(inbox).unwrap(), [d]);
+        // Back to the Inbox: into its chat again, the keyword first.
+        let p = plan(&env.store, env.acct, false, Action::Move { target_folder_id: inbox }, &[b], archive).unwrap();
+        // (The archived copy's UID isn't known yet: found by Message-ID when it's sent.)
+        let first = format!("{:?}", p.ops[0]);
+        assert!(first.contains("\"$chat\"") && first.contains("on: true") && first.contains("Archive"), "{first}");
+        assert!(matches!(p.ops.last(), Some(ServerOp::Move { .. } | ServerOp::FindByMessageId { .. })), "{:?}", p.ops);
+        env.store.apply_local(&p.change).unwrap();
+        assert!(chat(b));
+
+        // Off: every one of its Inbox messages that has it.
+        let p = plan(&env.store, env.acct, false, Action::Chat { on: false }, &[b], inbox).unwrap();
+        env.store.apply_local(&p.change).unwrap();
+        assert!(!chat(a) && !chat(b));
+        assert_eq!(listed(Some(true)), Vec::<i64>::new());
+        // Only mail in the Inbox makes a chat.
+        let p = plan(&env.store, env.acct, false, Action::Archive, &[c], inbox).unwrap();
+        env.store.apply_local(&p.change).unwrap();
+        assert!(plan(&env.store, env.acct, false, Action::Chat { on: true }, &[c], archive).is_err());
     }
 
     #[test]

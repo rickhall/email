@@ -320,6 +320,8 @@ export const api = {
   showLog: (): Promise<void> => call('show_log', undefined),
   messageInFolder: (id: number, folderId: number | null): Promise<boolean> =>
     call('message_in_folder', { id, folderId }),
+  /** A picture attachment as a data: URL (PNG, JPEG, GIF, WebP up to 15 MB), else null: the chat's. */
+  pictureAttachment: (messageId: number, index: number): Promise<string | null> => call('picture_attachment', { messageId, index }),
   openAttachment: (messageId: number, index: number): Promise<void> =>
     call('open_attachment', { messageId, index }),
   /** Which attachments (their `index`) have one of `words` (lowercase, no accents) in their text. */

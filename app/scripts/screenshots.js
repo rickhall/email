@@ -377,6 +377,17 @@ const SCENES = [
       await shot(page);
     },
   },
+  {
+    // A conversation as a chat (#131), in the Chat tab: bubbles with only what's new, a box at the bottom.
+    name: 'chat',
+    async run({ page, shot }) {
+      await openRow(page, '.row:has-text("Following up on our call")');
+      await page.click('.chat-toggle');
+      await page.waitForSelector('.chats-pane .chat-bubble .chat-text');
+      await page.waitForTimeout(500);
+      await shot(page);
+    },
+  },
 ];
 
 // ------------------------------------------------------------- harness

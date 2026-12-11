@@ -4476,6 +4476,316 @@ describe('sender check', () => {
   });
 });
 
+describe('chat view', () => {
+  // A conversation as a chat (#131): the Chat button in a conversation's header (and the
+  // single-message reader's) shows it in the Chat tab too, as bubbles with only what's new and a
+  // box at the bottom that replies. It stays in the Inbox.
+  const bubbles = (page) => page.locator('.chat-bubble');
+  /** Opens "Following up on our call" (a conversation with the user's own reply in it) as a chat. */
+  const openChat = async (page, where) => {
+    await page.locator('.folder-layer .row', { hasText: 'Following up on our call' }).first().click();
+    await page.locator(`${where} .chat-toggle:not([disabled])`).click();
+    await page.locator('.chats-pane .chat-bubble .chat-text').first().waitFor();
+  };
+  const tab = (page, name) => page.locator(`.sidebar-top-btns button[aria-label="${name}"]`);
+
+  test('Chat: in the Chat tab and still in the Inbox, each message only what\'s new; View message and back; End chat', async () => {
+    const { page, errors, close } = await open({ threaded: true });
+    try {
+      const row = page.locator('.folder-layer .row', { hasText: 'Following up on our call' });
+      await openChat(page, '.conv-head');
+      await page.locator('.chats-row.on').waitFor();
+      assert.ok((await bubbles(page).count()) >= 2);
+      assert.ok((await page.locator('.chat-row.mine .chat-bubble').count()) >= 1, 'the user\'s own, from Sent');
+      assert.ok((await page.locator('.chat-row:not(.mine) .chat-bubble').count()) >= 1, 'the other side\'s');
+      // No quote of the earlier messages; the whole message a click away.
+      const texts = await page.locator('.chat-text').allTextContents();
+      assert.ok(texts.every((x) => !/wrote:\s*$/m.test(x) && !/^>/m.test(x)), texts.join(' | '));
+      const more = page.locator('.chat-more:not(.chat-view-msg)').first();
+      await more.click();
+      assert.equal((await more.textContent()).trim(), 'Show less');
+      // Still in the Inbox, its unread mail counted there.
+      await tab(page, 'Mail').click();
+      await row.first().waitFor();
+      // A notification for one of its messages opens it in the Inbox, as any other. (The mock
+      // keeps the ids of the messages with the chat keyword.)
+      assert.ok(await page.evaluate(() => window.__clickNotification(JSON.parse(localStorage.getItem('mock.chats'))[0])));
+      await page.locator('.folder-layer .row.selected', { hasText: 'Following up on our call' }).waitFor();
+      // View message: in the reader, and back to the chat.
+      await tab(page, 'Chats').click();
+      await page.locator('.chat-row:not(.mine) .chat-view-msg').first().click();
+      const back = page.locator('.conv-head .chat-toggle', { hasText: 'Back to chat' });
+      await back.waitFor();
+      await row.first().waitFor({ timeout: 5000 });
+      await back.click();
+      await page.locator('.chats-pane .chat-bubble').first().waitFor();
+      // Kept by the server (the keyword): still a chat after a reload.
+      await page.reload();
+      await row.first().waitFor();
+      await tab(page, 'Chats').click();
+      await page.locator('.chats-row').first().waitFor();
+      // End chat: ordinary mail again, still in the Inbox.
+      await page.locator('.chats-end').click();
+      await page.locator('.toast', { hasText: 'Chat ended' }).waitFor();
+      await page.locator('.chats-empty').waitFor();
+      await tab(page, 'Mail').click();
+      await row.first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  /** How far the chat's scroller is from its bottom (px). */
+  const fromBottom = (page) =>
+    page.locator('.chats-pane .chat-scroll').evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
+
+  test('Cmd/Ctrl+Shift+C and the menu open the Chat tab and go back; it shows at the bottom and is kept', async () => {
+    // (`&mac`: the menu's events, as the macOS build sends them. It makes the app macOS's too, so
+    // the key is ⌘⇧C whatever runs the test: Meta, not ControlOrMeta, which is Ctrl on Linux.)
+    const { page, errors, close } = await open({ threaded: true, query: '&mac' });
+    try {
+      // Every frame: a chat drawn with a bubble still without its words (filling in one by one).
+      await page.evaluate(() => {
+        const look = () => {
+          const shown = document.querySelector('.chats-pane .chat-scroll:not(.chat-waiting)');
+          if (shown && [...shown.querySelectorAll('.chat-bubble')].some((b) => !b.querySelector('.chat-text'))) window.__halfDrawn = true;
+          requestAnimationFrame(look);
+        };
+        look();
+      });
+      await openChat(page, '.conv-head');
+      assert.ok(!(await page.evaluate(() => window.__halfDrawn)), 'not drawn bubble by bubble');
+      // Shown once its bubbles have their words, already at the bottom.
+      await page.locator('.chats-pane .chat-scroll:not(.chat-waiting)').waitFor();
+      assert.ok((await fromBottom(page)) < 2, 'at the bottom when it shows');
+      // Kept: back to it, the same view (not loaded again bubble by bubble).
+      await page.locator('.chats-pane .chat-scroll').evaluate((e) => (e.dataset.mark = 'kept'));
+      await page.keyboard.press('Meta+Shift+C');
+      await page.locator('.contacts-layer.layer-away').waitFor({ state: 'attached' });
+      await page.locator('.folder-layer .row').first().waitFor();
+      await page.keyboard.press('Meta+Shift+C');
+      await page.locator('.chats-pane .chat-scroll[data-mark="kept"]').waitFor();
+      // The menu's item too.
+      await page.evaluate(() => window.__menu('chats'));
+      await page.locator('.contacts-layer.layer-away').waitFor({ state: 'attached' });
+      await page.evaluate(() => window.__menu('chats'));
+      await page.locator('.contacts-layer:not(.layer-away) .chats-pane').waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('kept at the bottom through reloads and the view\'s own moves; the user scrolling up stops it', async () => {
+    const { page, errors, close } = await open({ threaded: true });
+    try {
+      await openChat(page, '.conv-head');
+      await page.locator('.chats-pane .chat-scroll:not(.chat-waiting)').waitFor();
+      const grow = (px) =>
+        page.locator('.chats-pane .chat-bubble').last().evaluate((b, h) => {
+          const d = document.createElement('div');
+          d.style.height = `${h}px`;
+          b.append(d);
+        }, px);
+      // The conversation loaded again (a message marked read, sync): the same bubbles, not made again.
+      await page.locator('.chats-pane .chat-bubble').first().evaluate((b) => (b.dataset.mark = 'kept'));
+      const id = await page.evaluate(() => JSON.parse(localStorage.getItem('mock.chats'))[0]);
+      assert.ok(await page.evaluate((x) => window.__setSender(x), id));
+      await page.waitForTimeout(500);
+      assert.equal(await page.locator('.chats-pane .chat-bubble[data-mark="kept"]').count(), 1, 'the bubbles kept');
+      // The view's own move up (not the user's): still kept at the bottom as a bubble grows.
+      await grow(600);
+      await page.waitForFunction(() => {
+        const e = document.querySelector('.chats-pane .chat-scroll');
+        return e.scrollHeight - e.scrollTop - e.clientHeight < 2;
+      });
+      await page.locator('.chats-pane .chat-scroll').evaluate((e) => (e.scrollTop -= 200));
+      await page.waitForTimeout(100);
+      await grow(300);
+      await page.waitForTimeout(300);
+      assert.ok((await fromBottom(page)) < 2, `at the bottom: ${await fromBottom(page)} px above it`);
+      // The user scrolling up: left where they are.
+      await page.locator('.chats-pane .chat-scroll').hover();
+      await page.mouse.wheel(0, -400);
+      await page.waitForTimeout(300);
+      await grow(300);
+      await page.waitForTimeout(300);
+      assert.ok((await fromBottom(page)) > 300, 'left where the user scrolled to');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('the user is the chat\'s account: mail from their other account is the other side', async () => {
+    const { page, errors, close } = await open({ threaded: true });
+    try {
+      await openChat(page, '.conv-head');
+      const id = await page.evaluate(() => JSON.parse(localStorage.getItem('mock.chats'))[0]);
+      const others = page.locator('.chats-pane .chat-row:not(.mine)');
+      const before = await others.count();
+      // From the user's other account (john@example.org): still the other side, and answered.
+      assert.ok(await page.evaluate((x) => window.__setSender(x, 'John Doe', 'john@example.org'), id));
+      await page.waitForTimeout(400);
+      assert.equal(await others.count(), before, 'the other account is the other side');
+      assert.match(await page.locator('.chat-input').getAttribute('placeholder'), /^Message \S/);
+      // From the chat's own account (john.doe@example.com): the user's.
+      assert.ok(await page.evaluate((x) => window.__setSender(x, 'John Doe', 'john.doe@example.com'), id));
+      await page.waitForFunction((n) => document.querySelectorAll('.chats-pane .chat-row:not(.mine)').length === n - 1, before);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('its times follow the system\'s clock: 24-hour, no am/pm', async () => {
+    const { page, errors, close } = await open({ threaded: true, init: () => (window.__MAIL_HOUR_CYCLE__ = 'h23') });
+    try {
+      await openChat(page, '.conv-head');
+      const times = await page.locator('.chats-pane .chat-time').allTextContents();
+      assert.ok(times.length > 0 && times.every((x) => /^\d\d?:\d\d$/.test(x.trim())), times.join(', '));
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a signature\'s picture isn\'t in the bubble; one above it is', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const got = await page.evaluate(async () => {
+        const { htmlPictures } = await import('/src/lib/chat.ts');
+        const pic = (n) => `data:image/png;base64,${n}`;
+        // A picture, then the signature (its text cut from the bubble) with a logo.
+        const html = `<div>Here's the photo</div><div><img src="${pic('A')}" width="400"></div>
+          <div>Jane Doe<br>Example Corp<br><img src="${pic('LOGO')}" width="120"></div>`;
+        return {
+          cut: htmlPictures(html, false, "Here's the photo"),
+          whole: htmlPictures(html, false),
+          // Gmail's marked signature, whatever is kept.
+          gmail: htmlPictures(`<div>Hi</div><div class="gmail_signature"><img src="${pic('G')}"></div>`, false, 'Hi'),
+        };
+      });
+      assert.deepEqual(got.cut, ['data:image/png;base64,A']);
+      assert.deepEqual(got.whole, ['data:image/png;base64,A', 'data:image/png;base64,LOGO']);
+      assert.deepEqual(got.gmail, []);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('from the single-message reader too; the box replies to the other side, a pasted picture with it', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await openChat(page, '.reader');
+      assert.ok((await page.locator('.chat-row.mine').count()) >= 1, 'the whole conversation, the user\'s reply too');
+      const box = page.locator('.chat-input');
+      assert.match(await box.getAttribute('placeholder'), /^Message \S/);
+      const mine = await page.locator('.chat-row.mine').count();
+      // Shift+Enter is a new line; Enter sends.
+      await box.fill('On my way');
+      await box.press('Shift+Enter');
+      await box.type('Ten minutes');
+      await box.press('Enter');
+      await page.waitForFunction(() => Object.keys(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).length > 0);
+      assert.equal(await box.inputValue(), '', 'emptied');
+      const queued = await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')));
+      // A chat's reply goes at once by default: no wait, no "Sending…" with Undo.
+      assert.ok(queued[queued.length - 1].sendAt <= Date.now() + 500, 'sent at once');
+      assert.equal(await page.locator('.toast', { hasText: 'Sending…' }).count(), 0);
+      const sent = queued.map((x) => x.draft);
+      const last = sent[sent.length - 1];
+      assert.match(last.html, /<p>On my way<br>Ten minutes<\/p>/);
+      assert.equal(last.mode, 'reply');
+      assert.ok(last.replyingTo != null && last.quoteHtml, 'a reply, with the quote under it for other mail programs');
+      // It shows in the chat, on the right (the demo's copy has words of its own).
+      await page.waitForFunction((n) => document.querySelectorAll('.chat-row.mine').length > n, mine);
+      // A picture pasted into the box: a thumbnail, then sent in the message.
+      await box.focus();
+      await page.evaluate(async () => {
+        const c = document.createElement('canvas');
+        c.width = 40;
+        c.height = 30;
+        c.getContext('2d').fillRect(0, 0, 40, 30);
+        const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+        const dt = new DataTransfer();
+        dt.items.add(new File([blob], 'shot.png', { type: 'image/png' }));
+        document.querySelector('.chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      await page.locator('.chat-pending-pic img').waitFor();
+      await box.press('Enter');
+      await page.locator('.chat-pending-pic').waitFor({ state: 'detached' });
+      const html = await page.evaluate(() => {
+        const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.html);
+        return all[all.length - 1];
+      });
+      assert.match(html, /^<p><img src="data:image\/png;base64,[^"]+" width="40" height="30"><\/p>$/);
+      // Its own Undo, in Settings › General › Sending: 10 seconds, and "Sending…" with Undo.
+      await box.blur();
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'General' }).click();
+      await page.locator('.st-chat-undo-send').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+      assert.equal((await page.locator('.st-chat-undo-send').textContent()).trim(), 'Off: sent at once');
+      assert.equal((await page.locator('.st-undo-send').textContent()).trim(), '10 seconds', "mail's own stays");
+      await choose(page.locator('.st-chat-undo-send'), '10 seconds');
+      await page.keyboard.press('Escape');
+      await box.fill('One more thing');
+      await box.press('Enter');
+      await page.locator('.toast', { hasText: 'Sending…' }).getByRole('button', { name: 'Undo' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a message\'s attached pictures show in its bubble', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      // (The demo's attachments are random: the first message with a picture, in the Inbox, which a
+      // chat is made of.)
+      await page.fill('.search-field input', 'has:attachment');
+      await page.waitForSelector('.search-layer .row');
+      const menu = await searchOptions(page);
+      await menu.getByRole('menuitemradio', { name: 'Inbox' }).click();
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(400);
+      const results = page.locator('.search-layer .row');
+      let found = false;
+      for (let i = 0; i < (await results.count()) && !found; i++) {
+        await results.nth(i).click();
+        found = await page
+          .locator('.reader', { hasText: /\.(jpe?g|png|gif|webp)\b/i })
+          .waitFor({ timeout: 1000 })
+          .then(() => true, () => false);
+      }
+      assert.ok(found, 'a picture in the Inbox');
+      await page.locator('.reader .chat-toggle:not([disabled])').click();
+      found = await page.locator('.chats-pane .chat-pic.file').first().waitFor().then(() => true, () => false);
+      assert.ok(found, 'a picture in a bubble');
+      const pic = page.locator('.chat-pic.file').first();
+      assert.match(await pic.getAttribute('src'), /^data:image\//);
+      assert.match(await pic.getAttribute('title'), /\.(jpe?g|png|gif|webp)$/i);
+      // Still at the bottom when a bubble grows after it's shown, as a picture from the web
+      // loading late does (the demo's are in at once).
+      await page.locator('.chats-pane .chat-scroll:not(.chat-waiting)').waitFor();
+      await page.waitForTimeout(300);
+      await page.locator('.chats-pane .chat-bubble').last().evaluate((b) => {
+        const late = document.createElement('div');
+        late.style.height = '400px';
+        b.append(late);
+      });
+      await page.waitForTimeout(300);
+      assert.ok((await fromBottom(page)) < 2, `at the bottom: ${await fromBottom(page)} px above it`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('unsubscribe', () => {
   // `?newsletters` (src/mock.ts): Example Weekly (one-click and a mailto:, 4 messages, 1 read),
   // the Garden Club (a mailto: only) and Example Deals (its page only, no List-Id).

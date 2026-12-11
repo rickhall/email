@@ -72,11 +72,21 @@ pub struct ListFilter {
     /// A search of every folder: leave out mail that's only in Trash or Spam (the page counts
     /// it, `MessagePage::hidden_trash`). Not a folder's: one shows all of its own.
     pub hide_trash: bool,
+    /// The Inbox's chats (#131), every conversation one of whose messages here has `tags::CHAT`
+    /// (so a reply that has just come in goes with its chat at once): Some(true) shows only them
+    /// (the Chat tab), Some(false) leaves them out (the Inbox itself shows them too, so mail is
+    /// never only in the Chat tab). Not for a search (it has no folder's entries to look at).
+    pub chats: Option<bool>,
 }
+
+/// Messages (`e`, entries of a folder; `m`, their messages) in a conversation that's a chat
+/// in that folder: one of its messages there has `tags::CHAT`.
+pub const IN_CHAT: &str = "(m.keywords LIKE '% $chat %' OR EXISTS (SELECT 1 FROM entries ce JOIN messages cm ON cm.id = ce.message_id
+     WHERE ce.folder_id = e.folder_id AND ce.thread_id = e.thread_id AND cm.keywords LIKE '% $chat %'))";
 
 impl ListFilter {
     pub fn is_all(&self) -> bool {
-        self.read.is_none() && !self.flagged && !self.attachments
+        self.read.is_none() && !self.flagged && !self.attachments && self.chats.is_none()
     }
 
     /// SQL condition on `m` (messages) and `e` (entries): "" for all, else " AND (…)". The
@@ -90,6 +100,15 @@ impl ListFilter {
         if self.is_all() {
             return String::new();
         }
+        let ids = self.keep.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let chats = match self.chats {
+            _ if col == "m.id" => String::new(),
+            // (A chat's message opened from the Chat tab, "View message": shown while it's read.)
+            Some(false) if !ids.is_empty() => format!(" AND (NOT {IN_CHAT} OR {col} IN ({ids}))"),
+            Some(false) => format!(" AND NOT {IN_CHAT}"),
+            Some(true) => format!(" AND {IN_CHAT}"),
+            None => String::new(),
+        };
         let mut c: Vec<&str> = Vec::new();
         match self.read {
             Some(false) => c.push("(m.flags & 1) = 0"),
@@ -102,12 +121,14 @@ impl ListFilter {
         if self.attachments {
             c.push("m.has_attachments != 0");
         }
+        if c.is_empty() {
+            return chats;
+        }
         let cond = c.join(" AND ");
         if self.keep.is_empty() {
-            return format!(" AND ({cond})");
+            return format!(" AND ({cond}){chats}");
         }
-        let ids = self.keep.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        format!(" AND (({cond}) OR {col} IN ({ids}))")
+        format!(" AND (({cond}) OR {col} IN ({ids})){chats}")
     }
 }
 
@@ -207,6 +228,14 @@ mod tests {
         assert_eq!(f.sql(false), " AND (((m.flags & 1) = 0 AND m.has_attachments != 0) OR e.message_id IN (7,9))");
         assert_eq!(f.sql(true), " AND (((m.flags & 1) = 0 AND m.has_attachments != 0) OR e.thread_id IN (7,9))");
         assert_eq!(ListFilter { keep: vec![3], ..Default::default() }.sql(false), "", "keep alone doesn't filter");
+        // The Inbox's chats: left out, but for one opened from the Chat tab; never in a search.
+        let chats = ListFilter { chats: Some(false), keep: vec![3], ..Default::default() };
+        assert!(!chats.is_all());
+        assert_eq!(chats.sql(false), format!(" AND (NOT {IN_CHAT} OR e.message_id IN (3))"));
+        assert_eq!(ListFilter { chats: Some(false), ..Default::default() }.sql(false), format!(" AND NOT {IN_CHAT}"));
+        assert_eq!(ListFilter { chats: Some(true), ..Default::default() }.sql(true), format!(" AND {IN_CHAT}"));
+        assert_eq!(ListFilter { read: Some(true), ..chats.clone() }.sql(true), format!(" AND (((m.flags & 1) != 0) OR e.thread_id IN (3)) AND (NOT {IN_CHAT} OR e.thread_id IN (3))"));
+        assert_eq!(chats.sql_keeping("m.id"), "");
     }
 
     #[test]

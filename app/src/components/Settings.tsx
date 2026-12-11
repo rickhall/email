@@ -7,7 +7,7 @@ import { BrowserSignIn, SwitchToGoogle } from './AccountSignIn';
 import { pictureLevel, setPictureLevel, type PictureLevel } from '../lib/senderIcons';
 import { attachmentSearch, domainRules, httpPictures, setAttachmentSearch, setDomainRules, setHttpPictures } from '../lib/privacy';
 import { setTheme, theme, THEMES } from '../lib/theme';
-import { setUndoSeconds, undoSeconds, UNDO_SECONDS } from '../lib/compose';
+import { chatUndoSeconds, setChatUndoSeconds, setUndoSeconds, undoSeconds, UNDO_SECONDS } from '../lib/compose';
 import { pinFavorites, setPinFavorites } from '../lib/favorites';
 import { SendSettings } from './SettingsImport';
 import { accountLogo, logoFromFile, setAccountLogo } from '../lib/accountLogos';
@@ -1397,6 +1397,18 @@ function GeneralSection() {
               class="st-undo-send"
             />
             <span class="st-muted st-field-note">{t('settings.general.undoNote')}</span>
+          </div>
+        </Field>
+        <Field label={t('settings.general.chatUndoSend')}>
+          <div class="st-stack">
+            <Select
+              value={chatUndoSeconds()}
+              options={UNDO_OPTIONS}
+              onChange={setChatUndoSeconds}
+              label={t('settings.general.chatUndoSend')}
+              class="st-chat-undo-send"
+            />
+            <span class="st-muted st-field-note">{t('settings.general.chatUndoNote')}</span>
           </div>
         </Field>
       </SettingsGroup>

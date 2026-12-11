@@ -244,6 +244,8 @@ export const en = {
       undoOff: 'Off: sent at once',
       undoSeconds: '{n} seconds',
       undoNote: 'How long a sent message waits before it goes out, so Undo can take it back.',
+      chatUndoSend: 'Undo, in a chat',
+      chatUndoNote: 'The same for what you write in a conversation shown as a chat.',
       emailLinks: 'Email links',
       defaultApp: 'Default mail app',
       inSystemSettings: 'Set it in your system’s settings.',
@@ -293,6 +295,7 @@ export const en = {
     contacts: 'Contacts',
     mail: 'Mail',
     addressBook: 'Address book',
+    chats: 'Chats',
     collapse: 'Collapse sidebar',
     keepOpen: 'Keep sidebar open',
     favorites: 'Favorites',
@@ -875,6 +878,7 @@ export const en = {
     threaded: 'Group by conversation',
     sender: 'Messages from this sender (side panel)',
     contacts: 'Address book',
+    chats: 'Chats',
     source: 'Message source',
     scope: 'Conversations: this folder / all mail',
     checkMail: 'Check for new mail',
@@ -1093,6 +1097,30 @@ export const en = {
     anotherFolder: 'another folder',
     /** Folders named in a row: "Archive, Sent and Trash". */
     andLast: '{list} and {last}',
+  },
+  chatView: {
+    /** The conversation header's switch between the messages and the chat (#131). */
+    toggle: 'Chat',
+    showAsChat: 'Show as a chat, in the Chat tab; it stays in the Inbox',
+    backToChat: 'Back to chat',
+    /** In the box at the bottom: {name} is who it answers. */
+    placeholder: 'Message {name}',
+    send: 'Send',
+    /** Under a bubble something was left out of: the quote, a sign-off. */
+    showAll: 'Show the whole message',
+    showLess: 'Show less',
+    removePicture: 'Remove the picture',
+    /** Under a bubble: the whole message, in the reader. */
+    viewMessage: 'View message',
+  },
+  chats: {
+    /** The Chat tab (#131): every account's chats. */
+    title: 'Chats',
+    empty: 'No chats yet. Open a conversation in your Inbox and choose Chat: it shows here too, and stays in the Inbox.',
+    none: 'Choose a chat.',
+    end: 'End chat',
+    endTitle: 'Show it only as mail again; it stays in the Inbox',
+    ended: 'Chat ended',
   },
   /** The strip with the sender at the top of a message, once its header has scrolled away. */
   whoStrip: {

@@ -30,6 +30,7 @@ import {
   setSenderPane,
   mainView,
   setMainView,
+  toggleChats,
   setViewSort,
   searchFilter,
   searchSortNow,
@@ -64,6 +65,7 @@ import { ConversationReader } from './components/Conversation';
 import { Resizer } from './components/Resizer';
 import { SenderPane } from './components/SenderPane';
 import { ContactsView } from './components/ContactsView';
+import { ChatsView } from './components/ChatView';
 import { CompactHost } from './components/Compact';
 import { GraphOfferHost, offerGraph } from './components/GraphOffer';
 import { AddAccountModal, Onboarding } from './components/AddAccount';
@@ -82,6 +84,9 @@ const LIST = { min: 300, max: 760, def: 400 };
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 export function App() {
+  /** The Chat tab, once opened: kept (hidden) from then on. */
+  const [chatsOpened, setChatsOpened] = createSignal(false);
+  createEffect(() => mainView() === 'chats' && setChatsOpened(true));
   const [sidebarW, setSidebarW] = createSignal(clamp(loadPref('ui.sidebarWidth', SIDEBAR.def), SIDEBAR.min, SIDEBAR.max));
   const [listW, setListW] = createSignal(clamp(loadPref('ui.listWidth', LIST.def), LIST.min, LIST.max));
   let readerEl: HTMLElement | undefined;
@@ -133,6 +138,7 @@ export function App() {
           goto: ready ? openFolderSwitcher : undefined,
           sender: ready ? () => setSenderPane(!senderPane()) : undefined,
           contacts: ready ? () => setMainView(mainView() === 'contacts' ? 'mail' : 'contacts') : undefined,
+          chats: ready ? toggleChats : undefined,
           source: ready ? () => openSource(readerMessageId() ?? selectedMessageId() ?? selectedThread()?.latestMessageId) : undefined,
           'mark-all-read': ready
             ? () => {
@@ -205,6 +211,9 @@ export function App() {
           break;
         case 'address-book':
           if ((accounts()?.length ?? 0) > 0) setMainView(mainView() === 'contacts' ? 'mail' : 'contacts');
+          break;
+        case 'chats':
+          if ((accounts()?.length ?? 0) > 0) toggleChats();
           break;
         case 'toggle-scope':
           setConversationScope(conversationScope() === 'all' ? 'folder' : 'all');
@@ -408,6 +417,13 @@ export function App() {
           <Show when={mainView() === 'contacts'}>
             <div class="contacts-layer">
               <ContactsView />
+            </div>
+          </Show>
+          {/* Kept once opened, out of sight behind the mail: back to it, it's as it was, not
+              loaded again piece by piece. */}
+          <Show when={chatsOpened()}>
+            <div class="contacts-layer" classList={{ 'layer-away': mainView() !== 'chats' }}>
+              <ChatsView />
             </div>
           </Show>
           <ViewMenuPopover />

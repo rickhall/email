@@ -5,8 +5,8 @@ import { hint } from '../lib/shortcuts';
 import type { Account, Folder } from '../api';
 import { flyout, setFlyout, toggleSidebar } from '../lib/layout';
 import { DRAG } from '../lib/platform';
-import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle, mutedAccount } from '../state';
-import { BellOffIcon, FoldersIcon, PeopleIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
+import { accountMark, accounts, folderById, foldersByAccount, mainView, toggleChats, selectedFolderId, selectFolder, setMainView, accountName, accountTitle, mutedAccount } from '../state';
+import { BellOffIcon, ChatIcon, FoldersIcon, PeopleIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
 import { favorites, openSavedSearch, openSavedSearchId, pinFavorites, savedSearchCount, savedSearchWhere, tagOf, type SavedSearch } from '../lib/favorites';
 import { tagInfo } from '../lib/tags';
 import { SavedSearchIcon } from './SaveSearch';
@@ -170,6 +170,16 @@ export function Rail() {
           onClick={() => setMainView(mainView() === 'contacts' ? 'mail' : 'contacts')}
         >
           <PeopleIcon size={17} />
+        </button>
+        <button
+          class="rail-btn"
+          classList={{ on: mainView() === 'chats' }}
+          title={t('sidebar.chats')}
+          aria-label={t('sidebar.chats')}
+          aria-pressed={mainView() === 'chats'}
+          onClick={toggleChats}
+        >
+          <ChatIcon size={17} />
         </button>
       </div>
       <div class="rail-scroll">
