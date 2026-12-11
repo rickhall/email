@@ -502,6 +502,25 @@ describe('compose', () => {
     }
   });
 
+  test('the toolbar draws its buttons in one style: the link and the marker are line icons, not emoji', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('c');
+      const w = await popup;
+      w.on('pageerror', (e) => errors.push(e.message));
+      await w.locator('.cmp-editor .ProseMirror').waitFor();
+      for (const name of ['Link', 'Highlight']) {
+        const b = w.getByRole('button', { name, exact: true });
+        assert.equal(await b.locator('svg').count(), 1, `${name}: an icon`);
+        assert.doesNotMatch(await b.innerText(), /\p{Extended_Pictographic}/u, `${name}: no emoji`);
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('pasted text keeps its formatting and colors, but none too light to read on white; code from an editor stays code', async () => {
     const { page, errors, context, close } = await open({ threaded: false });
     try {

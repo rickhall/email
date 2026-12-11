@@ -1,5 +1,6 @@
 import { Select } from './Select';
 import { createEffect, createSelector, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import type { JSX } from 'solid-js';
 import { Editor, Extension } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -38,7 +39,7 @@ import { GMAIL_LIMIT } from '../lib/compose';
 import { MOD } from '../lib/shortcuts';
 import { DRAG, platform } from '../lib/platform';
 import { confirmDialog } from './Actions';
-import { CloseIcon, ForwardIcon, MailIcon, PaperclipIcon, ReplyAllIcon, ReplyIcon, TrashIcon } from './Icons';
+import { CloseIcon, ForwardIcon, HighlighterIcon, LinkIcon, MailIcon, PaperclipIcon, ReplyAllIcon, ReplyIcon, TrashIcon } from './Icons';
 import { AutoHeightFrame } from './AutoHeightFrame';
 import { buildSrcdoc } from './Reader';
 import { fmtSize } from '../lib/format';
@@ -426,7 +427,7 @@ function Toolbar(props: {
     if (which === 'color') (value ? chain.setColor(value) : chain.unsetColor()).run();
     else (value ? chain.setHighlight({ color: value }) : chain.unsetHighlight()).run();
   };
-  const ColorButton = (p: { which: 'color' | 'highlight'; label: string; key?: string; glyph: string }) => (
+  const ColorButton = (p: { which: 'color' | 'highlight'; label: string; key?: string; glyph: JSX.Element }) => (
     <span class="fmt-color">
       <button
         class="fmt-btn fmt-color-btn"
@@ -486,7 +487,7 @@ function Toolbar(props: {
   };
   // Out of the Tab order (Tab from the subject goes straight to the text); the buttons stay
   // clickable and their shortcuts (⌘B…) work in the text.
-  const B = (p: { label: string; key: string; name?: string; onClick: () => void; children: string }) => (
+  const B = (p: { label: string; key: string; name?: string; onClick: () => void; children: JSX.Element }) => (
     <button
       class="fmt-btn"
       tabIndex={-1}
@@ -540,9 +541,9 @@ function Toolbar(props: {
           {'U'}
         </B>
         <ColorButton which="color" label={t('composer.toolbar.textColor')} glyph="A" />
-        <ColorButton which="highlight" label={t('composer.toolbar.highlight')} key={keyText('H', { shift: true })} glyph="🖍" />
+        <ColorButton which="highlight" label={t('composer.toolbar.highlight')} key={keyText('H', { shift: true })} glyph={<HighlighterIcon size={15} />} />
         <B label={t('composer.toolbar.link')} key={keyText('K')} name="link" onClick={openLink}>
-          🔗
+          <LinkIcon size={15} />
         </B>
         <B label={t('composer.toolbar.code')} key={keyText('E')} name="code" onClick={run((e) => e.chain().focus().toggleCode().run())}>
           {'</>'}

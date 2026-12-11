@@ -317,6 +317,18 @@ export const SlidersIcon = (p: P) => (
   </Svg>
 );
 
+// The composer's toolbar: line icons, as the paperclip, where an emoji would draw bigger and
+// in color than the letters beside it.
+export const LinkIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M6.5 9.5 9.5 6.5M7.2 4.3l.9-.9a2.8 2.8 0 0 1 4 4l-.9.9M8.8 11.7l-.9.9a2.8 2.8 0 0 1-4-4l.9-.9" />
+  </Svg>
+);
+export const HighlighterIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M10 2.5 13 5.5 7.5 11H5V8.5ZM5 11l-2 2" />
+  </Svg>
+);
 export function RoleIcon(props: { role: FolderRole } & P) {
   switch (props.role) {
     case 'inbox':
