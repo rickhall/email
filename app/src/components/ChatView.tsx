@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMo
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type FileInfo, type FolderRole, type MessageSummary } from '../api';
 import { createMessageBody } from '../lib/body';
-import { commonTail, newText, PICTURE, pictureLine, withoutTail } from '../lib/chat';
+import { commonTail, newText, PICTURE, pictureLine, withoutSignOff, withoutTail } from '../lib/chat';
 import { GMAIL_LIMIT, sendingToast, sendReplyNow } from '../lib/compose';
 import { onFileDropOn, pickFiles } from '../lib/windows';
 import { dayLabel, fmtSize, longDate, timeOfDay } from '../lib/format';
@@ -36,12 +36,17 @@ export function setChat(threadId: number, on: boolean): void {
 
 const BLOCK = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'table', 'ul', 'ol', 'section', 'article', 'header', 'footer', 'dl', 'dt', 'dd', 'hr']);
 
+/** The containers mail programs put a signature in: Gmail's, Outlook's, Thunderbird's, and this
+ *  app's own (`lib/signatures.ts`). */
+const SIGNATURE = '.gmail_signature, [data-smartmail="gmail_signature"], #Signature, .moz-signature, [id^="ms-outlook-mobile-signature"], div.signature';
+
 /** The pictures the chat has read, by their lines' names (see `pictureLine`). */
 const pictures = new Map<string, string>();
 
 /** An HTML message's text: paragraphs apart (a blank line), line breaks and other blocks as
  *  lines, quotes (<blockquote>) as "> " lines, an inline picture (one the message carries, as a
- *  data: URL) as a line naming it, styles left out. Outlook writes each
+ *  data: URL) as a line naming it, a signature's container under a "-- " line (where `newText`
+ *  cuts, the whole message keeping it), styles left out. Outlook writes each
  *  line as a paragraph of its own (`MsoNormal`, no margin), with an empty one between
  *  paragraphs: those are lines. */
 function htmlText(html: string): string {
@@ -64,6 +69,8 @@ function htmlText(html: string): string {
             pictures.set(line.match(PICTURE)![1]!, src);
             s += `\n${line}\n`;
           }
+        } else if ((c as Element).matches(SIGNATURE)) {
+          s += `\n-- \n${walk(c)}\n`;
         } else if (tag === 'blockquote') {
           const inner = walk(c).replace(/\n{3,}/g, '\n\n').trim();
           s += `\n${inner.split('\n').map((l) => `> ${l.trim()}`).join('\n')}\n`;
@@ -198,6 +205,13 @@ export function ChatView(props: {
         const text = withoutTail(s.text, tail);
         if (text !== s.text) out.set(id, { ...s, text, cut: true });
       }
+    }
+    // A signature under the writer's name and a sign-off, where it wasn't learned.
+    for (const m of props.messages) {
+      const s = out.get(m.id);
+      if (!s) continue;
+      const text = withoutSignOff(s.text, m.fromName);
+      if (text !== s.text) out.set(m.id, { ...s, text, cut: true });
     }
     return out;
   });

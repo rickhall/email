@@ -14,7 +14,7 @@ import { autoLinks, fencedParts } from '../src/lib/textParts.ts';
 import { folderLayout } from '../src/lib/folderLayout.ts';
 import { analyzePlain } from '../src/lib/quotes.ts';
 import { EMOJI, searchEmoji } from '../src/lib/emoji.ts';
-import { chatLike, commonTail, newText, PICTURE, pictureLine, withoutTail } from '../src/lib/chat.ts';
+import { chatLike, commonTail, newText, PICTURE, pictureLine, withoutSignOff, withoutTail } from '../src/lib/chat.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { devConfig, tauriArgs } from './tauri-args.js';
 import { translator } from '../src/lib/i18n.ts';
@@ -635,6 +635,22 @@ test('chat: a reply shows only what it adds, its quote found by comparing it wit
   assert.equal(newText(inline, ['Can we start early?\nAnd bring snacks?\nI need to be back by 2.\nJane']).text, '> Can we start early?\nYes, 7:30.\n> And bring snacks?\nOf course.');
   // Only a quote: the whole text rather than nothing.
   assert.equal(newText('> Are you still up for the farmers market on Saturday?', [first]).text, '> Are you still up for the farmers market on Saturday?');
+});
+
+test("chat: a signature under its writer's name and a sign-off goes, where it isn't learned", () => {
+  const signed = 'Hi John,\n\nCould you bring the tomato seeds?\n\nMed venlig hilsen\nJane Doe\nVolunteer coordinator\nPhone: +1 555 0100\nwww.example.org';
+  assert.equal(withoutSignOff(signed, 'Jane Doe'), 'Hi John,\n\nCould you bring the tomato seeds?');
+  // The first name will do, and a short line ending with a comma is a sign-off too.
+  assert.equal(withoutSignOff('See you there.\n\nThanks.\nJane', 'Jane Doe'), 'See you there.');
+  assert.equal(withoutSignOff('See you there.\nCheers,\nJane Doe', 'Jane Doe'), 'See you there.');
+  // Above the name but not a sign-off: what was written, kept.
+  assert.equal(withoutSignOff('Got it.\nSee you at 9.\nJane', 'Jane Doe'), 'Got it.\nSee you at 9.');
+  // Never the first line, nor someone else's name, nor with a long line under it (a paragraph).
+  assert.equal(withoutSignOff('Jane\nis here', 'Jane Doe'), 'Jane\nis here');
+  assert.equal(withoutSignOff('Ask him.\nRegards\nJim Doe', 'Jane Doe'), 'Ask him.\nRegards\nJim Doe');
+  const long = `Hi.\nJane\n${'word '.repeat(50)}`;
+  assert.equal(withoutSignOff(long, 'Jane Doe'), long);
+  assert.equal(withoutSignOff('Hi.\nJane', ''), 'Hi.\nJane');
 });
 
 test('chat: a sender’s signature is what all their messages end with', () => {

@@ -146,6 +146,40 @@ export function withoutTail(text: string, tail: readonly string[]): string {
   return tidy(lines.slice(0, i)) || text;
 }
 
+/** Words that close a message right above the writer's name ("Kind regards", "Thanks,",
+ *  "Venlig hilsen"…): the one place a phrase is recognized, and only next to the name. */
+const SIGN_OFF =
+  /^(?:(?:kind|best|warm|many)\s+(?:regards|wishes|thanks)|regards|best|cheers|thanks(?:\s+again)?|thank\s+you|br|mvh|vh|hilsen|venlig\s+hilsen|med\s+venlig\s+hilsen|de\s+bedste\s+hilsner|mange\s+hilsner|viele\s+grüße|mit\s+freundlichen\s+grüßen|lg|vg)[\s,.!]*$/i;
+
+/**
+ * `text` without its writer's signature, found by their name: a line near the end that is their
+ * name (or first name), and all under it (a title, addresses, phone numbers, a logo, links: up
+ * to a dozen lines), with a sign-off just above it ("Kind regards", or any short line ending
+ * with a comma). For a sender whose messages here don't all end the same way, so `commonTail`
+ * can't learn it, as a first message often doesn't. Never the first line: what's written stays.
+ */
+export function withoutSignOff(text: string, name: string | null | undefined): string {
+  const full = normLine(name ?? '');
+  const first = full.split(' ')[0] ?? '';
+  if (first.length < 2) return text;
+  const isName = (l: string) => {
+    const n = normLine(l).replace(/[,.]$/, '');
+    return n === full || n === first || (n.length >= 3 && full.startsWith(`${n} `));
+  };
+  const lines = text.split('\n');
+  const filled = lines.map((_, i) => i).filter((i) => lines[i]!.trim());
+  for (let k = Math.max(1, filled.length - 13); k < filled.length; k++) {
+    const at = filled[k]!;
+    const under = filled.slice(k + 1).map((i) => lines[i]!);
+    if (!isName(lines[at]!) || under.some((l) => l.trim().length > 200)) continue;
+    let cut = at;
+    const above = lines[filled[k - 1]!]!.trim();
+    if (k > 1 && (SIGN_OFF.test(above) || (above.length <= 30 && /,$/.test(above)))) cut = filled[k - 1]!;
+    return tidy(lines.slice(0, cut)) || text;
+  }
+  return text;
+}
+
 /** A conversation that reads like a chat, to suggest showing it as one: at least three
  *  messages, between two to four people, and no one of them doing all the talking. */
 export function chatLike(senders: readonly string[]): boolean {

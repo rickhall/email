@@ -1140,6 +1140,18 @@ export function createMockBackend(): Backend {
       { from: me, to: [jane, jim], ago: 5 * 3600, html: html(m3) + gmail(jane, 5.5 * 3600, html(m2)), text: `${m3.replace('\n\n', '\n')}\n\n${plain(jane, 5.5 * 3600, m2)}`, snippet: m3.replace('\n\n', ' ') },
       { from: jim, to: [me, jane], ago: 4.5 * 3600, html: `${html(m4)}<p><img src="${trail}" width="320" height="160" alt="The trail"></p>` + gmail(me, 5 * 3600, html(m3)), text: `${m4}\n\n${plain(me, 5 * 3600, m3)}`, snippet: m4 },
     ]);
+
+    // Signatures that aren't learned (#131): Jim's first message, with all of his under a
+    // sign-off and his name, and John's reply, with the app's own signature container.
+    const sl = 'Seed library';
+    const s1 =
+      'Hi John,\n\nThe seed library opens on Thursday. Could you bring the tomato seeds?\n\nBest regards\nJim Doe\nVolunteer coordinator, Example Garden Club\nPhone: +1 555 0100\nwww.example.org\nFacebook | Instagram';
+    const s2 = 'Sure, I’ll bring two packets.';
+    place(sl, [
+      { from: jim, to: [me], ago: 6.5 * 3600, text: s1, snippet: 'The seed library opens on Thursday.' },
+      { from: me, to: [jim], ago: 6.4 * 3600, html: `${html(s2)}<div class="signature">John Doe<br>Example Garden Club</div>` + gmail(jim, 6.5 * 3600, html(s1)), snippet: s2 },
+      { from: jim, to: [me], ago: 6.3 * 3600, text: `Perfect, thanks!\n\nJim\n\n${plain(me, 6.4 * 3600, s2)}`, snippet: 'Perfect, thanks!' },
+    ]);
     for (const f of [folders.get(inboxId), sent]) if (f) recount(f);
   }
 

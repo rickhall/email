@@ -8488,6 +8488,25 @@ describe('a conversation as a chat', () => {
     }
   });
 
+  test('signatures that aren\'t learned go: one under a sign-off and the sender\'s name, and one in a signature container', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Seed library');
+      const got = await bubbles(page);
+      assert.deepEqual(
+        got.map(([who, text]) => [who, text.replace(/\s+/g, ' ')]),
+        [
+          ['them', 'Hi John, The seed library opens on Thursday. Could you bring the tomato seeds?'],
+          ['me', 'Sure, I’ll bring two packets.'],
+          ['them', 'Perfect, thanks!'],
+        ],
+      );
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('the whole message: its button stays where it was, and in sight while it scrolls', async () => {
     const { page, errors, close } = await open({ threaded: true, query: '&chat' });
     try {
