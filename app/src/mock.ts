@@ -1028,6 +1028,241 @@ export function createMockBackend(): Backend {
     else threads.set(tid, [m]);
   }
 
+  /** Tests: a reply from Jane coming into a `?chat` sample now, its body not yet downloaded (as
+   *  new mail is, for a moment); its id. Set by `addChatSamples`. */
+  let chatArrival: ((subject: string, text: string) => number | null) | null = null;
+  /** Tests: the messages whose body was asked for (`get_message`). */
+  const bodiesRead = new Set<number>();
+  /** Tests: how long a body takes to read (the real app's can take most of a second). */
+  let bodyDelay = 6;
+
+  /** The `?chat` samples: a back-and-forth with Jane, and a plan between three. */
+  function addChatSamples(accountId: number, inboxId: number) {
+    const sent = [...folders.values()].find((f) => f.accountId === accountId && f.role === 'sent');
+    if (!sent) return;
+    const me = { name: 'John Doe', addr: 'john.doe@example.com' };
+    const jane = { name: 'Jane Doe', addr: 'jane.doe@example.com' };
+    const jim = { name: 'Jim Doe', addr: 'jim.doe@example.net' };
+    const now = Math.floor(Date.now() / 1000);
+    const day = (d: number) => new Date((now - d) * 1000).toUTCString().replace(/:\d\d GMT$/, '');
+    const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const html = (x: string) => x.split('\n\n').map((p) => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+    /** As Gmail quotes: the attribution, then the earlier message in a blockquote. */
+    const gmail = (who: { name: string; addr: string }, ago: number, earlier: string) =>
+      `<div class="gmail_quote"><div dir="ltr" class="gmail_attr">On ${day(ago)}, ${who.name} &lt;${who.addr}&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">${earlier}</blockquote></div>`;
+    /** As plain-text programs quote: "On … wrote:" and the earlier text with "> ". */
+    const plain = (who: { name: string; addr: string }, ago: number, earlier: string) =>
+      `On ${day(ago)}, ${who.name} <${who.addr}> wrote:\n` + earlier.split('\n').map((l) => (l.startsWith('>') ? `>${l}` : `> ${l}`)).join('\n');
+    /** As Outlook quotes: a rule, the header block, the earlier text as it was. */
+    const outlook = (who: { name: string; addr: string }, ago: number, subject: string, earlier: string) =>
+      `________________________________\nFrom: ${who.name} <${who.addr}>\nSent: ${day(ago)}\nTo: ${jane.name} <${jane.addr}>\nSubject: ${subject}\n\n${earlier}`;
+    type Msg = {
+      from: { name: string; addr: string };
+      ago: number;
+      html?: string;
+      text?: string;
+      snippet: string;
+      unread?: boolean;
+      attachments?: Attachment[];
+      to: { name: string; addr: string }[];
+      /** A reaction (#131) to the message at this place in the list. */
+      reaction?: [string, number];
+      /** The message it answers (its place in the list), when not the one just before it. */
+      re?: number;
+    };
+    const place = (subject: string, msgs: Msg[]) => {
+      let tid: number | null = null;
+      let prev: number | null = null;
+      const placed: number[] = [];
+      for (const x of msgs) {
+        const mine = x.from.addr === me.addr;
+        const folder = mine ? sent : folders.get(inboxId)!;
+        // What it answers: the message its reaction is to, the one named, else the one before.
+        const answers = x.reaction ? placed[x.reaction[1]] : x.re != null ? placed[x.re] : (prev ?? undefined);
+        const m: MessageSummary = {
+          id: nextMsgId++,
+          folderId: folder.id,
+          subject: prev == null ? subject : `Re: ${subject}`,
+          fromName: x.from.name,
+          fromAddr: x.from.addr,
+          date: now - x.ago,
+          snippet: x.snippet,
+          unread: !!x.unread,
+          flagged: false,
+          hasAttachments: !!x.attachments?.length,
+          hasBody: true,
+          tags: [],
+          answered: false,
+          forwarded: false,
+          sending: false,
+          sendFailed: false,
+          draftId: null,
+          to: x.to,
+          ...(x.reaction ? { reaction: x.reaction[0] } : {}),
+          repliesTo: answers ?? null,
+        };
+        placed.push(m.id);
+        meta.set(m.id, { kind: 'person', seed: m.id, accountId, attachments: x.attachments ?? [], cc: false, threadId: m.id });
+        quoteSampleFor.set(m.id, { label: 'chat', from: x.from, html: x.html, text: x.text });
+        downloaded.add(m.id);
+        byId.set(m.id, m);
+        const list = folderMsgs.get(folder.id) ?? [];
+        list.push(m);
+        list.sort((a, b) => b.date - a.date);
+        folderMsgs.set(folder.id, list);
+        if (answers != null) repliesTo.set(m.id, answers);
+        tid ??= m.id;
+        addToThread(tid, m);
+        prev = m.id;
+      }
+    };
+
+    chatArrival = (subject, text) => {
+      const tid = [...threads.entries()].find(([, l]) => l[0]?.subject === subject)?.[0];
+      const inbox = folders.get(inboxId);
+      if (tid == null || !inbox) return null;
+      const list = threads.get(tid)!;
+      const last = list[list.length - 1]!;
+      const m: MessageSummary = {
+        id: nextMsgId++,
+        folderId: inbox.id,
+        subject: `Re: ${subject}`,
+        fromName: jane.name,
+        fromAddr: jane.addr,
+        date: Math.floor(Date.now() / 1000),
+        snippet: null,
+        unread: true,
+        flagged: false,
+        hasAttachments: false,
+        hasBody: false,
+        tags: [],
+        answered: false,
+        forwarded: false,
+        sending: false,
+        sendFailed: false,
+        draftId: null,
+        to: [me],
+        repliesTo: last.id,
+      };
+      meta.set(m.id, { kind: 'person', seed: m.id, accountId, attachments: [], cc: false, threadId: tid });
+      quoteSampleFor.set(m.id, { label: 'chat', from: jane, text });
+      byId.set(m.id, m);
+      const inInbox = folderMsgs.get(inbox.id) ?? [];
+      inInbox.unshift(m);
+      folderMsgs.set(inbox.id, inInbox);
+      repliesTo.set(m.id, last.id);
+      addToThread(tid, m);
+      recount(inbox);
+      emit('messages-changed', { folderIds: [inbox.id] });
+      return m.id;
+    };
+
+    // A back-and-forth with Jane: Gmail (John), a plain-text program and Outlook (Jane), each
+    // quoting what came before; Jane signs each one the same way.
+    const s = 'Saturday';
+    const j1 = 'Hi John,\n\nAre you still up for the farmers market on Saturday? It’s the apple festival this weekend.\n\nJane';
+    const k1 = html('Absolutely! What time were you thinking?') + gmail(jane, 50 * 3600, html(j1));
+    const k1t = 'Absolutely! What time were you thinking?';
+    const j2 = `How about 9, before it gets crowded?\n\nJane\n\n${plain(me, 49 * 3600, `${k1t}\n\n${plain(jane, 50 * 3600, j1)}`)}`;
+    const k2 = html('9 works. I’ll bring the big basket 🧺') + gmail(jane, 26 * 3600, html('How about 9, before it gets crowded?\n\nJane'));
+    const j3 = `Also, do you mind if we stop by the bakery after? I promised Mom a loaf of their sourdough. This is the one:\n\nJane\n\n${outlook(me, 25 * 3600, 'Re: Saturday', '9 works. I’ll bring the big basket 🧺')}`;
+    const k3 = html('Not at all. Get two, one’s for us 😄') + gmail(jane, 3 * 3600, html('Also, do you mind if we stop by the bakery after? I promised Mom a loaf of their sourdough. This is the one:\n\nJane'));
+    const j4 = `Deal. See you at 9 by the fountain! Here’s the map: https://maps.example.com/market\n\nJane\n\n${plain(me, 2 * 3600, 'Not at all. Get two, one’s for us 😄')}`;
+    place(s, [
+      { from: jane, to: [me], ago: 50 * 3600, text: j1, snippet: 'Are you still up for the farmers market on Saturday?' },
+      { from: me, to: [jane], ago: 49 * 3600, html: k1, snippet: k1t },
+      { from: jane, to: [me], ago: 26 * 3600, text: j2, snippet: 'How about 9, before it gets crowded?' },
+      { from: me, to: [jane], ago: 25 * 3600, html: k2, snippet: '9 works. I’ll bring the big basket 🧺' },
+      {
+        from: jane,
+        to: [me],
+        ago: 3 * 3600,
+        text: j3,
+        snippet: 'Also, do you mind if we stop by the bakery after?',
+        attachments: [{ name: 'sourdough.jpg', mime: 'image/jpeg', size: 184_320, index: 0, downloaded: true, openable: true }],
+      },
+      { from: me, to: [jane], ago: 2 * 3600, html: k3, snippet: 'Not at all. Get two, one’s for us 😄' },
+      // Replies of only an emoji, from programs that don't send reactions: shown as reactions on
+      // the bubble they answer all the same (#131). Jane's, signed as she signs them all; then
+      // her next message answers John's again.
+      { from: jane, to: [me], ago: 1.5 * 3600, text: `❤️\n\nJane\n\n${plain(me, 2 * 3600, 'Not at all. Get two, one’s for us 😄')}`, snippet: '❤️' },
+      { from: jane, to: [me], ago: 12 * 60, text: j4, snippet: 'Deal. See you at 9 by the fountain!', unread: true, re: 5 },
+      { from: me, to: [jane], ago: 5 * 60, html: html('👍') + gmail(jane, 12 * 60, html('Deal. See you at 9 by the fountain! Here’s the map: https://maps.example.com/market\n\nJane')), snippet: '👍' },
+    ]);
+
+    // Three of them: a name on each of the others' bubbles.
+    const h = 'Hike on Sunday?';
+    const m1 = 'Anyone up for the ridge trail on Sunday? Weather looks perfect.';
+    // Jane's second, two minutes after her first: a run of two, one block.
+    const m2 = 'Oh, and can we start early? I need to be back by 2.';
+    const m3 = 'Count me in too.\n\n7:30 at the trailhead? I’ll bring the map.';
+    const m4 = '7:30 it is. I’ll bring snacks.';
+    // Jim's last has a picture in it (an inline image, as the message carries it).
+    const trail =
+      'data:image/svg+xml;base64,' +
+      btoa(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160"><rect width="320" height="160" fill="#dbe9d4"/>' +
+          '<path d="M0 120 70 60 120 95 190 30 250 80 320 50V160H0Z" fill="#7aa36b"/><path d="M20 140C80 120 110 130 150 100S230 70 290 60" fill="none" stroke="#8a5a2b" stroke-width="4" stroke-dasharray="10 7"/>' +
+          '<circle cx="290" cy="60" r="7" fill="#d9534f"/></svg>',
+      );
+    place(h, [
+      { from: jane, to: [me, jim], ago: 5.5 * 3600 + 120, text: m1, snippet: m1 },
+      { from: jane, to: [me, jim], ago: 5.5 * 3600, text: `${m2}\n\n${plain(jane, 5.5 * 3600 + 120, m1)}`, snippet: m2 },
+      // Its plain part as one made from HTML often is: a line break where each paragraph ended.
+      { from: me, to: [jane, jim], ago: 5 * 3600, html: html(m3) + gmail(jane, 5.5 * 3600, html(m2)), text: `${m3.replace('\n\n', '\n')}\n\n${plain(jane, 5.5 * 3600, m2)}`, snippet: m3.replace('\n\n', ' ') },
+      { from: jim, to: [me, jane], ago: 4.5 * 3600, html: `${html(m4)}<p><img src="${trail}" width="320" height="160" alt="The trail"></p>` + gmail(me, 5 * 3600, html(m3)), text: `${m4}\n\n${plain(me, 5 * 3600, m3)}`, snippet: m4 },
+    ]);
+
+    // Signatures that aren't learned (#131): Jim's first message, with all of his under a
+    // sign-off and his name, and John's reply, with the app's own signature container.
+    const sl = 'Seed library';
+    const s1 =
+      'Hi John,\n\nThe seed library opens on Thursday. Could you bring the tomato seeds?\n\nBest regards\nJim Doe\nVolunteer coordinator, Example Garden Club\nPhone: +1 555 0100\nwww.example.org\nFacebook | Instagram';
+    const s2 = 'Sure, I’ll bring two packets.';
+    place(sl, [
+      { from: jim, to: [me], ago: 6.5 * 3600, text: s1, snippet: 'The seed library opens on Thursday.' },
+      { from: me, to: [jim], ago: 6.4 * 3600, html: `${html(s2)}<div class="signature">John Doe<br>Example Garden Club</div>` + gmail(jim, 6.5 * 3600, html(s1)), snippet: s2 },
+      // Jim's reaction to John's reply, as Gmail sends one: what other programs show is the
+      // emoji and a line over the quote (#131).
+      {
+        from: jim,
+        to: [me],
+        ago: 6.35 * 3600,
+        html: '<p style="font-size:32px">❤️</p><p>Reacted to your message.</p>' + gmail(me, 6.4 * 3600, html(s2)),
+        snippet: '❤️ Reacted to your message.',
+        reaction: ['❤️', 1],
+      },
+      { from: jim, to: [me], ago: 6.3 * 3600, text: `Perfect, thanks!\n\nJim\n\n${plain(me, 6.4 * 3600, s2)}`, snippet: 'Perfect, thanks!' },
+      // As eM Client writes a reply: a P.S. and no name, then its quote header without colons
+      // under a rule, then the quote.
+      {
+        from: jim,
+        to: [me],
+        ago: 6.2 * 3600,
+        html:
+          '<div>One more thing.</div><div><br></div><div>P.S. The library is in the old barn.</div><div><br></div>' +
+          '<div x-em-replyforwardheader=""><br></div><div><div>------ Original Message ------</div>' +
+          `<div>From "John Doe" &lt;${me.addr}&gt;</div><div>To "Jim Doe" &lt;${jim.addr}&gt;</div>` +
+          `<div>Date 12/10/2026 09:26:21</div><div>Subject Re: ${sl}</div></div>` +
+          `<div x-em-quote=""><br></div><blockquote>${html(s2)}</blockquote>`,
+        snippet: 'One more thing.',
+      },
+    ]);
+    // A long back-and-forth (#131): more than fills the chat, so it opens with the newest and
+    // reads older ones as it's scrolled up. Each quotes the one before, as replies do.
+    const bc = 'Book club';
+    const said = Array.from({ length: 30 }, (_, i) => `Book club note ${i + 1}: ${i % 2 ? 'I liked that chapter.' : 'What did you think of the ending?'}`);
+    place(
+      bc,
+      said.map((x, i) => {
+        const who = i % 2 ? me : jane;
+        const prior = i ? plain(i % 2 ? jane : me, 9 * 3600 - (i - 1) * 60, said[i - 1]!) : '';
+        return { from: who, to: [i % 2 ? jane : me], ago: 9 * 3600 - i * 60, text: prior ? `${x}\n\n${prior}` : x, snippet: x };
+      }),
+    );
+    for (const f of [folders.get(inboxId), sent]) if (f) recount(f);
+  }
+
   /** Turn some inbox messages into conversations of 2–8 messages, partly living in Sent. */
   function threadify(accountId: number, me: Person, rnd: () => number) {
     const accFolders = [...folders.values()].filter((f) => f.accountId === accountId);
@@ -1483,6 +1718,9 @@ export function createMockBackend(): Backend {
       __busySync: (listMs: number, everyMs: number) => void;
       __stopBusySync: () => void;
       __newInboxMail: () => string;
+      __chatArrival: (subject: string, text: string) => number | null;
+      __bodiesRead: () => number[];
+      __bodyDelay: (ms: number) => void;
       __askClose: (quit: boolean) => boolean;
       __mcpAsk: (c: EventMap['mcp-confirm']) => Promise<boolean>;
       __pendingActions: (list: { accountId: number; commands: number }[]) => void;
@@ -1572,6 +1810,9 @@ export function createMockBackend(): Backend {
       listDelay = 0;
     };
     // New mail in the first account's Inbox; the newest one's subject.
+    w.__chatArrival = (subject, text) => chatArrival?.(subject, text) ?? null;
+    w.__bodiesRead = () => [...bodiesRead];
+    w.__bodyDelay = (ms) => (bodyDelay = ms);
     w.__newInboxMail = () => {
       const acc = accounts[0]!;
       deliverNewMail(acc);
@@ -1647,6 +1888,9 @@ export function createMockBackend(): Backend {
         // Bring them right under the newest mail so they're easy to find.
         m.date = (list[1]?.date ?? m.date) - (i + 1) * 90;
       });
+      // `?chat`: conversations that read like a chat (#131), each reply quoting the one before as
+      // a different mail program would, for the chat view's screenshots and tests.
+      if (new URLSearchParams(location.search).has('chat') && inbox) addChatSamples(g.id, inbox.id);
       if (new URLSearchParams(location.search).has('settingsmail')) {
         const rest = free.slice(samples.length);
         ([['mine', { name: 'John Doe', addr: 'john.doe@example.com' }], ['theirs', { name: 'Jane Doe', addr: 'jane.doe@example.com' }]] as const).forEach(
@@ -2543,7 +2787,8 @@ export function createMockBackend(): Backend {
       return { messages: shown.map((m) => ({ ...m, fromVouched: vouchedFor(m), senderFailed: !isOwn(m) && forged(m.fromAddr) })), hiddenOther, hiddenTrash };
     },
     async get_message({ id, allowRemote }) {
-      await sleep(6);
+      bodiesRead.add(id);
+      await sleep(bodyDelay);
       const m = byId.get(id);
       if (!m) return null;
       // Flat list: archive the opened message itself (conversation cards are handled above).
@@ -2559,6 +2804,10 @@ export function createMockBackend(): Backend {
             downloaded.add(id);
             m.hasBody = true;
             emit('message-ready', { id });
+            // As the core does once a body is stored, what shows it looks again: for a reply (a
+            // chat's reaction is one, known only from its body), not every message, so the
+            // lists elsewhere load as they always have here.
+            if (repliesTo.has(id)) emit('messages-changed', { folderIds: [m.folderId] });
           }, 350 + Math.random() * 150);
         }
         return null;
@@ -3287,8 +3536,8 @@ export function createMockBackend(): Backend {
       const delay = Math.min(request.delaySecs ?? 10, 60) * 1000;
       const sendAt = Date.now() + delay;
       try {
-        const q = JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}') as Record<number, { draft: unknown; sendAt: number }>;
-        q[id] = { draft: request.draft, sendAt };
+        const q = JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}') as Record<number, { draft: unknown; sendAt: number; reaction?: string | null }>;
+        q[id] = { draft: request.draft, sendAt, reaction: request.reaction ?? null };
         localStorage.setItem('mock.outgoing', JSON.stringify(q));
       } catch {
         /* storage unavailable */
@@ -3316,7 +3565,7 @@ export function createMockBackend(): Backend {
           snippet: request.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) || null,
           unread: false,
           flagged: false,
-          hasAttachments: false,
+          hasAttachments: request.attachments.length > 0,
           hasBody: true,
           tags: [],
           answered: false,
@@ -3325,10 +3574,26 @@ export function createMockBackend(): Backend {
           sendFailed: false,
           draftId: null,
           to: [...request.to, ...request.cc],
+          // (As the core reads it from the body it sent.)
+          ...(request.reaction && request.replyingTo != null ? { reaction: request.reaction } : {}),
+          repliesTo: request.replyingTo ?? null,
         };
         const c = copy;
         if (request.replyingTo != null) repliesTo.set(c.id, request.replyingTo);
-        meta.set(c.id, { kind: 'person', seed: c.id, accountId: acc.id, attachments: [], cc: false, threadId: c.id });
+        // Its files, as attached (the preview's stand-in paths: their names).
+        const sentFiles = request.attachments.map((p, index) => {
+          const name = p.split('/').pop() ?? p;
+          return { index, name, mime: /\.(png|jpe?g|gif)$/i.test(name) ? 'image/' + name.split('.').pop()!.toLowerCase().replace('jpg', 'jpeg') : 'application/octet-stream', size: 1000 + p.length * 37_000, downloaded: true, openable: true };
+        });
+        meta.set(c.id, { kind: 'person', seed: c.id, accountId: acc.id, attachments: sentFiles, cc: false, threadId: c.id });
+        // As the core: what was sent is its body, and a reply joins its original's conversation.
+        quoteSampleFor.set(c.id, { label: 'sent', from: { name: acc.displayName, addr: acc.email }, html: request.html });
+        const original = request.replyingTo != null ? byId.get(request.replyingTo) : undefined;
+        const tid = original ? threadOf(original) : null;
+        if (original && tid != null) {
+          if (!threads.has(tid)) threads.set(tid, [original]);
+          addToThread(tid, c);
+        }
         downloaded.add(c.id);
         byId.set(c.id, c);
         folderMsgs.get(sent.id)?.unshift(c);
@@ -3339,6 +3604,11 @@ export function createMockBackend(): Backend {
           const list = folderMsgs.get(sent.id) ?? [];
           const i = list.indexOf(c);
           if (i >= 0) list.splice(i, 1);
+          if (tid != null) {
+            const members = threads.get(tid) ?? [];
+            const j = members.indexOf(c);
+            if (j >= 0) members.splice(j, 1);
+          }
           byId.delete(c.id);
           recount(sent);
           emit('messages-changed', { folderIds: [sent.id] });

@@ -386,6 +386,73 @@ export async function openDraftMessage(m: { id: number; accountId: number; draft
   }
 }
 
+/** "Sending… Undo" while message `id` waits to go (until `sendAt`); Undo takes it back and
+ *  hands its draft to `undone`. Sent at once (Undo is off): no "Sending…" just before "Sent". */
+export function sendingToast(id: number, sendAt: number, undone: (draft: unknown) => void): void {
+  if (sendAt - Date.now() < 1000) return;
+  const toast = showToast({
+    kind: 'ok',
+    text: t('composer.sending'),
+    action: {
+      label: t('common.undo'),
+      run: () => {
+        hideToast(toast);
+        void api.cancelSend(id).then(undone, (e) => showToast({ kind: 'error', text: errorMessage(e) }));
+      },
+    },
+    ms: Math.max(1000, sendAt - Date.now()),
+  });
+}
+
+/** A reply's quote with only `inner` under the attribution, in place of the whole original. */
+export function shortQuote(quoteHtml: string, inner: string): string {
+  const doc = new DOMParser().parseFromString(quoteHtml, 'text/html');
+  const bq = doc.querySelector('div.gmail_quote > blockquote');
+  if (!bq) return quoteHtml;
+  bq.innerHTML = inner;
+  return doc.body.innerHTML;
+}
+
+/** A reply to message `id` (to everyone with `all`) with `html` as its text, sent from where it
+ *  is: what Reply makes (the account, the address it came to, the recipients, the quote under
+ *  it), without a compose window or a signature. Waits for Undo as Settings says.
+ *  `quote`: what to quote of the original, as HTML, in place of all of it; null: no quote under
+ *  it (`html` has what it answers). `reaction`: it's a reaction with this emoji (#131), `html`
+ *  empty. */
+export async function sendReplyNow(
+  id: number,
+  all: boolean,
+  html: string,
+  files: FileInfo[] = [],
+  quote?: string | null,
+  reaction?: string,
+): Promise<{ id: number; sendAt: number }> {
+  const mode = all ? 'replyAll' : 'reply';
+  const r = await api.replyContext(id, mode);
+  const c: ComposeState = {
+    key: 0,
+    mode,
+    accountId: r.accountId,
+    fromIdentity: r.fromIdentity,
+    to: r.to,
+    cc: r.cc,
+    bcc: [],
+    showCc: r.cc.length > 0,
+    subject: r.subject,
+    html,
+    replyingTo: r.replyingTo,
+    forwarding: null,
+    quoteHtml: quote === null ? null : quote ? shortQuote(r.quoteHtml, quote) : r.quoteHtml,
+    quoteRemote: r.remoteAllowed,
+    fwdAttachments: [],
+    files,
+    edited: true,
+    signatureId: null,
+    signatureHtml: null,
+  };
+  return api.sendMessage({ ...request(c, null), delaySecs: undoSeconds(), reaction: reaction ?? null });
+}
+
 /** A message taken back (undo, or edit after a failure): back into a compose window. */
 function reopen(draft: unknown): void {
   const d = draft as ComposeState | null;
@@ -403,22 +470,7 @@ if (isComposeWindow) {
 // The main window only: Settings' window has these events too, and would show each toast again.
 if (!isComposeWindow && !isSettingsWindow) {
   // A compose window sent a message (and closed): the undo window plays out here.
-  onBroadcast('compose-sent', ({ id, sendAt }) => {
-    // Sent at once (Undo is off): no "Sending…" just before "Sent".
-    if (sendAt - Date.now() < 1000) return;
-    const toast = showToast({
-      kind: 'ok',
-      text: t('composer.sending'),
-      action: {
-        label: t('common.undo'),
-        run: () => {
-          hideToast(toast);
-          void api.cancelSend(id).then(reopen, (e) => showToast({ kind: 'error', text: errorMessage(e) }));
-        },
-      },
-      ms: Math.max(1000, sendAt - Date.now()),
-    });
-  });
+  onBroadcast('compose-sent', ({ id, sendAt }) => sendingToast(id, sendAt, reopen));
   void events.onMessageSent(() => showToast({ kind: 'ok', text: t('composer.sent'), ms: 2500 }));
   void events.onSendFailed(({ id, message }) =>
     showToast({

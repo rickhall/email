@@ -230,6 +230,11 @@ pub struct MessageSummary {
     pub from_vouched: bool,
     /// Its sender's check failed (#104, `messages.sender_auth`): forged, so the list marks it.
     pub sender_failed: bool,
+    /// A reaction (#131, `messages.reaction`): its emoji. Only in a conversation's messages.
+    pub reaction: Option<String>,
+    /// The message it replies to (its In-Reply-To), when that's in the conversation: a
+    /// reaction's message. Only in a conversation's messages.
+    pub replies_to: Option<i64>,
 }
 
 /// What the actions need about the messages behind several picked rows.
@@ -659,6 +664,10 @@ pub struct SendRequest {
     pub attachments: Vec<String>,
     /// The message this replies to: threading headers, then \Answered once sent.
     pub replying_to: Option<i64>,
+    /// A reaction to `replying_to` (#131): this emoji goes in Gmail's format, `html` being what
+    /// other mail programs show.
+    #[serde(default)]
+    pub reaction: Option<String>,
     /// The message this forwards: `$Forwarded` once sent.
     pub forwarding: Option<i64>,
     /// Attachments of `forwarding` to send along (their `index`).

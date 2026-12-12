@@ -350,6 +350,44 @@ pub fn body_summary(raw: &[u8]) -> (Option<String>, bool) {
     (snippet, has_attachments)
 }
 
+/// The emoji a message reacts with, when it's a reaction to the message it replies to (its
+/// In-Reply-To): Gmail's (a `text/vnd.google.email-reaction+json` part, not an attachment, of
+/// `{"emoji": one emoji, "version": 1}`, at any depth) or RFC 9078's (a text/plain part with
+/// `Content-Disposition: reaction`, the message itself or a part of its outermost multipart:
+/// its first emoji). Anything malformed isn't one: the message is shown as written.
+pub fn reaction_of(raw: &[u8]) -> Option<String> {
+    let msg = MessageParser::default().parse(raw)?;
+    let is = |p: &mail_parser::MessagePart, t: &str, s: &str| {
+        p.content_type().is_some_and(|ct| ct.ctype().eq_ignore_ascii_case(t) && ct.subtype().is_some_and(|x| x.eq_ignore_ascii_case(s)))
+    };
+    let disposition = |p: &mail_parser::MessagePart| p.content_disposition().map(|d| d.ctype().to_ascii_lowercase());
+    for p in &msg.parts {
+        if is(p, "text", "vnd.google.email-reaction+json") && disposition(p).as_deref() != Some("attachment") {
+            let v: serde_json::Value = serde_json::from_slice(p.contents()).ok()?;
+            let emoji = v.get("emoji")?.as_str()?.trim();
+            return (v.get("version")?.as_i64()? == 1 && is_emoji(emoji)).then(|| emoji.to_string());
+        }
+    }
+    let root = msg.parts.first()?;
+    let outer: Vec<&mail_parser::MessagePart> = match &root.body {
+        mail_parser::PartType::Multipart(ids) => ids.iter().filter_map(|&i| msg.parts.get(i as usize)).collect(),
+        _ => vec![root],
+    };
+    outer
+        .into_iter()
+        .filter(|p| disposition(p).as_deref() == Some("reaction") && is(p, "text", "plain"))
+        .find_map(|p| std::str::from_utf8(p.contents()).ok()?.split_whitespace().next().filter(|e| is_emoji(e)).map(str::to_string))
+}
+
+/// One emoji, as far as can be told without Unicode's tables: short, with no letters, digits,
+/// punctuation or spaces of its own (a sequence's joiners, selectors and skin tones are fine).
+fn is_emoji(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= 16
+        && s.chars().any(|c| (c as u32) >= 0x2000)
+        && !s.chars().any(|c| c.is_alphanumeric() && (c as u32) < 0x2000 || c.is_whitespace() || c.is_ascii_punctuation())
+}
+
 fn is_inline_image(part: &mail_parser::MessagePart) -> bool {
     part.content_id().is_some()
         && part.content_type().is_some_and(|ct| ct.ctype().eq_ignore_ascii_case("image"))
@@ -884,6 +922,35 @@ fn has_remote(html: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A reply as Gmail writes a reaction (#131): plain text, the reaction part, HTML.
+    fn gmail_reaction(json: &str, disposition: &str) -> String {
+        format!(
+            "From: Jane Doe <jane@example.com>\r\nTo: John Doe <john.doe@example.com>\r\nSubject: Re: Lunch\r\nIn-Reply-To: <a@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nJane reacted\r\n--b\r\nContent-Type: text/vnd.google.email-reaction+json; charset=UTF-8\r\n{disposition}\r\n{json}\r\n--b\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n<p>Jane reacted</p>\r\n--b--\r\n"
+        )
+    }
+
+    #[test]
+    fn a_reaction_is_read_in_gmails_format_and_rfc_9078s() {
+        assert_eq!(reaction_of(gmail_reaction(r#"{"emoji":"👍","version":1}"#, "").as_bytes()).as_deref(), Some("👍"));
+        // A sequence (a skin tone, a joined family) is one emoji.
+        assert_eq!(reaction_of(gmail_reaction(r#"{"emoji":"👍🏽","version":1}"#, "").as_bytes()).as_deref(), Some("👍🏽"));
+        assert_eq!(reaction_of(gmail_reaction(r#"{"emoji":"❤️","version":1}"#, "").as_bytes()).as_deref(), Some("❤️"));
+        // As Google's examples: these aren't reactions, the message shows as written.
+        for bad in [r#"{"emoji":"👍","version":2}"#, r#"{"emoji":"👍"}"#, r#"{"emoji":"","version":1}"#, r#"{"emoji":"A","version":1}"#, r#"{"emoji":"👍","version":1"#, r#"{"emoji":"👍 hi","version":1}"#] {
+            assert_eq!(reaction_of(gmail_reaction(bad, "").as_bytes()), None, "{bad}");
+        }
+        // An attachment of that type isn't one either.
+        assert_eq!(reaction_of(gmail_reaction(r#"{"emoji":"👍","version":1}"#, "Content-Disposition: attachment; filename=r.json\r\n").as_bytes()), None);
+        // RFC 9078: the whole message, or a part of its outermost multipart.
+        let whole = "From: Jane Doe <jane@example.com>\r\nIn-Reply-To: <a@example.com>\r\nSubject: Lunch\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: reaction\r\n\r\n😂\r\n";
+        assert_eq!(reaction_of(whole.as_bytes()).as_deref(), Some("😂"));
+        let part = "From: Jane Doe <jane@example.com>\r\nIn-Reply-To: <a@example.com>\r\nSubject: Lunch\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: reaction\r\n\r\n🎉 👍\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nWell done!\r\n--b--\r\n";
+        assert_eq!(reaction_of(part.as_bytes()).as_deref(), Some("🎉"));
+        // An ordinary reply, even one that's only an emoji, isn't.
+        let plain = "From: Jane Doe <jane@example.com>\r\nIn-Reply-To: <a@example.com>\r\nSubject: Re: Lunch\r\nContent-Type: text/plain\r\n\r\n👍\r\n";
+        assert_eq!(reaction_of(plain.as_bytes()), None);
+    }
 
     /// A one-page PDF saying `text` (in Helvetica), for tests.
     pub(crate) fn tiny_pdf(text: &str) -> Vec<u8> {

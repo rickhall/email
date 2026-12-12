@@ -365,6 +365,56 @@ const SCENES = [
     },
   },
   {
+    // A conversation as a chat (#131): each message's new text in a bubble, the box at the bottom.
+    name: 'chat',
+    query: '&chat',
+    themes: ['light', 'dark'],
+    async run({ page, shot }) {
+      await page.click('.row:has-text("Saturday")');
+      await page.locator('.chat-switch').click();
+      await page.locator('.chat-row.last.mine').last().waitFor();
+      await page.waitForFunction(() => !document.querySelector('.chat-bubble.loading'));
+      await page.waitForTimeout(700);
+      await shot(page);
+    },
+  },
+  {
+    // Reply on an earlier bubble in a chat: what it answers over the box, the answer being written.
+    name: 'chat-reply',
+    query: '&chat',
+    async run({ page, shot }) {
+      await page.click('.row:has-text("Saturday")');
+      await page.locator('.chat-switch').click();
+      await page.locator('.chat-row.last.mine').last().waitFor();
+      await page.waitForFunction(() => !document.querySelector('.chat-bubble.loading'));
+      await page.locator('.chat-row:not(.mine) .chat-bubble').first().click({ button: 'right' });
+      // (By where it is: the menu's opening animation is held still here, so it never "settles".)
+      const item = await page.locator('.ctx-menu .vm-item', { hasText: 'Reply' }).boundingBox();
+      await page.mouse.click(item.x + item.width / 2, item.y + item.height / 2);
+      await page.keyboard.type('Sounds good, count me in');
+      await page.waitForTimeout(700);
+      await shot(page);
+    },
+  },
+  {
+    // Reactions in a chat (#131): Jim's ❤️ under John's reply, and React's row over Jim's first.
+    name: 'chat-reactions',
+    query: '&chat',
+    async run({ page, shot }) {
+      await page.click('.row:has-text("Seed library")');
+      await page.locator('.chat-switch').click();
+      await page.locator('.chat-react').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.chat-bubble.loading'));
+      await page.locator('.chat-row:not(.mine) .chat-bubble').first().click({ button: 'right' });
+      // (By where it is: the menu's opening animation is held still here, so it never "settles".)
+      const item = await page.locator('.ctx-menu .vm-item', { hasText: 'React' }).boundingBox();
+      await page.mouse.click(item.x + item.width / 2, item.y + item.height / 2);
+      await page.locator('.chat-react-pop').waitFor();
+      await page.waitForTimeout(500);
+      await shot(page);
+    },
+  },
+  {
     // Its Notifications tab, muted: the other choices kept, but off meanwhile.
     name: 'mute-settings',
     query: '&shared',

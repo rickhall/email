@@ -614,6 +614,7 @@ async fn compose<H: Host>(core: &Core, _host: &H, s: &Settings, a: &Args<'_>) ->
         html,
         attachments: vec![],
         replying_to: ctx.as_ref().and_then(|c| c.replying_to),
+        reaction: None,
         forwarding: ctx.as_ref().and_then(|c| c.forwarding),
         forward_attachments: ctx.as_ref().map(|c| c.attachments.iter().map(|x| x.index).collect()).unwrap_or_default(),
         forward_messages: vec![],

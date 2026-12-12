@@ -73,6 +73,23 @@ export function longDate(ts: number): string {
   return longFmt.format(new Date(ts * 1000));
 }
 
+/** The time of day alone ("9:41 AM"), on the system's clock. */
+export function timeOfDay(ts: number): string {
+  return timeFmt.format(new Date(ts * 1000));
+}
+
+const dayFmt = new Intl.DateTimeFormat(intlLocale, { weekday: 'long', month: 'long', day: 'numeric' });
+const dayYearFmt = new Intl.DateTimeFormat(intlLocale, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+/** A day, as a chat's divider names it: Today, Yesterday, else "Thursday, December 9" (with the
+ *  year when it's another). */
+export function dayLabel(ts: number): string {
+  const today = dayStart();
+  if (ts >= today) return t('chat.today');
+  if (ts >= today - 86400) return t('list.yesterday');
+  const d = new Date(ts * 1000);
+  return (d.getFullYear() === new Date(today * 1000).getFullYear() ? dayFmt : dayYearFmt).format(d);
+}
+
 // ------------------------------------------------------------- numbers / sizes
 
 const numFmt = new Intl.NumberFormat(intlLocale);

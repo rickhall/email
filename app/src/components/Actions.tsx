@@ -364,6 +364,8 @@ export interface ActionTarget {
   /** the band over a conversation: its buttons say what they act on (the conversation, or for
    *  Reply and Forward its latest message, from `replyFrom`) */
   conversation?: { replyFrom: string | null };
+  /** a chat's bubble: Reply answers it in the chat's box, not in a compose window */
+  onReply?: () => void;
 }
 
 /** The folders a target's messages are in: one, or a search's several. */
@@ -461,6 +463,7 @@ function useActions(target: () => ActionTarget | null) {
       case 'replyAll':
       case 'forward':
         if (c === 'forward' && x.forwardAll) return x.forwardAll();
+        if (c === 'reply' && x.onReply) return x.onReply();
         if (x.replyId != null) return startReply(x.replyId, c);
         return;
       default: {

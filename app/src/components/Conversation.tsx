@@ -16,7 +16,9 @@ import {
   conversationFocus,
   takeConversationFocus,
 } from '../state';
-import { ForwardIcon, ImageIcon, PaperclipIcon, ReplyIcon } from './Icons';
+import { ChatIcon, ForwardIcon, ImageIcon, PaperclipIcon, ReplyIcon } from './Icons';
+import { ChatView, isChat, setChat } from './ChatView';
+import { chatLike } from '../lib/chat';
 import { WhoStrip } from './WhoStrip';
 import { AlwaysLoad, Recipients, AttachmentChips, Avatar, BodySkeleton, buildSrcdoc, PlainBody, ReaderEmpty } from './Reader';
 import { DRAG } from '../lib/platform';
@@ -479,6 +481,11 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   createEffect(() => {
     const id = scrollTarget();
     if (id == null) return;
+    // A chat opens at the newest, and keeps there (ChatView): not the cards' place.
+    if (untrack(chat)) {
+      setScrollTarget(null);
+      return;
+    }
     requestAnimationFrame(() => {
       const el = scrollEl.querySelector<HTMLElement>(`[data-mid="${id}"]`);
       const first = list()[0];
@@ -565,6 +572,17 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   });
 
   const subject = () => list()[0]?.subject || thread.subject || t('common.noSubject');
+
+  // As a chat (#131): every message of the conversation but those in Trash or Spam, and drafts.
+  const chat = () => isChat(thread.id);
+  const chatMessages = createMemo(() =>
+    state.all.filter((m) => {
+      const role = folderById(m.folderId)?.role;
+      return role !== 'trash' && role !== 'junk' && !isDraftMessage(m);
+    }),
+  );
+  /** It reads like one: the switch suggests it. */
+  const chatSuggested = createMemo(() => state.loaded && !chat() && chatLike(chatMessages().map((m) => m.fromAddr)));
   /** The header (collapsed card or expanded card's head) of message `id`, to give the focus. */
   const headerOf = (id: number) => scrollEl?.querySelector<HTMLElement>(`.card-slot[data-mid="${id}"] .cm-toggle`);
   /** Expand or collapse a message; with the keyboard on its header, the focus stays there. */
@@ -623,9 +641,24 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
     <div class="conv-view">
       {/* Subject stays put; only the cards below scroll. */}
       <header class="conv-head reader-band" data-tauri-drag-region={DRAG}>
-        <h1 class="reader-subject" title={subject()}>
-          {subject()}
-        </h1>
+        {/* The subject, and the switch to see the conversation as a chat (#131) on its right. */}
+        <div class="conv-title" data-tauri-drag-region={DRAG}>
+          <h1 class="reader-subject" title={subject()}>
+            {subject()}
+          </h1>
+          <button
+            class="chat-switch"
+            classList={{ on: chat(), suggest: chatSuggested() }}
+            role="switch"
+            aria-checked={chat()}
+            title={chat() ? t('chat.offTitle') : chatSuggested() ? t('chat.suggestTitle') : t('chat.onTitle')}
+            onClick={() => setChat(thread.id, !chat())}
+          >
+            <ChatIcon size={15} />
+            <span>{t('chat.switch')}</span>
+            <span class="chat-track" aria-hidden="true" />
+          </button>
+        </div>
         <div class="conv-meta" data-tauri-drag-region={DRAG}>
           <span class="conv-count" data-tauri-drag-region={DRAG}>
             <Show when={state.loaded} fallback={<>&nbsp;</>}>
@@ -646,6 +679,13 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
           <HeaderActions target={headerTarget()} />
         </div>
       </header>
+      <Show when={chat() && state.loaded} fallback={cards()}>
+        <ChatView threadId={thread.id} messages={chatMessages()} me={me()} here={thread.folderId} actions={cardTarget} onSent={() => void refresh()} ref={props.ref} />
+      </Show>
+    </div>
+  );
+  function cards() {
+    return (
       <div class="conv-scroll" ref={(el) => { scrollEl = el; props.ref?.(el); }} tabIndex={-1} onKeyDown={onReaderKey}>
       <div class="conv-cards">
         <Show when={state.error && !state.loaded}>
@@ -698,8 +738,8 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
         <div class="conv-spacer" style={{ height: `${spacer()}px` }} aria-hidden="true" />
       </div>
       </div>
-    </div>
-  );
+    );
+  }
 }
 
 export function ConversationReader(props: { ref?: (el: HTMLElement) => void }) {

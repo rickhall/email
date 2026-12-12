@@ -15,8 +15,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const LOCALES = fileURLToPath(new URL('../src/locales/', import.meta.url));
 
 /** Texts a language doesn't have yet, by its file's name: dotted keys ('tags.menu.manage'). */
+// The chat view (#131), a proof of concept: in English only until it's settled.
+const CHAT = ['chat.switch', 'chat.onTitle', 'chat.offTitle', 'chat.suggestTitle', 'chat.today', 'chat.replyTo', 'chat.replyAll', 'chat.reply', 'chat.answering', 'chat.stopAnswering', 'chat.react', 'chat.reactMore', 'chat.reactedBy', 'chat.you', 'chat.box', 'chat.send', 'chat.showAll', 'chat.showLess', 'chat.from', 'chat.inFolder', 'chat.showReactions', 'chat.hideReactions'];
 export const NOT_YET = {
-  'zh-CN': [],
+  da: CHAT,
+  de: CHAT,
+  'zh-CN': CHAT,
 };
 
 const isText = (v) => typeof v === 'string' || (typeof v === 'object' && v !== null && 'other' in v);

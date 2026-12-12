@@ -178,7 +178,7 @@ export function AddrList(props: { label: string; list: Addr[] }) {
   );
 }
 
-function LinkifiedText(props: { text: string }) {
+export function LinkifiedText(props: { text: string }) {
   const parts = createMemo(() => linkify(props.text));
   // The address shows while the pointer is over a link, at the bottom of the message's pane.
   const peek = peekHandlers('.reader, .conv-scroll, .plain');

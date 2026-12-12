@@ -196,6 +196,69 @@ export function onFileDrop(over: (on: boolean) => void, drop: (files: FileInfo[]
   });
 }
 
+/** Files dropped on element `el` (this window's own drops, over it): `over` shows the drop
+ *  target. Returns what stops listening, for a part of the window that comes and goes. */
+export function onFileDropOn(el: HTMLElement, over: (on: boolean) => void, drop: (files: FileInfo[]) => void): () => void {
+  if (isTauri) {
+    // The window's drop events, at a point: those over the element.
+    const inside = (p: { x: number; y: number }) => {
+      const r = el.getBoundingClientRect();
+      const x = p.x / devicePixelRatio;
+      const y = p.y / devicePixelRatio;
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
+    let stopped = false;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebview()
+      .onDragDropEvent((e) => {
+        const p = e.payload;
+        if (p.type === 'leave') over(false);
+        else if (p.type === 'enter' || p.type === 'over') over(inside(p.position));
+        else if (p.type === 'drop') {
+          over(false);
+          if (inside(p.position) && p.paths.length) void api.fileInfo(p.paths).then(drop);
+        }
+      })
+      .then((un) => (stopped ? un() : (unlisten = un)));
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }
+  // Preview: browsers don't expose paths; stand-ins with the files' names and sizes.
+  let depth = 0;
+  const enter = (e: DragEvent) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    depth++;
+    over(true);
+  };
+  const leave = () => {
+    depth = Math.max(0, depth - 1);
+    if (!depth) over(false);
+  };
+  const dragOver = (e: DragEvent) => {
+    if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+  };
+  const dropped = (e: DragEvent) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    depth = 0;
+    over(false);
+    const files = [...e.dataTransfer.files].map((f) => ({ path: f.name, name: f.name, size: f.size }));
+    if (files.length) drop(files);
+  };
+  el.addEventListener('dragenter', enter);
+  el.addEventListener('dragleave', leave);
+  el.addEventListener('dragover', dragOver);
+  el.addEventListener('drop', dropped);
+  return () => {
+    el.removeEventListener('dragenter', enter);
+    el.removeEventListener('dragleave', leave);
+    el.removeEventListener('dragover', dragOver);
+    el.removeEventListener('drop', dropped);
+  };
+}
+
 /** The clipboard's text (for pasting it as plain text), or null when it holds none. Read by the
  *  app itself: no webview pastes as plain text on the same key everywhere. */
 export async function clipboardText(): Promise<string | null> {

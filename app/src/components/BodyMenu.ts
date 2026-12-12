@@ -71,10 +71,12 @@ export function messageItems(id: number): MenuItem[] {
   return [...messageLinkItems(id), { label: t('messageMenu.showSource'), run: () => openSource(id) }];
 }
 
-function items(messageId: number | null, doc: Document, target: EventTarget | null): MenuItem[] {
+function items(messageId: number | null, doc: Document, target: EventTarget | null, whole?: string): MenuItem[] {
   const list: MenuItem[] = [];
   const selected = doc.getSelection()?.toString() ?? '';
-  if (selected.trim()) list.push({ label: t('messageMenu.copy'), run: () => copy(selected, doc) });
+  // The selection; or, given (a chat's bubble), the whole text.
+  const text = selected.trim() ? selected : whole?.trim() ? whole : '';
+  if (text) list.push({ label: t('messageMenu.copy'), run: () => copy(text, doc) });
   // (A frame's nodes are of its own window's Element: `instanceof` here would never match.)
   const el = target && (target as Node).nodeType === Node.ELEMENT_NODE ? (target as Element) : null;
   const link = el?.closest<HTMLAnchorElement>('a[href]') ?? null;
@@ -120,7 +122,11 @@ export function watchFrameMenu(frame: HTMLIFrameElement, messageId: number | nul
   });
 }
 
-/** The menu for a plain-text body (in the page itself). */
-export function bodyMenu(e: MouseEvent, messageId: number): void {
-  openContextMenu(e, items(messageId, document, e.target));
+/** The menu for a plain-text body (in the page itself). With `whole` (a chat's bubble), Copy
+ *  copies that when nothing is selected. `first`: items of the caller's over the rest (a chat's
+ *  Reply). */
+export function bodyMenu(e: MouseEvent, messageId: number, whole?: string, first: MenuItem[] = []): void {
+  const rest = items(messageId, document, e.target, whole);
+  if (first.length && rest.length) rest[0] = { ...rest[0]!, separatorBefore: true };
+  openContextMenu(e, [...first, ...rest]);
 }
