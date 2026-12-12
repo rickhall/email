@@ -2202,6 +2202,35 @@ body.resizing iframe {
   border-radius: 50%;
   box-shadow: 0 0 0 1px var(--sep);
 }
+/* The bubble (or the part of it) a reply answers, over the box: a small bubble, its first lines. */
+.chat-answer {
+  position: relative;
+  display: inline-flex;
+  max-width: min(70%, 520px);
+  padding: 6px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--sep);
+  color: var(--text-2);
+  background: var(--bg-subtle);
+  font-size: 13px;
+  line-height: 1.35;
+}
+.chat-answer-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.chat-answer .addr-x {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  background: var(--bg-elev);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--sep);
+}
 .chat-too-large {
   flex-basis: 100%;
   color: var(--danger, #d93025);

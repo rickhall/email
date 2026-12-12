@@ -16,7 +16,7 @@ const LOCALES = fileURLToPath(new URL('../src/locales/', import.meta.url));
 
 /** Texts a language doesn't have yet, by its file's name: dotted keys ('tags.menu.manage'). */
 // The chat view (#131), a proof of concept: in English only until it's settled.
-const CHAT = ['chat.switch', 'chat.onTitle', 'chat.offTitle', 'chat.suggestTitle', 'chat.today', 'chat.replyTo', 'chat.replyAll', 'chat.box', 'chat.send', 'chat.showAll', 'chat.showLess', 'chat.from', 'chat.inFolder'];
+const CHAT = ['chat.switch', 'chat.onTitle', 'chat.offTitle', 'chat.suggestTitle', 'chat.today', 'chat.replyTo', 'chat.replyAll', 'chat.reply', 'chat.answering', 'chat.stopAnswering', 'chat.box', 'chat.send', 'chat.showAll', 'chat.showLess', 'chat.from', 'chat.inFolder'];
 export const NOT_YET = {
   da: CHAT,
   de: CHAT,

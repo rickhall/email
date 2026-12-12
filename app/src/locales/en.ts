@@ -1103,6 +1103,11 @@ export const en = {
     today: 'Today',
     replyTo: 'Reply to {name}…',
     replyAll: 'Reply to everyone…',
+    /** A bubble's menu: answer it (or the part of it selected), quoted over the box. */
+    reply: 'Reply',
+    /** Over the box, the bubble (or part) being answered. */
+    answering: 'Replying to {name}',
+    stopAnswering: 'Don’t reply to this',
     box: 'Your reply',
     send: 'Send (Enter)',
     showAll: 'Show the whole message',

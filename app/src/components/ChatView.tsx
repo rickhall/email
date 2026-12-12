@@ -218,11 +218,25 @@ export function ChatView(props: {
   });
 
   const people = createMemo(() => new Set(props.messages.filter((m) => !mine(m)).map((m) => m.fromAddr.toLowerCase())).size);
-  /** The message the box answers: the newest from someone else (else the newest). */
+  /** A bubble chosen to answer (Reply on its menu), and what of it: the part selected, else
+   *  all it shows. Shown over the box, and quoted in the reply. */
+  const [answering, setAnswering] = createSignal<{ id: number; text: string } | null>(null);
+  /** The message the box answers: the one chosen, else the newest from someone else (else the
+   *  newest). */
   const replyTo = createMemo(() => {
     const list = props.messages;
-    return [...list].reverse().find((m) => !mine(m)) ?? list[list.length - 1] ?? null;
+    const chosen = answering();
+    return (chosen && list.find((m) => m.id === chosen.id)) || ([...list].reverse().find((m) => !mine(m)) ?? list[list.length - 1] ?? null);
   });
+  /** The chosen bubble, while it's still in the conversation. */
+  const answered = createMemo(() => {
+    const a = answering();
+    return a && props.messages.some((m) => m.id === a.id) ? a : null;
+  });
+  function answer(id: number, text: string) {
+    setAnswering({ id, text: text.trim() });
+    box?.focus();
+  }
   /** The account the reply goes from (the conversation's): its marker by the box, as in the rail. */
   const account = createMemo(() => {
     const id = folderById(replyTo()?.folderId ?? -1)?.accountId;
@@ -396,15 +410,17 @@ export function ChatView(props: {
     const sending = files();
     const pasted = pics();
     const to = replyTo();
+    const chosen = answered();
     if (!canSend() || !to) return;
     setBusy(true);
     try {
       const pictures = pasted.map((p) => `<p><img src="${p.src}" width="${p.width}" height="${p.height}"></p>`).join('');
-      const quote = quoteOf(shown().get(to.id)?.text ?? '');
+      const quote = quoteOf(chosen?.text ?? shown().get(to.id)?.text ?? '');
       const q = await sendReplyNow(to.id, people() > 1, html(text) + pictures, sending, quote || undefined);
       setDraft('');
       setFiles([]);
       setPics([]);
+      setAnswering(null);
       stick = true;
       props.onSent();
       // Undo: what was written, and the files, come back into the box (unless something else
@@ -414,6 +430,7 @@ export function ChatView(props: {
           setDraft(text);
           setFiles(sending);
           setPics(pasted);
+          if (!answering()) setAnswering(chosen);
         }
         props.onSent();
         box?.focus();
@@ -473,6 +490,7 @@ export function ChatView(props: {
                         where={whereOf(m)}
                         actions={props.actions(m)}
                         onAct={holdPlace}
+                        onReply={(text) => answer(m.id, text)}
                         onText={(full) => setTexts(m.id, full)}
                       />
                     )}
@@ -483,6 +501,20 @@ export function ChatView(props: {
           </Index>
         </div>
       </div>
+      {/* The bubble (or the part of it) the reply answers, over the box, with × to answer the
+          newest again. */}
+      <Show when={answered()}>
+        {(a) => (
+          <div class="chat-files chat-answering" aria-label={t('chat.answering', { name: replyTo() ? (firstName(replyTo()!) ?? '') : '' })}>
+            <span class="chat-answer">
+              <span class="chat-answer-text">{a().text.replace(/\n\s*\n/g, '\n')}</span>
+              <button type="button" class="addr-x" aria-label={t('chat.stopAnswering')} title={t('chat.stopAnswering')} onClick={() => setAnswering(null)}>
+                <CloseIcon size={9} />
+              </button>
+            </span>
+          </div>
+        )}
+      </Show>
       {/* The files going with the reply, over the box (their size; over the limit, said so). */}
       <Show when={files().length > 0 || pics().length > 0}>
         <div class="chat-files" aria-label={t('composer.attachments')}>
@@ -550,7 +582,7 @@ export function ChatView(props: {
             ref={box}
             rows={1}
             value={draft()}
-            placeholder={replyTo() ? (people() > 1 ? t('chat.replyAll') : t('chat.replyTo', { name: firstName(replyTo()!) ?? '' })) : ''}
+            placeholder={replyTo() ? (people() > 1 && !answered() ? t('chat.replyAll') : t('chat.replyTo', { name: firstName(replyTo()!) ?? '' })) : ''}
             aria-label={t('chat.box')}
             onInput={(e) => setDraft(e.currentTarget.value)}
             onPaste={onPaste}
@@ -561,7 +593,9 @@ export function ChatView(props: {
                 void send();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
-                scrollEl.focus({ preventScroll: true });
+                // First the bubble being answered goes; then the box is left.
+                if (answered()) setAnswering(null);
+                else scrollEl.focus({ preventScroll: true });
               }
             }}
           />
@@ -615,6 +649,8 @@ function Bubble(props: {
   actions: ActionTarget;
   /** One of its actions was chosen: its bubble is kept in place. */
   onAct: (bubble: HTMLElement) => void;
+  /** Reply on its menu: what to answer (the part selected in it, else all it shows). */
+  onReply: (text: string) => void;
   onText: (full: string) => void;
 }) {
   const id = props.m.id;
@@ -667,7 +703,12 @@ function Bubble(props: {
                 .map((c) => (c as HTMLElement).innerText)
                 .join('\n')
                 .trim();
-              bodyMenu(e, id, shownText);
+              // Reply: to the part selected, when it's in this bubble; else to all it shows.
+              const sel = document.getSelection();
+              const bubble = e.currentTarget;
+              const part = sel && !sel.isCollapsed && bubble.contains(sel.anchorNode) && bubble.contains(sel.focusNode) ? sel.toString().trim() : '';
+              const text = part || shownText;
+              bodyMenu(e, id, shownText, text ? [{ label: t('chat.reply'), run: () => props.onReply(text) }] : []);
             }}
           >
             <Show when={props.shown} fallback={<div class="chat-skel" aria-hidden="true" />}>

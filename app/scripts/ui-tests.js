@@ -8541,6 +8541,117 @@ describe('a conversation as a chat', () => {
     }
   });
 
+  test('Reply on a bubble: it shows over the box, and the reply answers it, quoting it; Undo brings it back', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Seed library');
+      const first = page.locator('.chat-row').first();
+      await first.locator('.chat-p').first().waitFor();
+      const id = Number(await first.getAttribute('data-mid'));
+      await first.locator('.chat-bubble').click({ button: 'right' });
+      const items = await page.locator('.ctx-menu .vm-item').allInnerTexts();
+      assert.equal(items[0], 'Reply', 'first on the menu');
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Reply' }).click();
+      // Over the box, the bubble answered; the box has the focus, and names whom it answers.
+      const answer = page.locator('.chat-answering .chat-answer-text');
+      await answer.waitFor();
+      await page.waitForTimeout(300);
+      // (The newest still in sight over it, as when files are added.)
+      const gap = await page.locator('.chat-scroll').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+      assert.ok(gap <= 1, `scrolled ${gap}px off the bottom`);
+      assert.match(await answer.innerText(), /^Hi John,\s+The seed library opens on Thursday\. Could you bring the tomato seeds\?$/);
+      const box = page.locator('.chat-box textarea');
+      assert.equal(await box.evaluate((el) => el === document.activeElement), true);
+      assert.equal(await box.getAttribute('placeholder'), 'Reply to Jim…');
+      await page.keyboard.type('Yes, two packets');
+      await box.press('Enter');
+      await page.locator('.toast', { hasText: 'Sending…' }).waitFor();
+      // It answers that message (not the newest, Jim's P.S.), quoting what it showed.
+      const draft = await page.evaluate(() => {
+        const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft);
+        return all[all.length - 1];
+      });
+      assert.equal(draft.replyingTo, id);
+      const quote = await page.evaluate((h) => [...(new DOMParser().parseFromString(h, 'text/html').querySelector('div.gmail_quote > blockquote')?.children ?? [])].map((e) => e.textContent), draft.quoteHtml);
+      assert.deepEqual(quote, ['Hi John,', 'The seed library opens on Thursday. Could you bring the tomato seeds?']);
+      assert.equal(await page.locator('.chat-answering').count(), 0, 'gone once sent');
+      // Undo: the text and the bubble answered come back.
+      await page.locator('.toast', { hasText: 'Sending…' }).getByRole('button', { name: 'Undo' }).click();
+      await answer.waitFor();
+      assert.equal(await box.inputValue(), 'Yes, two packets');
+      // ×: the box answers the newest again.
+      await page.locator('.chat-answer .addr-x').click();
+      assert.equal(await page.locator('.chat-answering').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Reply on a part selected in a bubble: only that part, over the box and in the quote; Esc takes it away', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Seed library');
+      const first = page.locator('.chat-row').first();
+      await first.locator('.chat-p').first().waitFor();
+      // "the tomato seeds", selected in the bubble.
+      let at = await first.locator('.chat-bubble').evaluate((b) => {
+        const walk = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          const i = n.textContent.indexOf('the tomato seeds');
+          if (i < 0) continue;
+          const r = document.createRange();
+          r.setStart(n, i);
+          r.setEnd(n, i + 'the tomato seeds'.length);
+          getSelection().removeAllRanges();
+          getSelection().addRange(r);
+          const at = r.getBoundingClientRect();
+          return { x: at.left + at.width / 2, y: at.top + at.height / 2 };
+        }
+      });
+      // Right-clicked on the words selected (elsewhere would select something else).
+      await page.mouse.click(at.x, at.y, { button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Reply' }).click();
+      const answer = page.locator('.chat-answering .chat-answer-text');
+      assert.equal(await answer.innerText(), 'the tomato seeds');
+      // Esc: first the part answered goes, the box keeps the focus.
+      const box = page.locator('.chat-box textarea');
+      await box.press('Escape');
+      assert.equal(await page.locator('.chat-answering').count(), 0);
+      assert.equal(await box.evaluate((el) => el === document.activeElement), true);
+      // Chosen again and sent: the quote is that part alone.
+      at = await first.locator('.chat-bubble').evaluate((b) => {
+        const walk = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          const i = n.textContent.indexOf('the tomato seeds');
+          if (i < 0) continue;
+          const r = document.createRange();
+          r.setStart(n, i);
+          r.setEnd(n, i + 'the tomato seeds'.length);
+          getSelection().removeAllRanges();
+          getSelection().addRange(r);
+          const at = r.getBoundingClientRect();
+          return { x: at.left + at.width / 2, y: at.top + at.height / 2 };
+        }
+      });
+      // Right-clicked on the words selected (elsewhere would select something else).
+      await page.mouse.click(at.x, at.y, { button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Reply' }).click();
+      await page.keyboard.type('Sure');
+      await box.press('Enter');
+      await page.locator('.toast', { hasText: 'Sending…' }).waitFor();
+      const quoteHtml = await page.evaluate(() => {
+        const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.quoteHtml);
+        return all[all.length - 1];
+      });
+      const quote = await page.evaluate((h) => new DOMParser().parseFromString(h, 'text/html').querySelector('div.gmail_quote > blockquote')?.innerHTML, quoteHtml);
+      assert.equal(quote, '<p>the tomato seeds</p>');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('the whole message: its button stays where it was, and in sight while it scrolls', async () => {
     const { page, errors, close } = await open({ threaded: true, query: '&chat' });
     try {
