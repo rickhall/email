@@ -1164,13 +1164,13 @@ export function createMockBackend(): Backend {
     place(sl, [
       { from: jim, to: [me], ago: 6.5 * 3600, text: s1, snippet: 'The seed library opens on Thursday.' },
       { from: me, to: [jim], ago: 6.4 * 3600, html: `${html(s2)}<div class="signature">John Doe<br>Example Garden Club</div>` + gmail(jim, 6.5 * 3600, html(s1)), snippet: s2 },
-      // Jim's reaction to John's reply, as Gmail sends one: what other programs show is the
-      // emoji and a line over the quote (#131).
+      // Jim's reaction to John's reply (#131): what other programs show is what it reacts to,
+      // quoted, then the emoji and a line.
       {
         from: jim,
         to: [me],
         ago: 6.35 * 3600,
-        html: '<p style="font-size:32px">❤️</p><p>Reacted to your message.</p>' + gmail(me, 6.4 * 3600, html(s2)),
+        html: `<blockquote>${html(s2)}</blockquote><p style="font-size:32px">❤️</p><p>Reacted to your message.</p>`,
         snippet: '❤️ Reacted to your message.',
         reaction: ['❤️', 1],
       },

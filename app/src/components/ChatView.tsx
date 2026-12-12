@@ -426,13 +426,14 @@ export function ChatView(props: {
     const y = above >= 8 ? above : r.bottom + 6;
     return Math.max(8, Math.min(y, window.innerHeight - h - 8));
   };
-  /** Send a reaction: a reply in Gmail's format, quoting the bubble as a reply from here does,
-   *  with Undo as for any message. Its copy in Sent shows it on the bubble. */
+  /** Send a reaction: a reply in Gmail's format, the bubble quoted above the emoji (as a reply to
+   *  a chosen bubble), with Undo as for any message. Its copy in Sent shows it on the bubble. */
   async function react(m: MessageSummary, emoji: string) {
     setReacting(null);
     try {
+      // What it reacts to, quoted; the core puts the emoji under it.
       const quote = quoteOf(shown().get(m.id)?.text ?? '');
-      const q = await sendReplyNow(m.id, people() > 1, '', [], quote || undefined, emoji);
+      const q = await sendReplyNow(m.id, people() > 1, quote ? `<blockquote>${quote}</blockquote>` : '', [], null, emoji);
       props.onSent();
       sendingToast(q.id, q.sendAt, () => props.onSent());
     } catch (e) {
@@ -486,8 +487,12 @@ export function ChatView(props: {
     setBusy(true);
     try {
       const pictures = pasted.map((p) => `<p><img src="${p.src}" width="${p.width}" height="${p.height}"></p>`).join('');
-      const quote = quoteOf(chosen?.text ?? shown().get(to.id)?.text ?? '');
-      const q = await sendReplyNow(to.id, people() > 1, html(text) + pictures, sending, quote || undefined);
+      // A bubble chosen (Reply on it): what of it is answered goes over the answer, as a quote,
+      // and nothing under it; so every mail program, and the chat on both sides, shows what it's
+      // for. Else the bubble answered is quoted under it, as replies are.
+      const q = chosen
+        ? await sendReplyNow(to.id, people() > 1, `<blockquote>${quoteOf(chosen.text)}</blockquote>${html(text)}${pictures}`, sending, null)
+        : await sendReplyNow(to.id, people() > 1, html(text) + pictures, sending, quoteOf(shown().get(to.id)?.text ?? '') || undefined);
       setDraft('');
       setFiles([]);
       setPics([]);

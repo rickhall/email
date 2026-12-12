@@ -473,8 +473,9 @@ pub fn build(msg: &Outgoing, message_id: &str, date: i64) -> Result<Vec<u8>> {
 
 // ------------------------------------------------------------- replies and forwards
 
-/// What a reaction says in mail programs that don't show reactions (#131), over its quote: the
-/// emoji, large, and that it's a reaction, so it reads as a short reply anywhere.
+/// What a reaction says in mail programs that don't show reactions (#131), under the quote of
+/// what it reacts to: the emoji, large, and that it's a reaction, so it reads as a short reply
+/// anywhere.
 pub fn reaction_html(emoji: &str) -> String {
     format!("<p style=\"font-size:32px;line-height:1.25;margin:0 0 8px\">{}</p><p>Reacted to your message.</p>", escape_html(emoji))
 }
@@ -748,10 +749,10 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(parsed.parts[2].contents()).unwrap();
         assert_eq!(json, serde_json::json!({ "emoji": "👍", "version": 1 }));
         assert!(parsed.parts[2].content_disposition().is_none(), "not an attachment");
-        // In any other program: the emoji and what it is, as plain text too.
-        let with_lead = build(&Outgoing { html: format!("{}<p>Lunch?</p>", reaction_html("👍")), ..msg.clone() }, "r3@example.com", 0).unwrap();
+        // In any other program: what it reacts to, then the emoji and what it is, as plain text too.
+        let with_lead = build(&Outgoing { html: format!("<blockquote><p>Lunch?</p></blockquote>{}", reaction_html("👍")), ..msg.clone() }, "r3@example.com", 0).unwrap();
         let text = mail_parser::MessageParser::default().parse(&with_lead).unwrap().body_text(0).unwrap().into_owned();
-        assert!(text.replace("\r\n", "\n").starts_with("👍\n\nReacted to your message.\n\nLunch?"), "{text:?}");
+        assert!(text.replace("\r\n", "\n").ends_with("> Lunch?\n👍\n\nReacted to your message."), "{text:?}");
         // Read back as one, and without it an ordinary reply.
         assert_eq!(crate::mime::reaction_of(&raw).as_deref(), Some("👍"));
         let plain = build(&Outgoing { reaction: None, ..msg }, "r2@example.com", 0).unwrap();

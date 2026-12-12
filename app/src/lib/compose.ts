@@ -416,14 +416,14 @@ export function shortQuote(quoteHtml: string, inner: string): string {
 /** A reply to message `id` (to everyone with `all`) with `html` as its text, sent from where it
  *  is: what Reply makes (the account, the address it came to, the recipients, the quote under
  *  it), without a compose window or a signature. Waits for Undo as Settings says.
- *  `quote`: what to quote of the original, as HTML, in place of all of it. `reaction`: it's a
- *  reaction with this emoji (#131), `html` empty. */
+ *  `quote`: what to quote of the original, as HTML, in place of all of it; null: no quote under
+ *  it (`html` has what it answers). `reaction`: it's a reaction with this emoji (#131). */
 export async function sendReplyNow(
   id: number,
   all: boolean,
   html: string,
   files: FileInfo[] = [],
-  quote?: string,
+  quote?: string | null,
   reaction?: string,
 ): Promise<{ id: number; sendAt: number }> {
   const mode = all ? 'replyAll' : 'reply';
@@ -441,7 +441,7 @@ export async function sendReplyNow(
     html,
     replyingTo: r.replyingTo,
     forwarding: null,
-    quoteHtml: quote ? shortQuote(r.quoteHtml, quote) : r.quoteHtml,
+    quoteHtml: quote === null ? null : quote ? shortQuote(r.quoteHtml, quote) : r.quoteHtml,
     quoteRemote: r.remoteAllowed,
     fwdAttachments: [],
     files,
