@@ -81,9 +81,12 @@ export interface NewText {
 export function newText(text: string, earlier: readonly string[]): NewText {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const known = new Set<string>();
+  /** The pictures the earlier messages have: a quote's copy of one is the same picture. */
+  const pics = new Set<string>();
   for (const e of earlier) for (const l of e.split('\n')) {
     const n = normLine(l);
-    if (n && !isPicture(l)) known.add(n);
+    if (isPicture(l)) pics.add(l.replace(/^[\s>]+/, '').trim());
+    else if (n) known.add(n);
   }
   const quoted = (l: string) => /^\s*>/.test(l) || known.has(normLine(l));
   // A "-- " signature at the very end, under the quote (as many mail programs put it, below
@@ -97,9 +100,11 @@ export function newText(text: string, earlier: readonly string[]): NewText {
     }
   }
   // The quote at the end: from the bottom up, while each line is blank, marked or known (or a
-  // picture: the quote's copy of one, left out with it).
+  // picture an earlier message has: the quote's copy of one, left out with it). A picture of the
+  // reply's own stops it, even under a quote header seen before (another reply to the same message).
+  const theirs = (l: string) => isPicture(l) && pics.has(l.trim());
   let k = bottom;
-  while (k > 0 && (!lines[k - 1]!.trim() || quoted(lines[k - 1]!) || isPicture(lines[k - 1]!))) k--;
+  while (k > 0 && (!lines[k - 1]!.trim() || quoted(lines[k - 1]!) || theirs(lines[k - 1]!))) k--;
   let above = lines.length;
   let end = lines.length;
   // A quote only if there's something to it: a marked line, or a long line seen before (a

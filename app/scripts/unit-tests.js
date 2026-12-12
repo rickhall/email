@@ -731,6 +731,11 @@ test('chat: pictures stay where they were written, go with a quote, and a logo e
   // Its own picture kept; the quote's copy of the earlier one left out with the quote.
   const reply = `Looks great!\n${pic}\n\nOn Sun, Jim Doe <jim.doe@example.net> wrote:\n> ${first}\n> ${pic}`;
   assert.equal(newText(reply, [`${first}\n${pic}`]).text, `Looks great!\n${pic}`);
+  // The quote's header seen before (another reply quoted the same message): the reply's own
+  // picture, above it, is still the reply's. A quote's unmarked copy of an earlier one still goes.
+  const said = `On Sun, Jim Doe <jim.doe@example.net> wrote:\n> ${first}`;
+  assert.equal(newText(`Looks great!\n\n${pic}\n\n${said}`, [`👍\n\n${said}`]).text, `Looks great!\n\n${pic}`);
+  assert.equal(newText(`Looks great!\n\n${logo}\n${first}`, [`${first}\n${logo}`]).text, 'Looks great!');
   // A picture alone at the end, nothing quoted: kept.
   assert.equal(newText(`Sunset:\n\n${pic}`, [first]).text, `Sunset:\n\n${pic}`);
   // The same logo under every message: the sender's signature.
