@@ -1929,10 +1929,10 @@ impl Core {
         if let Some(orig) = req.replying_to.map(|id| self.store.threading_of(id)).transpose()?.flatten() {
             (msg.in_reply_to, msg.references) = compose::reply_threading(&orig);
             // (Only a reply can be a reaction: it's to the message In-Reply-To names.) What other
-            // mail programs show goes over the quote the app sends as its body.
+            // mail programs show goes under the quote the app sends as its body, as an answer.
             msg.reaction = req.reaction.clone().filter(|_| msg.in_reply_to.is_some());
             if let Some(e) = &msg.reaction {
-                msg.html = format!("{}{}", compose::reaction_html(e), msg.html);
+                msg.html = format!("{}{}", msg.html, compose::reaction_html(e));
             }
         }
         Ok(msg)
@@ -4317,6 +4317,37 @@ mod unsubscribe_tests {
         // A page: handed back for the window to open.
         let page = core.unsubscribe(signed, UnsubscribeMethod::Link).await.unwrap();
         assert_eq!(page.link.as_deref(), Some("https://example.com/u?id=1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod reaction_tests {
+    use super::*;
+    use crate::store::{HeaderRecord, ListedFolder};
+
+    /// A reaction's body, as other mail programs show it: the quote the app sends as its body,
+    /// then the emoji and "Reacted to your message." under it, as an answer to what's quoted.
+    #[test]
+    fn a_reactions_emoji_goes_under_the_quote() {
+        let dir = std::env::temp_dir().join(format!("mail-core-reaction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let acct = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+        let lf = ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true };
+        core.store.sync_folder_list(acct.id, &[lf]).unwrap();
+        let inbox = core.store.folders(acct.id).unwrap()[0].id;
+        let rec = HeaderRecord { uid: 1, subject: "Lunch".into(), from_addr: "jane.doe@example.net".into(), message_id: Some("<lunch@example.net>".into()), date: 1_800_000_000, ..Default::default() };
+        core.store.upsert_headers(acct.id, inbox, &[rec], &std::collections::HashMap::new()).unwrap();
+        let id = core.store.message_ids_for_uids(inbox, &[1]).unwrap()[0];
+        let req: SendRequest = serde_json::from_value(serde_json::json!({
+            "accountId": acct.id, "to": [{ "name": "Jane Doe", "addr": "jane.doe@example.net" }], "subject": "Re: Lunch",
+            "html": "<blockquote><p>Lunch?</p></blockquote>", "replyingTo": id, "reaction": "👍", "forwarding": null, "draft": null,
+        }))
+        .unwrap();
+        let msg = core.outgoing_of(&acct, &req).unwrap();
+        assert_eq!(msg.reaction.as_deref(), Some("👍"));
+        assert_eq!(msg.html, format!("<blockquote><p>Lunch?</p></blockquote>{}", compose::reaction_html("👍")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

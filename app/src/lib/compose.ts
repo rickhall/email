@@ -118,7 +118,9 @@ export function untouchedQuote(html: string, q: NonNullable<ComposeState['inline
 
 const BLOCK_RE = /<blockquote data-quote-block="([^"]*)"><\/blockquote>/g;
 /** Gmail's quote, as `compose::reply_quote` makes it. */
-const QUOTE_STYLE = 'margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex';
+/** Gmail's quote: its bar is in the style, as other mail programs' styles for a bare
+ *  `<blockquote>` don't draw one (Gmail's web view, phone apps). */
+export const QUOTE_STYLE = 'margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex';
 
 /** An inline answer as sent: the editor's HTML with each block's placeholder replaced by the
  *  block in Gmail's quote markup (the original's CSS once, ahead of the first), the empty

@@ -8767,7 +8767,8 @@ describe('a conversation as a chat', () => {
         return all[all.length - 1];
       });
       assert.equal(draft.replyingTo, id);
-      assert.equal(draft.html, '<blockquote><p>Hi John,</p><p>The seed library opens on Thursday. Could you bring the tomato seeds?</p></blockquote><p>Yes, two packets</p>');
+      // Gmail's quote, its bar in the style: other programs draw none for a bare <blockquote>.
+      assert.equal(draft.html, '<blockquote style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><p>Hi John,</p><p>The seed library opens on Thursday. Could you bring the tomato seeds?</p></blockquote><p>Yes, two packets</p>');
       assert.equal(draft.quoteHtml, null);
       assert.equal(await page.locator('.chat-answering').count(), 0, 'gone once sent');
       // In the chat too: the quote over the answer, in the new bubble.
@@ -8867,7 +8868,7 @@ describe('a conversation as a chat', () => {
         const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.html);
         return all[all.length - 1];
       });
-      assert.equal(html, '<blockquote><p>the tomato seeds</p></blockquote><p>Sure</p>');
+      assert.equal(html, '<blockquote style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><p>the tomato seeds</p></blockquote><p>Sure</p>');
       const mineNow = page.locator('.chat-row.mine').last();
       await mineNow.locator('.chat-quote').waitFor();
       assert.equal(await mineNow.locator('.chat-quote').innerText(), 'the tomato seeds');
@@ -8921,9 +8922,10 @@ describe('a conversation as a chat', () => {
       });
       assert.equal(sent.reaction, '👍');
       assert.equal(sent.draft.replyingTo, id);
-      assert.equal(sent.draft.html, '');
-      const quote = await page.evaluate((h) => [...(new DOMParser().parseFromString(h, 'text/html').querySelector('div.gmail_quote > blockquote')?.children ?? [])].map((e) => e.textContent), sent.draft.quoteHtml);
-      assert.deepEqual(quote, ['Hi John,', 'The seed library opens on Thursday. Could you bring the tomato seeds?']);
+      // The bubble quoted over the reaction, as a reply to a chosen bubble has it (the core puts
+      // the emoji and "Reacted to your message." under it), and nothing quoted under it.
+      assert.equal(sent.draft.html, '<blockquote style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><p>Hi John,</p><p>The seed library opens on Thursday. Could you bring the tomato seeds?</p></blockquote>');
+      assert.equal(sent.draft.quoteHtml, null);
       // On the bubble, as the user's own; not a bubble of its own.
       const chip = first.locator('.chat-react.own');
       await chip.waitFor();

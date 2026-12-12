@@ -749,9 +749,9 @@ mod tests {
         assert_eq!(json, serde_json::json!({ "emoji": "👍", "version": 1 }));
         assert!(parsed.parts[2].content_disposition().is_none(), "not an attachment");
         // In any other program: the emoji and what it is, as plain text too.
-        let with_lead = build(&Outgoing { html: format!("{}<p>Lunch?</p>", reaction_html("👍")), ..msg.clone() }, "r3@example.com", 0).unwrap();
+        let with_lead = build(&Outgoing { html: format!("<blockquote><p>Lunch?</p></blockquote>{}", reaction_html("👍")), ..msg.clone() }, "r3@example.com", 0).unwrap();
         let text = mail_parser::MessageParser::default().parse(&with_lead).unwrap().body_text(0).unwrap().into_owned();
-        assert!(text.replace("\r\n", "\n").starts_with("👍\n\nReacted to your message.\n\nLunch?"), "{text:?}");
+        assert!(text.replace("\r\n", "\n").ends_with("> Lunch?\n👍\n\nReacted to your message."), "{text:?}");
         // Read back as one, and without it an ordinary reply.
         assert_eq!(crate::mime::reaction_of(&raw).as_deref(), Some("👍"));
         let plain = build(&Outgoing { reaction: None, ..msg }, "r2@example.com", 0).unwrap();
