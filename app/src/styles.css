@@ -2231,6 +2231,68 @@ body.resizing iframe {
   border-radius: 50%;
   box-shadow: 0 0 0 1px var(--sep);
 }
+/* React (#131): a row of emoji over the bubble (the picker, for more), fixed to the window. */
+.chat-react-pop {
+  position: fixed;
+  z-index: 40;
+}
+.chat-react-row {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 22px;
+  background: var(--bg-elev);
+  box-shadow: 0 0 0 1px var(--sep), 0 6px 20px rgba(0, 0, 0, 0.14);
+}
+.chat-react-pick {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-2);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.chat-react-pick:hover,
+.chat-react-pick:focus-visible {
+  background: var(--bg-hover);
+}
+.chat-react-pop .emoji-picker {
+  position: static;
+}
+/* Its reactions, under a bubble: an emoji each (how many, when more than one). */
+.chat-reacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.chat-row.mine .chat-reacts {
+  justify-content: flex-end;
+}
+.chat-react {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 11px;
+  background: var(--bg-elev);
+  box-shadow: 0 0 0 1px var(--sep);
+  font-size: 14px;
+  line-height: 20px;
+}
+.chat-react.own {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.chat-react-n {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
 .chat-too-large {
   flex-basis: 100%;
   color: var(--danger, #d93025);

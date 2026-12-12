@@ -132,6 +132,10 @@ export interface MessageSummary {
   fromVouched?: boolean;
   /** its sender's check failed (#104): forged, so its row is marked */
   senderFailed?: boolean;
+  /** a reaction (#131): its emoji (only in a conversation's messages, once its body is in) */
+  reaction?: string | null;
+  /** a reaction's message, the one it replies to, when that's in the conversation */
+  reactsTo?: number | null;
   /** bytes (the whole message, as the server counts it) */
   size?: number;
   /** its recipients (To, then Cc): shown instead of the sender for mail of ours (Sent, Drafts) */
@@ -619,6 +623,9 @@ export interface SendRequest {
   replaces?: number | null;
   /** send_message: seconds it waits for Undo (0: at once); none: 10. At most 60. */
   delaySecs?: number;
+  /** a reaction to `replyingTo` (#131): this emoji, in Gmail's format; the core puts what other
+   *  mail programs show over `html` (the quote) */
+  reaction?: string | null;
 }
 
 export type ReplyMode = 'reply' | 'replyAll' | 'forward';

@@ -8652,6 +8652,94 @@ describe('a conversation as a chat', () => {
     }
   });
 
+  test('a reaction shows on the message it reacts to, not as a bubble of its own', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Seed library');
+      // Jim's ❤️ to John's reply: under that bubble, whose on hover; the bubbles as before.
+      const johns = page.locator('.chat-row', { hasText: 'Sure, I’ll bring two packets.' });
+      const chip = johns.locator('.chat-react');
+      await chip.waitFor();
+      assert.equal(await chip.innerText(), '❤️');
+      assert.equal(await chip.getAttribute('title'), 'Jim Doe reacted with ❤️');
+      assert.equal(await page.locator('.chat-row', { hasText: 'Reacted to your message' }).count(), 0, 'not a bubble');
+      assert.equal(await page.locator('.chat-react').count(), 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('React on a bubble: an emoji from the row goes as a reaction, quoting the bubble, and shows on it; Undo takes it back', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Seed library');
+      const first = page.locator('.chat-row').first();
+      await first.locator('.chat-p').first().waitFor();
+      const id = Number(await first.getAttribute('data-mid'));
+      await first.locator('.chat-bubble').click({ button: 'right' });
+      assert.deepEqual((await page.locator('.ctx-menu .vm-item').allInnerTexts()).slice(0, 2), ['Reply', 'React']);
+      await page.locator('.ctx-menu .vm-item', { hasText: 'React' }).click();
+      const pop = page.locator('.chat-react-pop');
+      await pop.waitFor();
+      // The row stays inside the window.
+      const box = await pop.boundingBox();
+      const size = page.viewportSize();
+      assert.ok(box.y >= 0 && box.y + box.height <= size.height && box.x >= 0 && box.x + box.width <= size.width, JSON.stringify(box));
+      await pop.getByRole('button', { name: '👍' }).click();
+      await page.locator('.toast', { hasText: 'Sending…' }).waitFor();
+      assert.equal(await pop.count(), 0, 'closed once picked');
+      // What went out: a reply to that message, a reaction with 👍, quoting the bubble.
+      const sent = await page.evaluate(() => {
+        const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}'));
+        return all[all.length - 1];
+      });
+      assert.equal(sent.reaction, '👍');
+      assert.equal(sent.draft.replyingTo, id);
+      assert.equal(sent.draft.html, '');
+      const quote = await page.evaluate((h) => [...(new DOMParser().parseFromString(h, 'text/html').querySelector('div.gmail_quote > blockquote')?.children ?? [])].map((e) => e.textContent), sent.draft.quoteHtml);
+      assert.deepEqual(quote, ['Hi John,', 'The seed library opens on Thursday. Could you bring the tomato seeds?']);
+      // On the bubble, as the user's own; not a bubble of its own.
+      const chip = first.locator('.chat-react.own');
+      await chip.waitFor();
+      assert.equal(await chip.getAttribute('title'), 'You reacted with 👍');
+      assert.equal(await page.locator('.chat-row', { hasText: 'Reacted to your message' }).count(), 0);
+      // Undo: gone again.
+      await page.locator('.toast', { hasText: 'Sending…' }).getByRole('button', { name: 'Undo' }).click();
+      await page.waitForFunction(() => !document.querySelector('.chat-react.own'));
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('React: + opens the emoji picker, and any emoji goes; Esc closes it', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Seed library');
+      const first = page.locator('.chat-row').first();
+      await first.locator('.chat-p').first().waitFor();
+      await first.locator('.chat-bubble').click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'React' }).click();
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.chat-react-pop').count(), 0, 'Esc closes it');
+      await first.locator('.chat-bubble').click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'React' }).click();
+      await page.locator('.chat-react-pop').getByRole('button', { name: 'More emoji' }).click();
+      const picker = page.locator('.chat-react-pop .emoji-picker');
+      await picker.waitFor();
+      const box = await picker.boundingBox();
+      assert.ok(box.y >= 0 && box.y + box.height <= page.viewportSize().height, JSON.stringify(box));
+      await picker.locator('.emoji-search').fill('tada');
+      await picker.locator('.emoji-cell').first().click();
+      await first.locator('.chat-react.own').waitFor();
+      assert.equal(await first.locator('.chat-react.own').innerText(), '🎉');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('the whole message: its button stays where it was, and in sight while it scrolls', async () => {
     const { page, errors, close } = await open({ threaded: true, query: '&chat' });
     try {

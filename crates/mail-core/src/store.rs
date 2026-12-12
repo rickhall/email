@@ -90,6 +90,8 @@ fn placed_summary(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
         elsewhere: None,
         from_vouched: r.get(15)?,
         sender_failed: r.get(16)?,
+        reaction: None,
+        reacts_to: None,
     })
 }
 
@@ -175,7 +177,10 @@ CREATE TABLE IF NOT EXISTS messages (
     list_id         TEXT,
     -- its sender's check (#104, `sender_auth_of`): 0 unknown (no results its account's server
     -- wrote, or the user's own), 1 verified, 2 not verified, 3 failed; NULL no body yet
-    sender_auth     INTEGER
+    sender_auth     INTEGER,
+    -- a reaction to the message it replies to (#131, `mime::reaction_of`): its emoji; '' it isn't
+    -- one, NULL no body yet
+    reaction        TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS messages_gm ON messages(account_id, gm_msgid) WHERE gm_msgid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_nobody ON messages(account_id, has_body, date DESC);
@@ -685,6 +690,15 @@ const MIGRATIONS: &[(&str, fn(&Connection) -> Result<()>)] = &[
         }
         if !has("accounts", "notify_muted")? {
             db.execute_batch("ALTER TABLE accounts ADD COLUMN notify_muted INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        Ok(())
+    }),
+    // a reaction's emoji (#131), so a conversation shows it on the message it reacts to (filled
+    // in as bodies are stored; one stored before shows as the reply it also is)
+    ("reactions", |db| {
+        let has: bool = db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='reaction'")?.exists([])?;
+        if !has {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN reaction TEXT;")?;
         }
         Ok(())
     }),
@@ -2296,6 +2310,8 @@ impl Store {
                 elsewhere: r.get(14)?,
                 from_vouched: r.get(15)?,
                 sender_failed: r.get(16)?,
+                reaction: None,
+                reacts_to: None,
             })
         })?;
         Ok(MessagePage { total, messages: rows.collect::<rusqlite::Result<_>>()?, hidden_trash: 0 })
@@ -2430,7 +2446,11 @@ impl Store {
                             WHERE e.message_id = m.id AND f.role IN ('trash', 'junk')),
                     m.keywords,
                     (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
-                    m.from_vouched IS 1, m.sender_auth IS 3
+                    m.from_vouched IS 1, m.sender_auth IS 3,
+                    nullif(m.reaction, ''),
+                    CASE WHEN m.reaction <> '' THEN
+                        (SELECT t.id FROM messages t WHERE t.thread_id = m.thread_id AND t.message_id = m.in_reply_to AND t.id <> m.id ORDER BY t.id LIMIT 1)
+                    END
              FROM messages m WHERE m.thread_id = ?1
              ORDER BY m.date, m.has_body DESC, m.id",
         )?;
@@ -2463,6 +2483,8 @@ impl Store {
                     elsewhere: None,
                     from_vouched: r.get(19)?,
                     sender_failed: r.get(20)?,
+                    reaction: r.get(21)?,
+                    reacts_to: r.get(22)?,
                 },
             ))
         })?;
@@ -3889,11 +3911,12 @@ impl Store {
         let stored = omitted.is_none() && has_attachments && crate::partial::has_omittable(raw);
         let (vouched, auth) = self.sender_marks(id, raw)?;
         let list_id = crate::unsubscribe::list_headers_of(raw).list_id.unwrap_or_default();
+        let reaction = crate::mime::reaction_of(raw).unwrap_or_default();
         self.db().execute(
             "UPDATE messages SET has_body=1, snippet=?2, has_attachments=?3, omitted=?4, attachments_stored=?5, body_indexed=0, head_indexed=0,
-                                 from_vouched=?6, list_id=?7, sender_auth=?8
+                                 from_vouched=?6, list_id=?7, sender_auth=?8, reaction=?9
              WHERE id=?1",
-            params![id, snippet, has_attachments, omitted, stored, vouched, list_id, auth],
+            params![id, snippet, has_attachments, omitted, stored, vouched, list_id, auth, reaction],
         )?;
         Ok(())
     }
@@ -6386,6 +6409,42 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_is_shown_on_the_message_it_reacts_to_once_its_body_is_here() {
+        let dir = std::env::temp_dir().join(format!("mail-core-reaction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "h", 993).unwrap();
+        store
+            .sync_folder_list(acct.id, &[ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true }])
+            .unwrap();
+        let inbox = store.folders(acct.id).unwrap()[0].id;
+        let mk = |uid: u32, mid: &str, irt: Option<&str>| HeaderRecord {
+            gm_msgid: None,
+            gm_labels: None,
+            message_id: Some(mid.into()),
+            in_reply_to: irt.map(Into::into),
+            refs: irt.map(Into::into),
+            ..rec(uid, 0, &[])
+        };
+        store
+            .upsert_headers(acct.id, inbox, &[mk(1, "a@example.com", None), mk(2, "b@example.com", Some("a@example.com")), mk(3, "c@example.com", Some("a@example.com"))], &HashMap::new())
+            .unwrap();
+        let t = store.list_threads(inbox, ThreadScope::default(), 0, 10).unwrap().threads[0].id;
+        let view = || store.thread_messages(t, inbox, ThreadScope::default()).unwrap().messages;
+        let (first, react, reply) = (view()[0].id, view()[1].id, view()[2].id);
+        // No body yet: an ordinary reply, as far as anyone can tell.
+        assert_eq!(view()[1].reaction, None);
+        let gmail = "From: Jane Doe <jane@example.com>\r\nIn-Reply-To: <a@example.com>\r\nSubject: Re: m1\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nJane reacted\r\n--b\r\nContent-Type: text/vnd.google.email-reaction+json\r\n\r\n{\"emoji\":\"👍\",\"version\":1}\r\n--b--\r\n";
+        store.store_body(react, gmail.as_bytes(), None, false, None).unwrap();
+        store.store_body(reply, b"From: Jane Doe <jane@example.com>\r\nSubject: Re: m1\r\n\r\nThanks!\r\n", None, false, None).unwrap();
+        let v = view();
+        assert_eq!((v[1].reaction.as_deref(), v[1].reacts_to), (Some("👍"), Some(first)));
+        assert_eq!((v[2].reaction.as_deref(), v[2].reacts_to), (None, None), "an ordinary reply");
+        assert_eq!((v[0].reaction.as_deref(), v[0].reacts_to), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn threads_by_references() {
         let dir = std::env::temp_dir().join(format!("mail-core-thread-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -7849,12 +7908,12 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap();
         drop(store);
-        let (missed, _) = MIGRATIONS[MIGRATIONS.len() - 2];
+        let (missed, _) = MIGRATIONS[MIGRATIONS.len() - 3];
         assert_eq!(missed, "muted accounts", "the test drops that step's column");
         {
             let db = Connection::open(dir.join("mail.db")).unwrap();
             db.execute("DELETE FROM migrations WHERE name=?1", [missed]).unwrap();
-            db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 1)).unwrap();
+            db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 2)).unwrap();
         }
         let store = Store::open(&dir).unwrap();
         let id = store.accounts().unwrap()[0].id;
@@ -8024,8 +8083,8 @@ mod tests {
             // before the nickname step, which is followed by the ones for shared mailboxes, for
             // search in headers, for remote ids, for the waiting copies' index, for vouched
             // senders, for each account's notifications, for mail through Graph, for List-Ids and
-            // for muted accounts and for senders' checks
-            SCHEMA_VERSION - 11
+            // for muted accounts, for senders' checks and for reactions
+            SCHEMA_VERSION - 12
         ))
         .unwrap();
         drop(db);
@@ -8049,7 +8108,7 @@ mod tests {
         };
         // As version 24 left it: no column for muting (the senders' checks step comes after).
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 2)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 3)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         // Added, not muted; what was set before is kept.
@@ -8091,7 +8150,7 @@ mod tests {
         // step adds it, and the background batches fill it in.
         drop(store);
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 1)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 2)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         let auth = |id: i64| -> Option<i64> { store.rdb().query_row("SELECT sender_auth FROM messages WHERE id=?1", [id], |r| r.get(0)).unwrap() };
@@ -8117,8 +8176,8 @@ mod tests {
              ALTER TABLE accounts DROP COLUMN notify_sound;
              DROP TABLE migrations; PRAGMA user_version={};",
             // at 22, before the Graph step (23), the one for List-Ids (24), the one for muted
-            // accounts (25) and the one for senders' checks (26)
-            SCHEMA_VERSION - 4
+            // accounts (25), the one for senders' checks (26) and the one for reactions (27)
+            SCHEMA_VERSION - 5
         ))
         .unwrap();
         drop(db);
@@ -8139,7 +8198,7 @@ mod tests {
         // As a build of #104 left it: its step (the sender_auth column) as 25, so at 25 without
         // the muted accounts' column; the step for muted accounts (25) is skipped, as done.
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 1)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 2)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         assert_eq!(store.accounts().unwrap().len(), 1, "the accounts read, the column there");

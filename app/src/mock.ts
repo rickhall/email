@@ -1048,10 +1048,22 @@ export function createMockBackend(): Backend {
     /** As Outlook quotes: a rule, the header block, the earlier text as it was. */
     const outlook = (who: { name: string; addr: string }, ago: number, subject: string, earlier: string) =>
       `________________________________\nFrom: ${who.name} <${who.addr}>\nSent: ${day(ago)}\nTo: ${jane.name} <${jane.addr}>\nSubject: ${subject}\n\n${earlier}`;
-    type Msg = { from: { name: string; addr: string }; ago: number; html?: string; text?: string; snippet: string; unread?: boolean; attachments?: Attachment[]; to: { name: string; addr: string }[] };
+    type Msg = {
+      from: { name: string; addr: string };
+      ago: number;
+      html?: string;
+      text?: string;
+      snippet: string;
+      unread?: boolean;
+      attachments?: Attachment[];
+      to: { name: string; addr: string }[];
+      /** A reaction (#131) to the message at this place in the list. */
+      reaction?: [string, number];
+    };
     const place = (subject: string, msgs: Msg[]) => {
       let tid: number | null = null;
       let prev: number | null = null;
+      const placed: number[] = [];
       for (const x of msgs) {
         const mine = x.from.addr === me.addr;
         const folder = mine ? sent : folders.get(inboxId)!;
@@ -1074,7 +1086,9 @@ export function createMockBackend(): Backend {
           sendFailed: false,
           draftId: null,
           to: x.to,
+          ...(x.reaction ? { reaction: x.reaction[0], reactsTo: placed[x.reaction[1]] } : {}),
         };
+        placed.push(m.id);
         meta.set(m.id, { kind: 'person', seed: m.id, accountId, attachments: x.attachments ?? [], cc: false, threadId: m.id });
         quoteSampleFor.set(m.id, { label: 'chat', from: x.from, html: x.html, text: x.text });
         downloaded.add(m.id);
@@ -1083,7 +1097,7 @@ export function createMockBackend(): Backend {
         list.push(m);
         list.sort((a, b) => b.date - a.date);
         folderMsgs.set(folder.id, list);
-        if (prev != null) repliesTo.set(m.id, prev);
+        if (prev != null) repliesTo.set(m.id, m.reactsTo ?? prev);
         tid ??= m.id;
         addToThread(tid, m);
         prev = m.id;
@@ -1150,6 +1164,16 @@ export function createMockBackend(): Backend {
     place(sl, [
       { from: jim, to: [me], ago: 6.5 * 3600, text: s1, snippet: 'The seed library opens on Thursday.' },
       { from: me, to: [jim], ago: 6.4 * 3600, html: `${html(s2)}<div class="signature">John Doe<br>Example Garden Club</div>` + gmail(jim, 6.5 * 3600, html(s1)), snippet: s2 },
+      // Jim's reaction to John's reply, as Gmail sends one: what other programs show is the
+      // emoji and a line over the quote (#131).
+      {
+        from: jim,
+        to: [me],
+        ago: 6.35 * 3600,
+        html: '<p style="font-size:32px">❤️</p><p>Reacted to your message.</p>' + gmail(me, 6.4 * 3600, html(s2)),
+        snippet: '❤️ Reacted to your message.',
+        reaction: ['❤️', 1],
+      },
       { from: jim, to: [me], ago: 6.3 * 3600, text: `Perfect, thanks!\n\nJim\n\n${plain(me, 6.4 * 3600, s2)}`, snippet: 'Perfect, thanks!' },
       // As eM Client writes a reply: a P.S. and no name, then its quote header without colons
       // under a rule, then the quote.
@@ -3431,8 +3455,8 @@ export function createMockBackend(): Backend {
       const delay = Math.min(request.delaySecs ?? 10, 60) * 1000;
       const sendAt = Date.now() + delay;
       try {
-        const q = JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}') as Record<number, { draft: unknown; sendAt: number }>;
-        q[id] = { draft: request.draft, sendAt };
+        const q = JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}') as Record<number, { draft: unknown; sendAt: number; reaction?: string | null }>;
+        q[id] = { draft: request.draft, sendAt, reaction: request.reaction ?? null };
         localStorage.setItem('mock.outgoing', JSON.stringify(q));
       } catch {
         /* storage unavailable */
@@ -3469,6 +3493,8 @@ export function createMockBackend(): Backend {
           sendFailed: false,
           draftId: null,
           to: [...request.to, ...request.cc],
+          // (As the core reads it from the body it sent.)
+          ...(request.reaction && request.replyingTo != null ? { reaction: request.reaction, reactsTo: request.replyingTo } : {}),
         };
         const c = copy;
         if (request.replyingTo != null) repliesTo.set(c.id, request.replyingTo);

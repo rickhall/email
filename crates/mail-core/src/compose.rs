@@ -30,6 +30,9 @@ pub struct Outgoing {
     /// Message-IDs without angle brackets.
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
+    /// A reaction to the message it replies to (#131): this emoji, in Gmail's format, the body
+    /// being what other mail programs show instead.
+    pub reaction: Option<String>,
 }
 
 impl Outgoing {
@@ -418,7 +421,8 @@ pub fn inline_images(html: &str, tag: &str) -> (String, Vec<InlineImage>) {
 
 /// Build the message: multipart/alternative (plain text from the HTML, then HTML — in
 /// multipart/related with its images when it has any), inside multipart/mixed when there are
-/// attachments.
+/// attachments. A reaction's part (`text/vnd.google.email-reaction+json`) goes between the
+/// plain text and the HTML, as Gmail asks: some programs show the first part, some the last.
 pub fn build(msg: &Outgoing, message_id: &str, date: i64) -> Result<Vec<u8>> {
     use mail_builder::mime::MimePart;
     let (html, images) = inline_images(&msg.html, message_id);
@@ -448,7 +452,13 @@ pub fn build(msg: &Outgoing, message_id: &str, date: i64) -> Result<Vec<u8>> {
         }
         MimePart::new("multipart/related", parts)
     };
-    let alternative = MimePart::new("multipart/alternative", vec![MimePart::new("text/plain", text.as_str()), html_part]);
+    let reaction = msg.reaction.as_ref().map(|e| serde_json::json!({ "emoji": e, "version": 1 }).to_string());
+    let mut alternatives = vec![MimePart::new("text/plain", text.as_str())];
+    if let Some(r) = &reaction {
+        alternatives.push(MimePart::new("text/vnd.google.email-reaction+json", r.as_str()));
+    }
+    alternatives.push(html_part);
+    let alternative = MimePart::new("multipart/alternative", alternatives);
     let body = if msg.attachments.is_empty() {
         alternative
     } else {
@@ -462,6 +472,12 @@ pub fn build(msg: &Outgoing, message_id: &str, date: i64) -> Result<Vec<u8>> {
 }
 
 // ------------------------------------------------------------- replies and forwards
+
+/// What a reaction says in mail programs that don't show reactions (#131), over its quote: the
+/// emoji, large, and that it's a reaction, so it reads as a short reply anywhere.
+pub fn reaction_html(emoji: &str) -> String {
+    format!("<p style=\"font-size:32px;line-height:1.25;margin:0 0 8px\">{}</p><p>Reacted to your message.</p>", escape_html(emoji))
+}
 
 /// "Re: x" (once, whatever prefixes the original carried).
 pub fn reply_subject(subject: &str) -> String {
@@ -710,6 +726,39 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_goes_in_gmails_format_between_the_text_and_the_html() {
+        let msg = Outgoing {
+            from: Some(a("john.doe@example.com")),
+            to: vec![a("jane@example.com")],
+            subject: "Re: Lunch".into(),
+            html: "<p>👍</p><p>John Doe reacted to your message.</p>".into(),
+            in_reply_to: Some("a@example.com".into()),
+            references: vec!["a@example.com".into()],
+            reaction: Some("👍".into()),
+            ..Default::default()
+        };
+        let raw = build(&msg, "r@example.com", 0).unwrap();
+        let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.in_reply_to().as_text(), Some("a@example.com"));
+        let types: Vec<String> = parsed.parts[1..]
+            .iter()
+            .map(|p| p.content_type().map(|c| format!("{}/{}", c.ctype(), c.subtype().unwrap_or(""))).unwrap_or_default())
+            .collect();
+        assert_eq!(types, ["text/plain", "text/vnd.google.email-reaction+json", "text/html"]);
+        let json: serde_json::Value = serde_json::from_slice(parsed.parts[2].contents()).unwrap();
+        assert_eq!(json, serde_json::json!({ "emoji": "👍", "version": 1 }));
+        assert!(parsed.parts[2].content_disposition().is_none(), "not an attachment");
+        // In any other program: the emoji and what it is, as plain text too.
+        let with_lead = build(&Outgoing { html: format!("{}<p>Lunch?</p>", reaction_html("👍")), ..msg.clone() }, "r3@example.com", 0).unwrap();
+        let text = mail_parser::MessageParser::default().parse(&with_lead).unwrap().body_text(0).unwrap().into_owned();
+        assert!(text.replace("\r\n", "\n").starts_with("👍\n\nReacted to your message.\n\nLunch?"), "{text:?}");
+        // Read back as one, and without it an ordinary reply.
+        assert_eq!(crate::mime::reaction_of(&raw).as_deref(), Some("👍"));
+        let plain = build(&Outgoing { reaction: None, ..msg }, "r2@example.com", 0).unwrap();
+        assert_eq!(crate::mime::reaction_of(&plain), None);
+    }
+
+    #[test]
     fn pasted_pictures_go_as_parts_of_the_message() {
         // a 1×1 PNG, pasted twice, and one that isn't a picture
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -754,6 +803,7 @@ mod tests {
             attachments: vec![OutAttachment { name: "notes.txt".into(), content_type: "text/plain".into(), data: b"hi".to_vec() }],
             in_reply_to: Some("orig@example.net".into()),
             references: vec!["first@example.net".into(), "orig@example.net".into()],
+            reaction: None,
         };
         let raw = build(&msg, "new@example.com", 1_700_000_000).unwrap();
         let s = String::from_utf8_lossy(&raw);

@@ -1928,6 +1928,12 @@ impl Core {
         };
         if let Some(orig) = req.replying_to.map(|id| self.store.threading_of(id)).transpose()?.flatten() {
             (msg.in_reply_to, msg.references) = compose::reply_threading(&orig);
+            // (Only a reply can be a reaction: it's to the message In-Reply-To names.) What other
+            // mail programs show goes over the quote the app sends as its body.
+            msg.reaction = req.reaction.clone().filter(|_| msg.in_reply_to.is_some());
+            if let Some(e) = &msg.reaction {
+                msg.html = format!("{}{}", compose::reaction_html(e), msg.html);
+            }
         }
         Ok(msg)
     }
@@ -3008,6 +3014,7 @@ impl Core {
                     html: compose::text_to_html(&m.body),
                     attachments: Vec::new(),
                     replying_to: None,
+                    reaction: None,
                     forwarding: None,
                     forward_attachments: Vec::new(),
                     forward_messages: Vec::new(),

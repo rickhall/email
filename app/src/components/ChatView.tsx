@@ -154,6 +154,9 @@ interface Shown {
   cut: boolean;
 }
 
+/** The emoji a reaction offers first (#131); + opens the picker for any other. */
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
 export function ChatView(props: {
   threadId: number;
   messages: MessageSummary[];
@@ -180,6 +183,21 @@ export function ChatView(props: {
     return { name: f?.displayName ?? t('conversationView.anotherFolder'), role: f?.role ?? null };
   };
 
+  /** Reactions (#131), by the message they react to: shown on it, not as bubbles of their own. */
+  const reactionsOn = createMemo(() => {
+    const ids = new Set(props.messages.map((m) => m.id));
+    const out = new Map<number, MessageSummary[]>();
+    for (const m of props.messages) {
+      if (m.reaction && m.reactsTo != null && ids.has(m.reactsTo)) out.set(m.reactsTo, [...(out.get(m.reactsTo) ?? []), m]);
+    }
+    return out;
+  });
+  /** The messages shown as bubbles: all but the reactions. */
+  const list = createMemo(() => {
+    const reactions = new Set([...reactionsOn().values()].flat().map((m) => m.id));
+    return reactions.size ? props.messages.filter((m) => !reactions.has(m.id)) : props.messages;
+  });
+
   /** Every bubble's text: what's new against the messages before it, then without the closing
    *  lines all of a sender's messages share (their signature, learned from what they wrote above
    *  each quote). A message waits for the texts of those before it. */
@@ -188,7 +206,7 @@ export function ChatView(props: {
     const own = new Map<number, string>();
     const earlier: string[] = [];
     const bySender = new Map<string, number[]>();
-    for (const m of props.messages) {
+    for (const m of list()) {
       const full = texts[m.id];
       if (full == null) break;
       const n = newText(full, earlier);
@@ -208,7 +226,7 @@ export function ChatView(props: {
       }
     }
     // A signature under the writer's name and a sign-off, where it wasn't learned.
-    for (const m of props.messages) {
+    for (const m of list()) {
       const s = out.get(m.id);
       if (!s) continue;
       const text = withoutSignOff(s.text, m.fromName);
@@ -217,21 +235,21 @@ export function ChatView(props: {
     return out;
   });
 
-  const people = createMemo(() => new Set(props.messages.filter((m) => !mine(m)).map((m) => m.fromAddr.toLowerCase())).size);
+  const people = createMemo(() => new Set(list().filter((m) => !mine(m)).map((m) => m.fromAddr.toLowerCase())).size);
   /** A bubble chosen to answer (Reply on its menu), and what of it: the part selected, else
    *  all it shows. Shown over the box, and quoted in the reply. */
   const [answering, setAnswering] = createSignal<{ id: number; text: string } | null>(null);
   /** The message the box answers: the one chosen, else the newest from someone else (else the
    *  newest). */
   const replyTo = createMemo(() => {
-    const list = props.messages;
+    const msgs = list();
     const chosen = answering();
-    return (chosen && list.find((m) => m.id === chosen.id)) || ([...list].reverse().find((m) => !mine(m)) ?? list[list.length - 1] ?? null);
+    return (chosen && msgs.find((m) => m.id === chosen.id)) || ([...msgs].reverse().find((m) => !mine(m)) ?? msgs[msgs.length - 1] ?? null);
   });
   /** The chosen bubble, while it's still in the conversation. */
   const answered = createMemo(() => {
     const a = answering();
-    return a && props.messages.some((m) => m.id === a.id) ? a : null;
+    return a && list().some((m) => m.id === a.id) ? a : null;
   });
   function answer(id: number, text: string) {
     setAnswering({ id, text: text.trim() });
@@ -248,14 +266,14 @@ export function ChatView(props: {
   // of each other as one group (one avatar, one time, their corners joined).
   const layout = createMemo(() => {
     const out = new Map<number, { day: string | null; first: boolean; last: boolean }>();
-    const list = props.messages;
+    const msgs = list();
     const dayOf = (m: MessageSummary) => new Date(m.date * 1000).toDateString();
     const together = (a: MessageSummary | undefined, b: MessageSummary | undefined) =>
       !!a && !!b && a.fromAddr.toLowerCase() === b.fromAddr.toLowerCase() && Math.abs(b.date - a.date) < 5 * 60 && dayOf(a) === dayOf(b);
-    list.forEach((m, i) => {
-      const prev = list[i - 1];
+    msgs.forEach((m, i) => {
+      const prev = msgs[i - 1];
       const newDay = !prev || dayOf(prev) !== dayOf(m);
-      out.set(m.id, { day: newDay ? dayLabel(m.date) : null, first: newDay || !together(prev, m), last: !together(m, list[i + 1]) });
+      out.set(m.id, { day: newDay ? dayLabel(m.date) : null, first: newDay || !together(prev, m), last: !together(m, msgs[i + 1]) });
     });
     return out;
   });
@@ -263,7 +281,7 @@ export function ChatView(props: {
   // The groups (runs), each in a box of its own: its bubbles all as wide as its widest, one block.
   const runs = createMemo(() => {
     const out: MessageSummary[][] = [];
-    for (const m of props.messages) {
+    for (const m of list()) {
       if (at(m.id).first || !out.length) out.push([m]);
       else out[out.length - 1]!.push(m);
     }
@@ -368,6 +386,59 @@ export function ChatView(props: {
     setDraft(box.value);
     closeEmoji();
   };
+
+  // ---- reactions (#131): React on a bubble's menu, a row of emoji over it (the picker for more)
+  const [reacting, setReacting] = createSignal<{ m: MessageSummary; x: number; top: number; bottom: number; right: boolean; more: boolean } | null>(null);
+  let reactEl: HTMLDivElement | undefined;
+  createEffect(() => {
+    if (!reacting()) return;
+    const onDown = (e: MouseEvent) => {
+      if (!reactEl?.contains(e.target as Node)) setReacting(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setReacting(null);
+      }
+    };
+    const onMove = () => setReacting(null);
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    scrollEl.addEventListener('scroll', onMove);
+    onCleanup(() => {
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+      scrollEl.removeEventListener('scroll', onMove);
+    });
+  });
+  /** React is offered where Gmail says reactions belong: not on a message to more than 20. */
+  const canReact = (m: MessageSummary) => !m.sending && !m.sendFailed && (m.to?.length ?? 0) < 20;
+  function openReact(m: MessageSummary, bubble: HTMLElement) {
+    const r = bubble.getBoundingClientRect();
+    const right = mine(m);
+    setReacting({ m, x: right ? window.innerWidth - r.right : r.left, top: r.top, bottom: r.bottom, right, more: false });
+  }
+  /** Where the row (or the picker) goes: over the bubble, else under it, inside the window. */
+  const reactTop = (r: { top: number; bottom: number; more: boolean }) => {
+    const h = r.more ? 400 : 44;
+    const above = r.top - h - 6;
+    const y = above >= 8 ? above : r.bottom + 6;
+    return Math.max(8, Math.min(y, window.innerHeight - h - 8));
+  };
+  /** Send a reaction: a reply in Gmail's format, quoting the bubble as a reply from here does,
+   *  with Undo as for any message. Its copy in Sent shows it on the bubble. */
+  async function react(m: MessageSummary, emoji: string) {
+    setReacting(null);
+    try {
+      const quote = quoteOf(shown().get(m.id)?.text ?? '');
+      const q = await sendReplyNow(m.id, people() > 1, '', [], quote || undefined, emoji);
+      props.onSent();
+      sendingToast(q.id, q.sendAt, () => props.onSent());
+    } catch (e) {
+      showToast({ kind: 'error', text: errorMessage(e) });
+    }
+  }
   const [busy, setBusy] = createSignal(false);
   let box!: HTMLTextAreaElement;
   /** The box as tall as its text (up to about seven lines, then it scrolls). */
@@ -491,6 +562,9 @@ export function ChatView(props: {
                         actions={props.actions(m)}
                         onAct={holdPlace}
                         onReply={(text) => answer(m.id, text)}
+                        reactions={reactionsOn().get(m.id) ?? []}
+                        isMine={mine}
+                        onReact={canReact(m) ? (bubble) => openReact(m, bubble) : undefined}
                         onText={(full) => setTexts(m.id, full)}
                       />
                     )}
@@ -501,6 +575,44 @@ export function ChatView(props: {
           </Index>
         </div>
       </div>
+      {/* React: a row of emoji over the bubble, + for the picker. */}
+      <Show when={reacting()}>
+        {(r) => (
+          <div
+            class="chat-react-pop"
+            ref={(el) => (reactEl = el)}
+            role="dialog"
+            aria-label={t('chat.react')}
+            style={{ top: `${reactTop(r())}px`, [r().right ? 'right' : 'left']: `${r().x}px` }}
+          >
+            <Show
+              when={r().more}
+              fallback={
+                <div class="chat-react-row">
+                  <For each={QUICK_REACTIONS}>
+                    {(e) => (
+                      <button type="button" class="chat-react-pick" aria-label={e} onClick={() => void react(r().m, e)}>
+                        {e}
+                      </button>
+                    )}
+                  </For>
+                  <button
+                    type="button"
+                    class="chat-react-pick chat-react-more"
+                    title={t('chat.reactMore')}
+                    aria-label={t('chat.reactMore')}
+                    onClick={() => setReacting({ ...r(), more: true })}
+                  >
+                    <SmileIcon size={18} />
+                  </button>
+                </div>
+              }
+            >
+              <EmojiPicker onPick={(e) => void react(r().m, e)} />
+            </Show>
+          </div>
+        )}
+      </Show>
       {/* The bubble (or the part of it) the reply answers, over the box, with × to answer the
           newest again. */}
       <Show when={answered()}>
@@ -651,6 +763,11 @@ function Bubble(props: {
   onAct: (bubble: HTMLElement) => void;
   /** Reply on its menu: what to answer (the part selected in it, else all it shows). */
   onReply: (text: string) => void;
+  /** Reactions to it (#131), each a message. */
+  reactions: MessageSummary[];
+  isMine: (m: MessageSummary) => boolean;
+  /** React on its menu, where reactions belong: the row of emoji goes over `bubble`. */
+  onReact?: (bubble: HTMLElement) => void;
   onText: (full: string) => void;
 }) {
   const id = props.m.id;
@@ -672,6 +789,20 @@ function Bubble(props: {
     if (untrack(() => props.m.unread) && readChangeCount() === readAt) api.setRead(id, true).catch(() => {});
   });
   const attachments = () => body.shown()?.d.attachments ?? [];
+  /** Its reactions by emoji, in the order they came: who (the user as "You"). */
+  const reactionGroups = createMemo(() => {
+    const out: { emoji: string; names: string[]; own: boolean }[] = [];
+    for (const r of [...props.reactions].sort((a, b) => a.date - b.date)) {
+      const own = props.isMine(r);
+      const name = own ? t('chat.you') : r.fromName || r.fromAddr;
+      const g = out.find((x) => x.emoji === r.reaction);
+      if (g) {
+        if (!g.names.includes(name)) g.names.push(name);
+        g.own ||= own;
+      } else out.push({ emoji: r.reaction!, names: [name], own });
+    }
+    return out;
+  });
 
   return (
     <div class="chat-row" classList={{ mine: props.mine, first: props.first, last: props.last }} data-mid={id}>
@@ -708,7 +839,10 @@ function Bubble(props: {
               const bubble = e.currentTarget;
               const part = sel && !sel.isCollapsed && bubble.contains(sel.anchorNode) && bubble.contains(sel.focusNode) ? sel.toString().trim() : '';
               const text = part || shownText;
-              bodyMenu(e, id, shownText, text ? [{ label: t('chat.reply'), run: () => props.onReply(text) }] : []);
+              const first = text ? [{ label: t('chat.reply'), run: () => props.onReply(text) }] : [];
+              const react = props.onReact;
+              if (react) first.push({ label: t('chat.react'), run: () => react(bubble) });
+              bodyMenu(e, id, shownText, first);
             }}
           >
             <Show when={props.shown} fallback={<div class="chat-skel" aria-hidden="true" />}>
@@ -757,6 +891,26 @@ function Bubble(props: {
             </span>
           </Show>
         </div>
+        {/* Its reactions: an emoji each, with how many when more than one, whose on hover. */}
+        <Show when={reactionGroups().length > 0}>
+          <div class="chat-reacts">
+            <For each={reactionGroups()}>
+              {(g) => (
+                <span
+                  class="chat-react"
+                  classList={{ own: g.own }}
+                  title={t('chat.reactedBy', { names: g.names.join(', '), emoji: g.emoji })}
+                  aria-label={t('chat.reactedBy', { names: g.names.join(', '), emoji: g.emoji })}
+                >
+                  {g.emoji}
+                  <Show when={g.names.length > 1}>
+                    <span class="chat-react-n">{g.names.length}</span>
+                  </Show>
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
         <Show when={attachments().length > 0}>
           <div class="chat-att">
             <AttachmentChips messageId={id} list={attachments()} />

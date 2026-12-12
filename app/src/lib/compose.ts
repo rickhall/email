@@ -416,8 +416,16 @@ export function shortQuote(quoteHtml: string, inner: string): string {
 /** A reply to message `id` (to everyone with `all`) with `html` as its text, sent from where it
  *  is: what Reply makes (the account, the address it came to, the recipients, the quote under
  *  it), without a compose window or a signature. Waits for Undo as Settings says.
- *  `quote`: what to quote of the original, as HTML, in place of all of it. */
-export async function sendReplyNow(id: number, all: boolean, html: string, files: FileInfo[] = [], quote?: string): Promise<{ id: number; sendAt: number }> {
+ *  `quote`: what to quote of the original, as HTML, in place of all of it. `reaction`: it's a
+ *  reaction with this emoji (#131), `html` empty. */
+export async function sendReplyNow(
+  id: number,
+  all: boolean,
+  html: string,
+  files: FileInfo[] = [],
+  quote?: string,
+  reaction?: string,
+): Promise<{ id: number; sendAt: number }> {
   const mode = all ? 'replyAll' : 'reply';
   const r = await api.replyContext(id, mode);
   const c: ComposeState = {
@@ -441,7 +449,7 @@ export async function sendReplyNow(id: number, all: boolean, html: string, files
     signatureId: null,
     signatureHtml: null,
   };
-  return api.sendMessage({ ...request(c, null), delaySecs: undoSeconds() });
+  return api.sendMessage({ ...request(c, null), delaySecs: undoSeconds(), reaction: reaction ?? null });
 }
 
 /** A message taken back (undo, or edit after a failure): back into a compose window. */
