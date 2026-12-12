@@ -415,8 +415,12 @@ export function ChatView(props: {
     setBusy(true);
     try {
       const pictures = pasted.map((p) => `<p><img src="${p.src}" width="${p.width}" height="${p.height}"></p>`).join('');
-      const quote = quoteOf(chosen?.text ?? shown().get(to.id)?.text ?? '');
-      const q = await sendReplyNow(to.id, people() > 1, html(text) + pictures, sending, quote || undefined);
+      // A bubble chosen (Reply on it): what of it is answered goes over the answer, as a quote,
+      // and nothing under it; so every mail program, and the chat on both sides, shows what it's
+      // for. Else the bubble answered is quoted under it, as replies are.
+      const q = chosen
+        ? await sendReplyNow(to.id, people() > 1, `<blockquote>${quoteOf(chosen.text)}</blockquote>${html(text)}${pictures}`, sending, null)
+        : await sendReplyNow(to.id, people() > 1, html(text) + pictures, sending, quoteOf(shown().get(to.id)?.text ?? '') || undefined);
       setDraft('');
       setFiles([]);
       setPics([]);

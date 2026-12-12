@@ -8566,15 +8566,21 @@ describe('a conversation as a chat', () => {
       await page.keyboard.type('Yes, two packets');
       await box.press('Enter');
       await page.locator('.toast', { hasText: 'Sending…' }).waitFor();
-      // It answers that message (not the newest, Jim's P.S.), quoting what it showed.
+      // It answers that message (not the newest, Jim's P.S.), what it showed quoted over the
+      // answer and nothing under it: any mail program shows what it's for.
       const draft = await page.evaluate(() => {
         const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft);
         return all[all.length - 1];
       });
       assert.equal(draft.replyingTo, id);
-      const quote = await page.evaluate((h) => [...(new DOMParser().parseFromString(h, 'text/html').querySelector('div.gmail_quote > blockquote')?.children ?? [])].map((e) => e.textContent), draft.quoteHtml);
-      assert.deepEqual(quote, ['Hi John,', 'The seed library opens on Thursday. Could you bring the tomato seeds?']);
+      assert.equal(draft.html, '<blockquote><p>Hi John,</p><p>The seed library opens on Thursday. Could you bring the tomato seeds?</p></blockquote><p>Yes, two packets</p>');
+      assert.equal(draft.quoteHtml, null);
       assert.equal(await page.locator('.chat-answering').count(), 0, 'gone once sent');
+      // In the chat too: the quote over the answer, in the new bubble.
+      const mineNow = page.locator('.chat-row.mine').last();
+      await mineNow.locator('.chat-quote').waitFor();
+      assert.match(await mineNow.locator('.chat-quote').innerText(), /Could you bring the tomato seeds\?/);
+      assert.equal(await mineNow.locator('.chat-text').last().innerText(), 'Yes, two packets');
       // Undo: the text and the bubble answered come back.
       await page.locator('.toast', { hasText: 'Sending…' }).getByRole('button', { name: 'Undo' }).click();
       await answer.waitFor();
@@ -8640,12 +8646,14 @@ describe('a conversation as a chat', () => {
       await page.keyboard.type('Sure');
       await box.press('Enter');
       await page.locator('.toast', { hasText: 'Sending…' }).waitFor();
-      const quoteHtml = await page.evaluate(() => {
-        const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.quoteHtml);
+      const html = await page.evaluate(() => {
+        const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.html);
         return all[all.length - 1];
       });
-      const quote = await page.evaluate((h) => new DOMParser().parseFromString(h, 'text/html').querySelector('div.gmail_quote > blockquote')?.innerHTML, quoteHtml);
-      assert.equal(quote, '<p>the tomato seeds</p>');
+      assert.equal(html, '<blockquote><p>the tomato seeds</p></blockquote><p>Sure</p>');
+      const mineNow = page.locator('.chat-row.mine').last();
+      await mineNow.locator('.chat-quote').waitFor();
+      assert.equal(await mineNow.locator('.chat-quote').innerText(), 'the tomato seeds');
       assert.deepEqual(errors, []);
     } finally {
       await close();
