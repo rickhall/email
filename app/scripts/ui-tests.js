@@ -8767,7 +8767,8 @@ describe('a conversation as a chat', () => {
         return all[all.length - 1];
       });
       assert.equal(draft.replyingTo, id);
-      assert.equal(draft.html, '<blockquote><p>Hi John,</p><p>The seed library opens on Thursday. Could you bring the tomato seeds?</p></blockquote><p>Yes, two packets</p>');
+      // Gmail's quote, its bar in the style: other programs draw none for a bare <blockquote>.
+      assert.equal(draft.html, '<blockquote style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><p>Hi John,</p><p>The seed library opens on Thursday. Could you bring the tomato seeds?</p></blockquote><p>Yes, two packets</p>');
       assert.equal(draft.quoteHtml, null);
       assert.equal(await page.locator('.chat-answering').count(), 0, 'gone once sent');
       // In the chat too: the quote over the answer, in the new bubble.
@@ -8867,7 +8868,7 @@ describe('a conversation as a chat', () => {
         const all = Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.html);
         return all[all.length - 1];
       });
-      assert.equal(html, '<blockquote><p>the tomato seeds</p></blockquote><p>Sure</p>');
+      assert.equal(html, '<blockquote style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><p>the tomato seeds</p></blockquote><p>Sure</p>');
       const mineNow = page.locator('.chat-row.mine').last();
       await mineNow.locator('.chat-quote').waitFor();
       assert.equal(await mineNow.locator('.chat-quote').innerText(), 'the tomato seeds');

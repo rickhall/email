@@ -3,7 +3,7 @@ import { createStore } from 'solid-js/store';
 import { api, errorMessage, type FileInfo, type FolderRole, type MessageDetail, type MessageSummary } from '../api';
 import { createMessageBody } from '../lib/body';
 import { PICTURE, commonTail, mayBeReaction, newText, pictureLine, reactionEmoji, withoutSignOff, withoutTail } from '../lib/chat';
-import { GMAIL_LIMIT, sendingToast, sendReplyNow } from '../lib/compose';
+import { GMAIL_LIMIT, QUOTE_STYLE, sendingToast, sendReplyNow } from '../lib/compose';
 import { onFileDropOn, pickFiles } from '../lib/windows';
 import { pastedPictures, scalePicture } from '../lib/pictures';
 import { dayLabel, fmtSize, longDate, timeOfDay } from '../lib/format';
@@ -662,7 +662,7 @@ export function ChatView(props: {
       .map((ls) => {
         const q = ls.every((l) => /^\s*>/.test(l));
         const body = ls.map((l) => esc((q ? l.replace(/^\s*>\s?/, '') : l).trim())).join('<br>');
-        return q ? `<blockquote><p>${body}</p></blockquote>` : `<p>${body}</p>`;
+        return q ? `<blockquote style="${QUOTE_STYLE}"><p>${body}</p></blockquote>` : `<p>${body}</p>`;
       })
       .join('');
 
@@ -680,7 +680,7 @@ export function ChatView(props: {
       // and nothing under it; so every mail program, and the chat on both sides, shows what it's
       // for. Else the bubble answered is quoted under it, as replies are.
       const q = chosen
-        ? await sendReplyNow(to.id, people() > 1, `<blockquote>${quoteOf(chosen.text)}</blockquote>${html(text)}${pictures}`, sending, null)
+        ? await sendReplyNow(to.id, people() > 1, `<blockquote style="${QUOTE_STYLE}">${quoteOf(chosen.text)}</blockquote>${html(text)}${pictures}`, sending, null)
         : await sendReplyNow(to.id, people() > 1, html(text) + pictures, sending, quoteOf(shown().get(to.id)?.text ?? '') || undefined);
       setDraft('');
       setFiles([]);
