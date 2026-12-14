@@ -4708,6 +4708,24 @@ describe('unsubscribe', () => {
       return [...window.__headerSeen].filter((s) => !s.startsWith('-'));
     });
 
+  test('in a conversation it ends the sender\'s line, as in the reader: the shield\'s room is by the sender', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&newsletters' });
+    try {
+      await row(page, 'Example Weekly').click();
+      const card = page.locator('.card-msg.expanded').last();
+      await hasTextWithin(card.locator('.unsub-btn .on'), 'Unsubscribe', 4000, 'the button');
+      const ends = await card.evaluate((c) => {
+        const right = (sel) => Math.round(c.querySelector(sel).getBoundingClientRect().right);
+        return { line: right('.reader-from-line'), unsub: right('.unsub-slot'), shield: right('.sender-check-slot') };
+      });
+      assert.equal(ends.unsub, ends.line, `Unsubscribe at the end of the line: ${JSON.stringify(ends)}`);
+      assert.ok(ends.shield < ends.unsub, 'the shield\'s room before it');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('a newsletter has it beside its sender; a personal message and one in Spam have none; nothing in the header moves', async () => {
     const { page, errors, close } = await open({ threaded: false, query: '&newsletters' });
     try {

@@ -180,10 +180,12 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
                 &lt;{props.m.fromAddr}&gt;
               </span>
             </Show>
-            {/* A newsletter's (#117), as in the reader: its room kept for every card. */}
-            <UnsubscribeButton messageId={id} detail={detail()} from={{ name: props.m.fromName || null, addr: props.m.fromAddr }} folderId={props.m.folderId} />
-            {/* Who it's from, as checked on arrival (#104), as in the reader: its room kept too. */}
+            {/* Who it's from, as checked on arrival (#104), as in the reader: its room kept for
+                every card. By the sender, before Unsubscribe: Unsubscribe ends the line, as in the
+                reader, and not the shield's room, empty for most mail. */}
             <SenderCheckMark check={detail()?.id === id ? detail()?.senderCheck : null} spam={detail()?.id === id ? detail()?.spam : null} />
+            {/* A newsletter's (#117), as in the reader: its room kept too. */}
+            <UnsubscribeButton messageId={id} detail={detail()} from={{ name: props.m.fromName || null, addr: props.m.fromAddr }} folderId={props.m.folderId} />
           </div>
           <div class="recips">
             <Show when={detail()} fallback={<span class="recips-label">&nbsp;</span>}>
