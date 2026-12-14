@@ -4708,21 +4708,41 @@ describe('unsubscribe', () => {
       return [...window.__headerSeen].filter((s) => !s.startsWith('-'));
     });
 
-  test('in a conversation it ends the sender\'s line, as in the reader: the shield\'s room is by the sender', async () => {
-    const { page, errors, close } = await open({ threaded: true, query: '&newsletters' });
+  /** Where the shown label's text ends (not its box: the labels share the room of the longest). */
+  const textEnd = (within) =>
+    within.evaluate((c) => {
+      const r = document.createRange();
+      r.selectNodeContents(c.querySelector('.unsub-labels > .on'));
+      const b = r.getBoundingClientRect();
+      return { right: Math.round(b.right), top: Math.round(b.top) };
+    });
+  const rightOf = (loc) => loc.evaluate((e) => Math.round(e.getBoundingClientRect().right));
+
+  test('it ends the line: the sender\'s in the reader, under the card\'s buttons in a conversation', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&newsletters' });
     try {
       await row(page, 'Example Weekly').click();
-      const card = page.locator('.card-msg.expanded').last();
-      await hasTextWithin(card.locator('.unsub-btn .on'), 'Unsubscribe', 4000, 'the button');
-      const ends = await card.evaluate((c) => {
-        const right = (sel) => Math.round(c.querySelector(sel).getBoundingClientRect().right);
-        return { line: right('.reader-from-line'), unsub: right('.unsub-slot'), shield: right('.sender-check-slot') };
-      });
-      assert.equal(ends.unsub, ends.line, `Unsubscribe at the end of the line: ${JSON.stringify(ends)}`);
-      assert.ok(ends.shield < ends.unsub, 'the shield\'s room before it');
-      assert.deepEqual(errors, []);
+      await hasTextWithin(button(page).locator('.on'), 'Unsubscribe', 4000, 'the button');
+      const line = await rightOf(page.locator('.reader-head .reader-from-line'));
+      const text = await textEnd(page.locator('.reader-head'));
+      assert.ok(line - text.right >= 0 && line - text.right <= 4, `in the reader, at the line's end: ${line} ${JSON.stringify(text)}`);
     } finally {
       await close();
+    }
+    const conv = await open({ threaded: true, query: '&newsletters' });
+    try {
+      await row(conv.page, 'Example Weekly').click();
+      const card = conv.page.locator('.card-msg.expanded').last();
+      await hasTextWithin(card.locator('.unsub-btn .on'), 'Unsubscribe', 4000, 'the button');
+      const more = await rightOf(card.locator('.card-acts .act-btn').last());
+      const text = await textEnd(card);
+      assert.ok(Math.abs(more - text.right) <= 6, `in a card, under its last button: ${more} ${JSON.stringify(text)}`);
+      const date = await card.locator('.cm-head-date').evaluate((e) => Math.round(e.getBoundingClientRect().bottom));
+      assert.ok(text.top >= date, `under the date and the buttons: ${date} ${JSON.stringify(text)}`);
+      assert.equal(await card.locator('.reader-from-line .unsub-slot').count(), 0, 'not on the sender\'s line');
+      assert.deepEqual([...errors, ...conv.errors], []);
+    } finally {
+      await conv.close();
     }
   });
 

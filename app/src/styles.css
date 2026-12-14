@@ -1074,6 +1074,8 @@ body.resizing iframe {
 }
 .unsub-labels {
   display: inline-grid;
+  /* each at the slot's right end: the one shown ends the line, not the longest one's room */
+  justify-items: end;
 }
 .unsub-labels > span {
   grid-area: 1 / 1;
