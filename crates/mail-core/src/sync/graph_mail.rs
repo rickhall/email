@@ -9,6 +9,11 @@
 //!   The listing is complete (`MailService::lists_every_folder`).
 //! - **Messages** are addressed by their immutable Graph id (`entries.remote_id`), which a
 //!   message keeps when it moves.
+//!   Their In-Reply-To and References, which put them in their conversations, and their size
+//!   come as Exchange's own properties (`fields`), which the delta won't bring: a first listing
+//!   reads them from the folder's list before the delta's pages, and new mail asks for them
+//!   message by message. A listing brings the messages it already has too, so one stored
+//!   without them gets them (`GraphService::relist_once`).
 //! - **A folder's sync** is Graph's delta query. The first listing (or one after the delta link
 //!   expired) goes through every page on one session, newest 100 first; at its end the
 //!   messages it didn't bring are removed and the delta link is kept (`folders.delta_link`),
@@ -26,7 +31,8 @@
 //!   message already gone counts as done, so an action tried again after a broken connection
 //!   doesn't fail on what went through the first time.
 //!
-//! Sending stays SMTP. Tags and snooze go through Graph as before (`crate::graph`).
+//! Sending goes through Graph too (`send_task`). Tags and snooze go through Graph as before
+//! (`crate::graph`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -45,6 +51,29 @@ use crate::store::{AddressKind, FlagChange, FolderSyncState, HeaderRecord, Liste
 
 /// What's asked for each message: enough for the list.
 const SELECT: &str = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,isDraft,flag,hasAttachments,internetMessageId";
+/// Exchange's properties for what the list's fields lack (Graph has no field for them): the
+/// In-Reply-To and References headers, which put a message in its conversation, and its size.
+const IN_REPLY_TO: &str = "String 0x1042";
+const REFERENCES: &str = "String 0x1039";
+const SIZE: &str = "Integer 0x0E08";
+fn expand() -> String {
+    let expand = format!("singleValueExtendedProperties($filter=id eq '{IN_REPLY_TO}' or id eq '{REFERENCES}' or id eq '{SIZE}')");
+    format!("$expand={}", urlencode(&expand))
+}
+/// [`SELECT`] and those properties, for a list's query (not the delta's: see [`delta_fields`]).
+fn fields() -> String {
+    format!("$select={SELECT}&{}", expand())
+}
+/// The delta's: [`SELECT`] alone. Documented as taking `$expand`, the delta refuses these
+/// properties ("Parsing OData Select and Expand failed"), so they come from the folder's list
+/// ([`props_fields`]) in a first listing, and message by message for new mail.
+fn delta_fields() -> String {
+    format!("$select={SELECT}")
+}
+/// Those properties alone, by message id.
+fn props_fields() -> String {
+    format!("$select=id&{}", expand())
+}
 /// Pages (of up to 200 messages) of one folder per step: a big folder doesn't hold up the
 /// others for long.
 const PAGES_PER_STEP: usize = 10;
@@ -52,6 +81,26 @@ const PAGES_PER_STEP: usize = 10;
 /// often anyway: flags changed elsewhere don't change the counts.
 const QUIET_RECHECK: Duration = Duration::from_secs(10 * 60);
 const ROOT: &str = "/v1.0/me/mailFolders";
+
+/// Outlook's own folders, by their well-known names, left out of the listing with what's in
+/// them, as Exchange's IMAP leaves them out, so an account's folders are the same either way:
+/// the Outbox (Outlook's, while it sends; Email has its own), Sync Issues (Outlook's logs; its
+/// Conflicts, Local Failures and Server Failures are in it), and Conversation History (chat
+/// logs).
+const HIDDEN: [&str; 3] = ["outbox", "syncissues", "conversationhistory"];
+
+/// A folder of a listing page (`f`) under `parent`'s path: itself, and whether it has folders
+/// in it to list. `None`: one of [`HIDDEN`], and nothing in it is listed either.
+fn listed_folder(f: &Value, parent: &[String], roles: &HashMap<String, FolderRole>, hidden: &HashSet<String>) -> Option<(ListedFolder, bool)> {
+    let id = f["id"].as_str()?;
+    if hidden.contains(id) {
+        return None;
+    }
+    let mut path = parent.to_vec();
+    path.push(f["displayName"].as_str().unwrap_or("?").to_string());
+    let children = f["childFolderCount"].as_u64().unwrap_or(0) > 0;
+    Some((ListedFolder { raw_name: id.to_string(), path, role: roles.get(id).copied(), selectable: true }, children))
+}
 
 /// Through Graph (see the module).
 pub struct GraphService {
@@ -64,8 +113,9 @@ pub struct GraphService {
 /// What the sessions of one account share.
 #[derive(Default)]
 struct Known {
-    /// The well-known folders' ids, by role (asked once).
-    roles: Mutex<Option<HashMap<String, FolderRole>>>,
+    /// The well-known folders' ids, by role, and those of Outlook's own left out of the
+    /// listing ([`HIDDEN`]) (asked once).
+    roles: Mutex<Option<(HashMap<String, FolderRole>, HashSet<String>)>>,
     /// Each folder's (total, unread) in the latest listing, by Graph id.
     counts: Mutex<HashMap<String, (u32, u32)>>,
     /// When each folder (by id) was last asked for its changes.
@@ -73,6 +123,17 @@ struct Known {
 }
 
 impl GraphService {
+    /// Listings before this build didn't ask for what puts a message in its conversation
+    /// (`fields`): an account's folders are listed again once, to fill it in.
+    pub fn relist_once(store: &crate::store::Store, account_id: i64) -> Result<()> {
+        let key = format!("graph.fields.{account_id}");
+        if !store.choice(&key, false)? {
+            store.relist_folders(account_id)?;
+            store.set_choice(&key, true)?;
+        }
+        Ok(())
+    }
+
     pub fn new(email: String, graph: Arc<Graph>) -> GraphService {
         GraphService { email, graph, known: Arc::default() }
     }
@@ -103,6 +164,12 @@ impl MailService for GraphService {
 struct Listing {
     next: String,
     seen: HashSet<String>,
+    /// The folder's list of Exchange's properties (`props_fields`), read before the delta's
+    /// pages: its next page, until it's done.
+    props_next: Option<String>,
+    /// Those properties by message id (`singleValueExtendedProperties`), for the delta's
+    /// messages, which come without them.
+    props: HashMap<String, Value>,
 }
 
 pub struct GraphSession {
@@ -130,16 +197,21 @@ impl GraphSession {
         Ok(out)
     }
 
-    async fn roles(&self) -> Result<HashMap<String, FolderRole>> {
+    /// The well-known folders' ids: (by role, left out).
+    async fn roles(&self) -> Result<(HashMap<String, FolderRole>, HashSet<String>)> {
         if let Some(r) = self.known.roles.lock().unwrap().clone() {
             return Ok(r);
         }
         let mut out = HashMap::new();
-        for name in ["inbox", "sentitems", "drafts", "deleteditems", "junkemail", "archive"] {
+        let mut hidden = HashSet::new();
+        for name in ["inbox", "sentitems", "drafts", "deleteditems", "junkemail", "archive"].into_iter().chain(HIDDEN) {
             match self.call("GET", &format!("{ROOT}/{name}?$select=id"), None).await {
                 Ok(v) => {
-                    if let (Some(id), Some(role)) = (v["id"].as_str(), role_of(name)) {
+                    let Some(id) = v["id"].as_str() else { continue };
+                    if let Some(role) = role_of(name) {
                         out.insert(id.to_string(), role);
+                    } else {
+                        hidden.insert(id.to_string());
                     }
                 }
                 // A mailbox without an Archive folder, say.
@@ -147,8 +219,8 @@ impl GraphSession {
                 Err(e) => return Err(e),
             }
         }
-        *self.known.roles.lock().unwrap() = Some(out.clone());
-        Ok(out)
+        *self.known.roles.lock().unwrap() = Some((out.clone(), hidden.clone()));
+        Ok((out, hidden))
     }
 
     /// The message's whole MIME.
@@ -213,7 +285,7 @@ impl GraphSession {
             ServerOp::Append { folder, raw } => {
                 // Graph makes a draft of a message it's given: right for Drafts only (and
                 // Microsoft files sent mail in Sent Items itself).
-                if self.roles().await?.get(folder) != Some(&FolderRole::Drafts) {
+                if self.roles().await?.0.get(folder) != Some(&FolderRole::Drafts) {
                     return Err(GraphRejected("Microsoft Graph can only add a message to Drafts".into()).into());
                 }
                 self.graph
@@ -270,7 +342,7 @@ impl MailSession for GraphSession {
 
     fn list_folders(&mut self) -> BoxFuture<'_, Result<Vec<ListedFolder>>> {
         Box::pin(async move {
-            let roles = self.roles().await?;
+            let (roles, hidden) = self.roles().await?;
             // Depth first. An error anywhere fails the whole listing: a partial one would remove
             // the folders missing from it, and their mail.
             let mut out = Vec::new();
@@ -278,14 +350,12 @@ impl MailSession for GraphSession {
             let mut todo: Vec<(String, Vec<String>)> = vec![(format!("{ROOT}?$top=100&includeHiddenFolders=false"), Vec::new())];
             while let Some((path, parent)) = todo.pop() {
                 for f in self.get_all(&path).await? {
-                    let Some(id) = f["id"].as_str() else { continue };
-                    let mut p = parent.clone();
-                    p.push(f["displayName"].as_str().unwrap_or("?").to_string());
-                    if f["childFolderCount"].as_u64().unwrap_or(0) > 0 {
-                        todo.push((format!("{ROOT}/{}/childFolders?$top=100", enc(id)), p.clone()));
+                    let Some((folder, children)) = listed_folder(&f, &parent, &roles, &hidden) else { continue };
+                    if children {
+                        todo.push((format!("{ROOT}/{}/childFolders?$top=100", enc(&folder.raw_name)), folder.path.clone()));
                     }
-                    counts.insert(id.to_string(), counts_of(&f));
-                    out.push(ListedFolder { raw_name: id.to_string(), path: p, role: roles.get(id).copied(), selectable: true });
+                    counts.insert(folder.raw_name.clone(), counts_of(&f));
+                    out.push(folder);
                 }
             }
             *self.known.counts.lock().unwrap() = counts;
@@ -482,7 +552,7 @@ async fn changes(pages: &mut dyn Pages, ctx: &FolderCtx<'_>, link: String) -> Re
     let store = ctx.store;
     let id = ctx.folder.id;
     let mut path = path_of(&link);
-    let mut known = store.local_remote_ids(id)?.into_iter().collect();
+    let mut known: HashSet<String> = store.local_remote_ids(id)?.into_iter().collect();
     for _ in 0..PAGES_PER_STEP {
         let v = match pages.get(&path).await {
             Ok(v) => v,
@@ -494,7 +564,25 @@ async fn changes(pages: &mut dyn Pages, ctx: &FolderCtx<'_>, link: String) -> Re
             }
             Err(e) => return Err(e),
         };
-        apply(ctx, page_of(&v), &mut known, true, None)?;
+        // New messages' properties, one by one (the delta doesn't bring them; few at a time).
+        let mut props = HashMap::new();
+        for m in page_of(&v) {
+            let Some(mid) = m["id"].as_str() else { continue };
+            if m.get("@removed").is_some() || known.contains(mid) {
+                continue;
+            }
+            match pages.get(&format!("/v1.0/me/messages/{}?{}", enc(mid), props_fields())).await {
+                Ok(p) => {
+                    if let Some(p) = p.get("singleValueExtendedProperties") {
+                        props.insert(mid.to_string(), p.clone());
+                    }
+                }
+                // Gone meanwhile (the next changes say so), or refused: it comes without them.
+                Err(e) if e.is::<GraphRejected>() => tracing::debug!("no conversation headers for a new message: {e:#}"),
+                Err(e) => return Err(e),
+            }
+        }
+        apply(ctx, &with_props(page_of(&v), &props), &mut known, true, None)?;
         if let Some(next) = v["@odata.nextLink"].as_str() {
             store.set_delta_link(id, Some(next))?;
             path = path_of(next);
@@ -525,13 +613,42 @@ async fn first_listing(
         // them again, already known. Only the delta's pages count as seen: one of these deleted
         // or moved before the delta starts is in neither its listing nor its later changes, so
         // the cleanup at the end must be free to remove it.
-        let v = pages.get(&format!("{ROOT}/{raw}/messages?$top=100&$orderby=receivedDateTime%20desc&$select={SELECT}")).await?;
+        let v = pages.get(&format!("{ROOT}/{raw}/messages?$top=100&$orderby=receivedDateTime%20desc&{}", fields())).await?;
         apply(ctx, page_of(&v), &mut known, false, None)?;
-        listings.insert(folder.id, Listing { next: format!("{ROOT}/{raw}/messages/delta?$select={SELECT}"), seen: HashSet::new() });
+        listings.insert(
+            folder.id,
+            Listing {
+                next: format!("{ROOT}/{raw}/messages/delta?{}", delta_fields()),
+                seen: HashSet::new(),
+                props_next: Some(format!("{ROOT}/{raw}/messages?$top=1000&{}", props_fields())),
+                props: HashMap::new(),
+            },
+        );
     }
     let total = server.map_or(0, |s| s.0 as u64);
     for _ in 0..PAGES_PER_STEP {
         let listing = listings.get_mut(&folder.id).expect("listing under way");
+        if let Some(path) = listing.props_next.take() {
+            let v = match pages.get(&path).await {
+                Ok(v) => v,
+                // Refused: the messages come without them, rather than not at all.
+                Err(e) if e.is::<GraphRejected>() => {
+                    tracing::warn!(folder = folder.raw_name, "Microsoft Graph refused the conversation headers: {e:#}");
+                    continue;
+                }
+                Err(e) => {
+                    listings.remove(&folder.id);
+                    return Err(e);
+                }
+            };
+            for m in page_of(&v) {
+                if let (Some(id), Some(p)) = (m["id"].as_str(), m.get("singleValueExtendedProperties")) {
+                    listing.props.insert(id.to_string(), p.clone());
+                }
+            }
+            listing.props_next = v["@odata.nextLink"].as_str().map(path_of);
+            continue;
+        }
         let v = match pages.get(&listing.next).await {
             Ok(v) => v,
             Err(e) => {
@@ -541,7 +658,8 @@ async fn first_listing(
                 return Err(e);
             }
         };
-        apply(ctx, page_of(&v), &mut known, false, Some(&mut listing.seen))?;
+        let page = with_props(page_of(&v), &listing.props);
+        apply(ctx, &page, &mut known, false, Some(&mut listing.seen))?;
         (ctx.report)(Progress::Headers { folder_id: folder.id, done: listing.seen.len() as u64, total });
         if let Some(next) = v["@odata.nextLink"].as_str() {
             listing.next = path_of(next);
@@ -562,6 +680,20 @@ async fn first_listing(
         }
     }
     Ok(Step::More)
+}
+
+/// A page's messages with their properties from `props` (by id) where they came without.
+fn with_props(page: &[Value], props: &HashMap<String, Value>) -> Vec<Value> {
+    page.iter()
+        .map(|m| match (m.get("singleValueExtendedProperties"), m["id"].as_str().and_then(|id| props.get(id))) {
+            (None, Some(p)) => {
+                let mut m = m.clone();
+                m["singleValueExtendedProperties"] = p.clone();
+                m
+            }
+            _ => m.clone(),
+        })
+        .collect()
 }
 
 fn page_of(v: &Value) -> &[Value] {
@@ -594,7 +726,7 @@ fn apply(
         if let Some(seen) = seen.as_deref_mut() {
             seen.insert(id.to_string());
         }
-        if known.contains(id) {
+        if known.contains(id) && incremental {
             changes.push(FlagChange { uid: 0, remote_id: Some(id.to_string()), flags: flags_of(m), keywords: Vec::new(), labels: None });
         } else if fresh.iter().all(|r| r.remote_id.as_deref() != Some(id)) {
             fresh.push(record(m));
@@ -612,21 +744,21 @@ fn apply(
         }
         changed.push(folder_id);
     }
-    if !fresh.is_empty() {
-        known.extend(fresh.iter().filter_map(|r| r.remote_id.clone()));
+    // (A listing's records include those already known: see `upsert_headers`.)
+    let new: Vec<&HeaderRecord> = fresh.iter().filter(|r| r.remote_id.as_ref().is_some_and(|id| !known.contains(id))).collect();
+    if !new.is_empty() {
         changed.push(folder_id);
     }
+    let new_unread: Vec<Address> =
+        new.iter().filter(|r| r.flags & flags::SEEN == 0).filter_map(|r| r.remote_id.clone().map(Address::Remote)).collect();
+    known.extend(fresh.iter().filter_map(|r| r.remote_id.clone()));
     if !changed.is_empty() {
         changed.sort_unstable();
         changed.dedup();
         (ctx.report)(Progress::Changed(changed));
     }
-    if incremental {
-        let at: Vec<Address> =
-            fresh.iter().filter(|r| r.flags & flags::SEEN == 0).filter_map(|r| r.remote_id.clone().map(Address::Remote)).collect();
-        if !at.is_empty() {
-            (ctx.report)(Progress::NewMail { folder_id, at });
-        }
+    if incremental && !new_unread.is_empty() {
+        (ctx.report)(Progress::NewMail { folder_id, at: new_unread });
     }
     Ok(())
 }
@@ -724,6 +856,22 @@ fn addr(v: &Value) -> (String, String) {
     (v["emailAddress"]["name"].as_str().unwrap_or("").to_string(), v["emailAddress"]["address"].as_str().unwrap_or("").to_string())
 }
 
+/// One of the message's `singleValueExtendedProperties` (as `fields` asks for them) by its id,
+/// which Graph may write otherwise ("Integer 0xe08" for "Integer 0x0E08").
+fn property<'a>(m: &'a Value, id: &str) -> Option<&'a str> {
+    let tag = |id: &str| -> Option<(String, u32)> {
+        let (kind, hex) = id.trim().split_once(' ')?;
+        let hex = hex.trim().strip_prefix("0x").or_else(|| hex.trim().strip_prefix("0X"))?;
+        Some((kind.to_ascii_lowercase(), u32::from_str_radix(hex, 16).ok()?))
+    };
+    let want = tag(id)?;
+    m["singleValueExtendedProperties"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"].as_str().and_then(tag).as_ref() == Some(&want))?["value"]
+        .as_str()
+}
+
 fn record(m: &Value) -> HeaderRecord {
     let (from_name, from_addr) = addr(&m["from"]);
     let to_addrs = ["toRecipients", "ccRecipients"]
@@ -736,6 +884,14 @@ fn record(m: &Value) -> HeaderRecord {
         .collect::<Vec<_>>()
         .join(", ");
     let date = m["receivedDateTime"].as_str().and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()).map_or(0, |d| d.timestamp());
+    // An id that's really one of the message's addresses isn't one (as `mime::parse_header`).
+    let own: HashSet<String> = [&m["from"]]
+        .into_iter()
+        .chain(["toRecipients", "ccRecipients"].iter().flat_map(|k| m[*k].as_array().into_iter().flatten()))
+        .map(|r| addr(r).1.to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let ids = |prop: &str| property(m, prop).and_then(|v| crate::mime::stored_ids(v, &own));
     HeaderRecord {
         uid: 0,
         remote_id: m["id"].as_str().map(str::to_string),
@@ -745,14 +901,14 @@ fn record(m: &Value) -> HeaderRecord {
         keywords: Vec::new(),
         message_id: m["internetMessageId"].as_str().map(|s| s.trim().trim_start_matches('<').trim_end_matches('>').to_string()),
         original_message_id: None,
-        in_reply_to: None,
-        refs: None,
+        in_reply_to: ids(IN_REPLY_TO),
+        refs: ids(REFERENCES),
         subject: m["subject"].as_str().unwrap_or("").to_string(),
         from_name,
         from_addr,
         to_addrs,
         date,
-        size: 0,
+        size: property(m, SIZE).and_then(|v| v.parse().ok()).unwrap_or(0),
         flags: flags_of(m),
         has_attachments: m["hasAttachments"].as_bool().unwrap_or(false),
     }
@@ -761,6 +917,19 @@ fn record(m: &Value) -> HeaderRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outlooks_own_folders_are_left_out_with_what_is_in_them() {
+        let roles = HashMap::from([("in".to_string(), FolderRole::Inbox)]);
+        let hidden = HashSet::from(["sync".to_string()]);
+        let page = |id: &str, name: &str, kids: u64| json!({ "id": id, "displayName": name, "childFolderCount": kids });
+        let (inbox, kids) = listed_folder(&page("in", "Inbox", 1), &[], &roles, &hidden).unwrap();
+        assert_eq!((inbox.raw_name.as_str(), inbox.role, kids), ("in", Some(FolderRole::Inbox), true));
+        let (sub, _) = listed_folder(&page("a", "Projects", 0), &inbox.path, &roles, &hidden).unwrap();
+        assert_eq!(sub.path, vec!["Inbox".to_string(), "Projects".to_string()]);
+        // Sync Issues: not listed, so its three folders aren't asked for.
+        assert!(listed_folder(&page("sync", "Sync Issues", 3), &[], &roles, &hidden).is_none());
+    }
     use crate::model::{Account, Folder, Provider};
     use crate::store::Store;
     use std::collections::VecDeque;
@@ -769,16 +938,25 @@ mod tests {
     struct Fake {
         answers: VecDeque<Result<Value>>,
         asked: Vec<String>,
+        /// Answers to the requests for Exchange's properties (`props_fields`), apart; an empty
+        /// page, or a message without them, when there are none.
+        props: VecDeque<Result<Value>>,
+        props_asked: Vec<String>,
     }
 
     impl Fake {
         fn new(answers: Vec<Result<Value>>) -> Fake {
-            Fake { answers: answers.into(), asked: Vec::new() }
+            Fake { answers: answers.into(), asked: Vec::new(), props: VecDeque::new(), props_asked: Vec::new() }
         }
     }
 
     impl Pages for Fake {
         fn get<'a>(&'a mut self, path: &'a str) -> BoxFuture<'a, Result<Value>> {
+            if path.contains(&props_fields()) || path.starts_with("/props") {
+                self.props_asked.push(path.to_string());
+                let next = self.props.pop_front().unwrap_or_else(|| Ok(json!({ "value": [] })));
+                return Box::pin(async move { next });
+            }
             self.asked.push(path.to_string());
             let next = self.answers.pop_front().unwrap_or_else(|| panic!("no answer for {path}"));
             Box::pin(async move { next })
@@ -1124,6 +1302,95 @@ mod tests {
         assert_eq!(flags_of(&json!({ "isRead": true, "isDraft": true })), flags::SEEN | flags::DRAFT);
         assert_eq!(flag_patch("\\Seen", false), Some(json!({ "isRead": false })));
         assert_eq!(flag_patch("\\Answered", true), None);
+    }
+
+    #[test]
+    fn a_messages_conversation_headers_and_size_come_from_exchanges_properties() {
+        let m = json!({
+            "id": "AAkALg-2",
+            "from": { "emailAddress": { "name": "Jane Doe", "address": "jane.doe@example.com" } },
+            "toRecipients": [{ "emailAddress": { "name": "John Doe", "address": "john.doe@example.com" } }],
+            "internetMessageId": "<reply@example.com>",
+            "singleValueExtendedProperties": [
+                { "id": "String 0x1042", "value": "<parent@example.com>" },
+                // An id that's really an address of the message's isn't one.
+                { "id": "String 0x1039", "value": "<root@example.com>\r\n <john.doe@example.com> <parent@example.com>" },
+                { "id": "Integer 0xe08", "value": "1234" }
+            ]
+        });
+        let r = record(&m);
+        assert_eq!(r.in_reply_to.as_deref(), Some("parent@example.com"));
+        assert_eq!(r.refs.as_deref(), Some("root@example.com parent@example.com"));
+        assert_eq!(r.size, 1234, "its id as Graph may write it, without the leading zero");
+        let m2 = json!({ "id": "x", "singleValueExtendedProperties": [{ "id": "integer 0x0E08", "value": "99" }, { "id": "String 0x1043", "value": "<x@y>" }] });
+        assert_eq!((record(&m2).size, record(&m2).in_reply_to), (99, None), "case aside; another property isn't it");
+        let bare = record(&msg("a", true));
+        assert_eq!((bare.in_reply_to, bare.refs, bare.size), (None, None, 0));
+        // Asked for with the list's fields, the delta's too.
+        assert!(fields().starts_with(&format!("$select={SELECT}&$expand=singleValueExtendedProperties%28%24filter%3Did%20eq%20%27String%200x1042%27")));
+        assert!(!delta_fields().contains("expand"), "the delta refuses them");
+    }
+
+    #[test]
+    fn a_listing_puts_a_message_stored_without_its_headers_in_its_conversation() {
+        let s = Setup::new("refs");
+        let inbox = s.folder("AAMk-inbox");
+        listed(&s, &inbox);
+        let thread = |remote: &str| {
+            let id = s.store.message_ids_for_remote_ids(inbox.id, &[remote]).unwrap()[0];
+            s.store.message_thread_id(id).unwrap().unwrap()
+        };
+        assert_ne!(thread("a"), thread("b"), "stored without their headers, as before");
+        // Listed again (`relist_once`), b says it answers a.
+        GraphService::relist_once(&s.store, s.account.id).unwrap();
+        GraphService::relist_once(&s.store, s.account.id).unwrap();
+        // From the folder's list (the delta brings them without), over two pages.
+        let mut pages = Fake::new(vec![
+            page(vec![msg("a", true), msg("b", true)], None, None),
+            page(vec![msg("a", true), msg("b", true)], None, Some("/delta-2")),
+        ]);
+        pages.props.push_back(page(vec![json!({ "id": "a" })], Some("/props-2"), None));
+        pages.props.push_back(page(vec![json!({ "id": "b", "singleValueExtendedProperties": [{ "id": "String 0x1042", "value": "<a@example.com>" }] })], None, None));
+        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &inbox, None, &mut None);
+        assert_eq!(r.unwrap(), Step::Done);
+        assert_eq!(pages.asked.len(), 2, "listed once more, not on every start");
+        assert!(pages.props_asked[0].contains("/messages?$top=1000&$select=id&$expand="), "{:?}", pages.props_asked);
+        assert_eq!(pages.props_asked[1], "/props-2");
+        assert!(pages.asked[1].contains("/messages/delta?$select=") && !pages.asked[1].contains("expand"));
+        assert_eq!(thread("a"), thread("b"));
+        assert_eq!(s.ids(&inbox), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_listing_goes_on_without_the_conversation_headers_if_graph_refuses_them() {
+        let s = Setup::new("props-refused");
+        let inbox = s.folder("AAMk-inbox");
+        let mut pages = Fake::new(vec![
+            page(vec![msg("a", true)], None, None),
+            page(vec![msg("a", true), msg("b", true)], None, Some("/delta-1")),
+        ]);
+        pages.props.push_back(Err(GraphRejected("Microsoft Graph refused (400): Parsing OData Select and Expand failed".into()).into()));
+        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &inbox, None, &mut None);
+        assert_eq!(r.unwrap(), Step::Done);
+        assert_eq!(s.ids(&inbox), ["a", "b"]);
+    }
+
+    #[test]
+    fn new_mail_from_the_delta_asks_for_its_conversation_headers() {
+        let s = Setup::new("new-props");
+        let inbox = s.folder("AAMk-inbox");
+        listed(&s, &inbox);
+        let mut pages = Fake::new(vec![page(vec![msg("c", false), msg("a", false)], None, Some("/delta-2"))]);
+        pages.props.push_back(Ok(json!({ "id": "c", "singleValueExtendedProperties": [{ "id": "String 0x1042", "value": "<a@example.com>" }] })));
+        let (r, _) = s.step(&mut pages, &mut HashMap::new(), &inbox, None, &mut None);
+        assert_eq!(r.unwrap(), Step::Done);
+        assert_eq!(pages.props_asked.len(), 1, "for the new one only: {:?}", pages.props_asked);
+        assert!(pages.props_asked[0].starts_with("/v1.0/me/messages/c?$select=id&$expand="));
+        let thread = |remote: &str| {
+            let id = s.store.message_ids_for_remote_ids(inbox.id, &[remote]).unwrap()[0];
+            s.store.message_thread_id(id).unwrap().unwrap()
+        };
+        assert_eq!(thread("c"), thread("a"));
     }
 
     #[test]

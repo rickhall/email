@@ -500,6 +500,14 @@ async fn add_shared_mailbox(core: State<'_, Arc<Core>>, account_id: i64, address
     core.add_shared_mailbox(account_id, &address).await.map_err(err)
 }
 
+/// A Microsoft account's mail through Microsoft Graph or IMAP, its shared mailboxes' with it
+/// (`Core::set_mail_graph`).
+#[tauri::command]
+async fn set_mail_graph(app: tauri::AppHandle, core: State<'_, Arc<Core>>, account_id: i64, on: bool) -> Res<()> {
+    let core = core.inner().clone();
+    core.set_mail_graph(account_id, on, |url| open_sign_in(&app, &url)).await.map_err(err)
+}
+
 #[tauri::command]
 async fn disable_graph(core: State<'_, Arc<Core>>, account_id: i64) -> Res<()> {
     core.disable_graph(account_id).map_err(err)
@@ -2335,6 +2343,7 @@ pub fn run() {
             remove_account,
             enable_graph,
             disable_graph,
+            set_mail_graph,
             add_shared_mailbox,
             default_mail_status,
             make_default_mail,

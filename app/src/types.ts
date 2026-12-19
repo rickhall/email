@@ -13,6 +13,8 @@ export interface Account {
   keywords: boolean | null;
   /** Microsoft: tags and snooze go through Microsoft Graph (the user allowed it) */
   graph: boolean;
+  /** Microsoft: its mail through Microsoft Graph, not IMAP (Settings › Accounts › Connection) */
+  mailGraph: boolean;
   /** a shared mailbox of another Microsoft account, opened with that account's sign-in: its id;
    *  null: an account of its own */
   sharedOf: number | null;
@@ -1019,6 +1021,7 @@ export interface CommandMap {
   take_mailto_links: { args: Record<string, never>; ret: string[] };
   enable_graph: { args: { accountId: number }; ret: void };
   disable_graph: { args: { accountId: number }; ret: void };
+  set_mail_graph: { args: { accountId: number; on: boolean }; ret: void };
   add_shared_mailbox: { args: { accountId: number; address: string }; ret: Account };
   forget_address: { args: { addr: string }; ret: void };
   export_plan: { args: { accountId: number }; ret: ExportPlan };

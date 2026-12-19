@@ -3192,6 +3192,71 @@ describe('shared mailboxes', () => {
   });
 });
 
+describe('mail through Microsoft Graph', () => {
+  test('a Microsoft account’s Connection tab switches its mail to Microsoft Graph and back, after saying what it takes', async () => {
+    const { page, errors, close } = await open({
+      threaded: false,
+      query: '&shared',
+      init: () => localStorage.setItem('graph.offered', JSON.stringify(['john@example.net'])),
+    });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      const card = await accountCard(page, 'john@example.net', 'Connection');
+      const way = card.locator('.st-field', { has: page.locator('.st-field-label', { hasText: 'Mail through' }) });
+      await way.locator('.st-mail-way', { hasText: 'IMAP' }).waitFor();
+      await card.locator('.st-field', { hasText: 'Incoming (IMAP)' }).waitFor();
+      // Canceled: nothing changes.
+      await way.getByRole('button', { name: 'Use Microsoft Graph instead…' }).click();
+      const confirm = page.locator('.modal.confirm');
+      await confirm.getByText(/Get john@example\.net’s mail through Microsoft Graph\? Each folder is scanned again.*mail already downloaded stays/).waitFor();
+      await confirm.getByRole('button', { name: 'Cancel' }).click();
+      await confirm.waitFor({ state: 'detached' });
+      assert.equal(await way.locator('.st-mail-way').textContent(), 'IMAP');
+      // Switched: Graph's sign-in first (tags and snooze weren't on), then it says so.
+      await way.getByRole('button', { name: 'Use Microsoft Graph instead…' }).click();
+      await confirm.getByRole('button', { name: 'Switch' }).click();
+      await page.locator('.st-acct-msg', { hasText: 'Switched: john@example.net’s folders are being scanned again.' }).waitFor({ timeout: 4000 });
+      assert.equal(await way.locator('.st-mail-way').textContent(), 'Microsoft Graph');
+      assert.equal(await card.locator('.st-field', { hasText: 'Incoming (IMAP)' }).count(), 0, 'no IMAP server to name');
+      await card.locator('.st-tab', { hasText: 'Services' }).click();
+      await card.getByText('On, as Outlook categories').waitFor();
+      // And back.
+      await card.locator('.st-tab', { hasText: 'Connection' }).click();
+      await way.getByRole('button', { name: 'Use IMAP instead…' }).click();
+      await confirm.getByText(/Tags and snooze still go through Microsoft Graph/).waitFor();
+      await confirm.getByRole('button', { name: 'Switch' }).click();
+      await way.locator('.st-mail-way', { hasText: 'IMAP' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('shared mailboxes through Microsoft Graph', () => {
+  test('a work account’s shared mailboxes switch with it, the confirmation naming them', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&shared' });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      const card = await accountCard(page, 'john@example.net', 'Connection');
+      const way = card.locator('.st-field', { has: page.locator('.st-field-label', { hasText: 'Mail through' }) });
+      await way.getByRole('button', { name: 'Use Microsoft Graph instead…' }).click();
+      const confirm = page.locator('.modal.confirm');
+      await confirm.getByText(/Its shared mailboxes go too \(team@example\.net\)\. If opening them isn’t allowed yet, Microsoft’s sign-in page asks for that\./).waitFor();
+      await confirm.getByRole('button', { name: 'Switch' }).click();
+      await page.locator('.st-acct-msg', { hasText: 'Switched: john@example.net’s folders are being scanned again.' }).waitFor({ timeout: 4000 });
+      assert.equal(await card.locator('.st-field-label', { hasText: 'Shared mailboxes' }).count(), 0, 'no setting of their own');
+      await way.getByRole('button', { name: 'Use IMAP instead…' }).click();
+      await confirm.getByText(/Its shared mailboxes go too \(team@example\.net\)\.$/).waitFor();
+      await confirm.getByRole('button', { name: 'Switch' }).click();
+      await way.locator('.st-mail-way', { hasText: 'IMAP' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('unread mail out of sight', () => {
   test('an account with unread mail scrolled out of the sidebar or the rail shows at that edge; a click brings it into view', async () => {
     const { page, errors, close } = await open({ threaded: false, query: '&shared' });
@@ -3904,7 +3969,8 @@ describe('accounts', () => {
   });
 
   test('a Microsoft account can turn on tags and snooze', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    // (Added where its organization didn't allow Microsoft Graph: its mail over IMAP.)
+    const { page, errors, close } = await open({ threaded: false, query: '&nograph' });
     try {
       // From Settings › Accounts (the sidebar has no + any more).
       assert.equal(await page.locator('.sidebar [aria-label="Add account"]').count(), 0);
@@ -3937,6 +4003,28 @@ describe('accounts', () => {
       const acct = await accountCard(page, 'jane@outlook.com', 'Services');
       await acct.getByText('On, as Outlook categories').waitFor();
       await page.keyboard.press('Escape');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a Microsoft account added gets its mail through Microsoft Graph, tags and snooze with it: nothing to offer', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.keyboard.press('Control+,');
+      await page.locator('.settings .st-nav-item', { hasText: 'Accounts' }).click().catch(() => {});
+      await page.getByRole('button', { name: '+ Add account' }).click();
+      await page.fill('input[placeholder="you@example.com"]', 'jane@outlook.com');
+      await page.getByRole('button', { name: 'Continue with Microsoft' }).click();
+      await page.waitForSelector('.sidebar .account-name:has-text("jane@outlook.com")', { timeout: 15000 });
+      await page.waitForTimeout(1500);
+      assert.equal(await page.locator('.graph-offer').count(), 0, 'tags and snooze not offered: they come with Graph');
+      await page.keyboard.press('Control+,');
+      const card = await accountCard(page, 'jane@outlook.com', 'Connection');
+      await card.locator('.st-mail-way', { hasText: 'Microsoft Graph' }).waitFor();
+      await card.locator('.st-tab', { hasText: 'Services' }).click();
+      await card.getByText('On, as Outlook categories').waitFor();
       assert.deepEqual(errors, []);
     } finally {
       await close();

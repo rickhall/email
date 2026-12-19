@@ -11,7 +11,7 @@
 //! Changes made here go out through the outbox (`actions::ServerOp::Graph`); changes made
 //! elsewhere come in by `snapshot`, every few minutes (see `sync::graph_task`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
@@ -234,11 +234,27 @@ pub enum Change<'a> {
 
 pub struct Graph {
     session: Arc<Session>,
+    /// Another mailbox than the signed-in user's (a shared mailbox, by its address): its paths
+    /// are `/users/{address}/…` where the signed-in user's are `/me/…`.
+    mailbox: Option<String>,
 }
 
 impl Graph {
     pub fn new(session: Arc<Session>) -> Graph {
-        Graph { session }
+        Graph { session, mailbox: None }
+    }
+
+    /// Graph for the shared mailbox `address`, signed in as `session`'s user.
+    pub fn for_mailbox(session: Arc<Session>, address: &str) -> Graph {
+        Graph { session, mailbox: Some(address.to_string()) }
+    }
+
+    /// `path` (`/v1.0/me/…`) for this Graph's mailbox.
+    fn in_mailbox(&self, path: &str) -> String {
+        match (&self.mailbox, path.strip_prefix("/v1.0/me/")) {
+            (Some(address), Some(rest)) => format!("/v1.0/users/{}/{rest}", encode(address)),
+            _ => path.to_string(),
+        }
     }
 
     /// One request; JSON back (Null for an empty answer). See [`Graph::request`].
@@ -273,7 +289,7 @@ impl Graph {
                 headers.push(("Content-Type", kind));
             }
             // A space ends the request line: Microsoft's front end answers 400 (in HTML).
-            let path = path.replace(' ', "%20");
+            let path = self.in_mailbox(path).replace(' ', "%20");
             let (status, head, text) =
                 crate::oauth::https_raw(HOST, method, &path, &headers, body.map_or("", |b| b.1), Some(activity)).await?;
             if (200..300).contains(&status) {
@@ -458,10 +474,62 @@ impl Graph {
         Ok(snap)
     }
 
+    /// The same account's Graph, for sending (`oauth::GRAPH_SEND_SCOPES`; a shared mailbox's,
+    /// `GRAPH_SHARED_SEND_SCOPES`). Sent from a shared mailbox's own path, Outlook files the copy
+    /// in its Sent Items, not the signed-in user's.
+    pub fn for_sending(&self) -> Graph {
+        let scopes = if self.mailbox.is_some() { crate::oauth::GRAPH_SHARED_SEND_SCOPES } else { crate::oauth::GRAPH_SEND_SCOPES };
+        Graph { session: Arc::new(self.session.for_scopes(scopes)), mailbox: self.mailbox.clone() }
+    }
+
+    /// Send a message as it was written (`raw`, MIME) to `recipients`: Outlook files the copy in
+    /// Sent Items. Graph takes the recipients from the message, so those it doesn't name (Bcc)
+    /// are added in a Bcc line, which Outlook leaves out of what it delivers. `Ok(false)`: too
+    /// large for Graph to take in one request (`fits_in_one_send`); nothing was sent.
+    pub async fn send_mime(&self, raw: &[u8], recipients: &[String]) -> Result<bool> {
+        use base64::Engine;
+        let raw = with_bcc(raw, recipients);
+        if !fits_in_one_send(raw.len()) {
+            return Ok(false);
+        }
+        let body = base64::engine::general_purpose::STANDARD.encode(&raw);
+        self.request("POST", "/v1.0/me/sendMail", Some(("text/plain", &body)), &Activity::default()).await?;
+        Ok(true)
+    }
+
     /// Check that Graph answers for this account (after the user allowed it).
     pub async fn check(&self) -> Result<()> {
         self.call("GET", "/v1.0/me/mailFolders/inbox?$select=id", None).await.map(|_| ()).map_err(|e| anyhow!("{e:#}"))
     }
+}
+
+/// Graph takes at most 4 MB in a request, and a message goes as base64 (a third larger).
+pub fn fits_in_one_send(raw_len: usize) -> bool {
+    raw_len.div_ceil(3) * 4 <= 4_000_000
+}
+
+/// `raw` with a Bcc line naming the `recipients` its To and Cc don't (none: `raw` as it is).
+pub fn with_bcc(raw: &[u8], recipients: &[String]) -> Vec<u8> {
+    let named: HashSet<String> = mail_parser::MessageParser::default()
+        .parse_headers(raw)
+        .map(|m| {
+            [m.to(), m.cc()]
+                .into_iter()
+                .flatten()
+                .flat_map(|a| a.iter())
+                .filter_map(|a| a.address())
+                .map(str::to_ascii_lowercase)
+                .collect()
+        })
+        .unwrap_or_default();
+    let bcc: Vec<&str> = recipients.iter().map(String::as_str).filter(|r| !named.contains(&r.to_ascii_lowercase())).collect();
+    if bcc.is_empty() {
+        return raw.to_vec();
+    }
+    // One address a line, so a long list keeps within a header line's limit.
+    let mut out = format!("Bcc: {}\r\n", bcc.join(",\r\n ")).into_bytes();
+    out.extend_from_slice(raw);
+    out
 }
 
 /// The keywords a message should have, from Graph: its categories as tags (`tag_for` maps a
@@ -481,6 +549,45 @@ pub fn keywords_from(snap: &Snapshot, message_id: &str, tag_for: &HashMap<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_mailboxs_paths_are_its_own() {
+        struct NoTokens;
+        impl crate::oauth::TokenStore for NoTokens {
+            fn refresh_token(&self, _: &str) -> Result<String> {
+                bail!("none")
+            }
+            fn save_refresh_token(&self, _: &str, _: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+        let store: Arc<dyn crate::oauth::TokenStore> = Arc::new(NoTokens);
+        let session = Arc::new(Session::graph("john.doe@example.com", store));
+        let own = Graph::new(session.clone());
+        assert_eq!(own.in_mailbox("/v1.0/me/mailFolders/inbox"), "/v1.0/me/mailFolders/inbox");
+        let shared = Graph::for_mailbox(session, "sales+eu@example.com");
+        assert_eq!(shared.in_mailbox("/v1.0/me/mailFolders/inbox?$select=id"), "/v1.0/users/sales%2Beu%40example.com/mailFolders/inbox?$select=id");
+        // A next page's link names the mailbox already.
+        assert_eq!(shared.in_mailbox("/v1.0/users/x/mailFolders"), "/v1.0/users/x/mailFolders");
+        assert_eq!(shared.for_sending().in_mailbox("/v1.0/me/sendMail"), "/v1.0/users/sales%2Beu%40example.com/sendMail");
+    }
+
+    #[test]
+    fn recipients_the_message_doesnt_name_go_in_a_bcc_line_for_graph() {
+        let raw = b"From: John Doe <john.doe@example.com>\r\nTo: Jane Doe <jane.doe@example.com>\r\nCc: team@example.org\r\nSubject: Hi\r\n\r\nHello\r\n";
+        let all = |r: &[&str]| r.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Everyone named: the message as it is.
+        assert_eq!(with_bcc(raw, &all(&["Jane.Doe@example.com", "team@example.org"])), raw.to_vec());
+        let out = String::from_utf8(with_bcc(raw, &all(&["jane.doe@example.com", "team@example.org", "boss@example.net", "x@example.net"]))).unwrap();
+        assert!(out.starts_with("Bcc: boss@example.net,\r\n x@example.net\r\nFrom: John Doe"), "{out}");
+        assert!(out.ends_with("\r\n\r\nHello\r\n"));
+    }
+
+    #[test]
+    fn a_message_too_large_for_one_graph_request_is_told() {
+        assert!(fits_in_one_send(2_900_000));
+        assert!(!fits_in_one_send(3_100_000));
+    }
 
     #[test]
     fn thunderbird_colours_find_their_outlook_ones() {

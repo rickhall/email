@@ -113,6 +113,12 @@ pub fn parse_msg_ids(raw: &str, ignore_addrs: &HashSet<String>) -> Vec<String> {
     out
 }
 
+/// An In-Reply-To or References value as it's stored: its ids ([`parse_msg_ids`]), space-separated;
+/// None without any.
+pub fn stored_ids(raw: &str, ignore_addrs: &HashSet<String>) -> Option<String> {
+    join_ids(parse_msg_ids(raw, ignore_addrs))
+}
+
 fn join_ids(ids: Vec<String>) -> Option<String> {
     (!ids.is_empty()).then(|| ids.join(" "))
 }

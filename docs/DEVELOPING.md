@@ -179,11 +179,48 @@ Some Microsoft mailboxes (old Outlook.com and Hotmail ones, #77) accept the IMAP
 never open ("User is authenticated but not connected"), while Graph reads them. Such an account's
 mail goes through Graph: `sync::graph_mail::GraphService`, the second `MailService`, driven by
 the same sync tasks as IMAP (see How sync works).
+- **New Microsoft accounts** start on Graph (`Core::add_microsoft_account`): the sign-in asks
+  for the mail and Graph together (`microsoft_browser` with `graph`), then Graph's own token is
+  kept and checked (`keep_graph_token`), and the account gets `graph` and `mail_graph`. Where
+  Graph isn't allowed, its mail goes over IMAP as before: refused after the page, the sign-in's
+  IMAP check runs on the same token (`microsoft_imap_check`); refused at the page (an
+  administrator's consent needed, or declined: `graph_refused`), a second sign-in asks for the
+  mail alone. The mock's `?nograph` plays such an organization.
 - **When:** an account that allows Graph (`accounts.graph`, above) with `accounts.mail_graph`
-  set (`Store::set_mail_graph`, which starts every folder again when it changes: the copies'
-  addresses are the other kind's). For now only `mailsync graph-mail --data-dir <dir> <address>
-  on|off` sets it, with the app quit; the app will offer it (#77, step 4). With `mail_graph` but
-  without Graph allowed, the account syncs nothing and its status says how to allow it.
+  set: Settings › Accounts › the account › Connection › Mail through (`Core::set_mail_graph`,
+  after a confirmation saying each folder is listed again; Graph's sign-in first when it isn't
+  allowed yet; refused while actions are still on their way, which name messages the old way),
+  or `mailsync graph-mail --data-dir <dir> <address> on|off` with the app quit. With
+  `mail_graph` but without Graph allowed, the account syncs nothing and its status says how to
+  allow it.
+- **Outlook's own folders** are left out of the listing, as Exchange's IMAP leaves them out, so
+  an account's folders are the same either way (`graph_mail::HIDDEN`, found by their well-known
+  names with the roles): the Outbox, Sync Issues (with its Conflicts, Local Failures and Server
+  Failures) and Conversation History.
+- **Shared mailboxes** go with their account (`Core::set_mail_graph`): an account's mail,
+  its shared mailboxes' included, goes one way. A shared mailbox added to an account on Graph is
+  checked and added through Graph, else IMAP (`add_shared_mailbox`); one left on IMAP (added
+  so, or one Graph wouldn't open) shows a line on the account's Connection tab that moves it.
+  Graph opens one at `/users/{address}/…`
+  where the account's own is `/me/…` (`Graph::for_mailbox` rewrites the paths), with the shared
+  scopes (`oauth::GRAPH_SHARED_SCOPES`, `GRAPH_SHARED_SEND_SCOPES`). Personal accounts aren't
+  offered those, and an organization may keep them for its administrator, so they're never in
+  the usual sign-in: when the account moves to Graph it moves first, then shared mail is tried
+  quietly (allowed already, or approved since), else asked for in a sign-in of its own
+  (`microsoft_scopes` with `shared`). Not allowed (canceled, "Approval required"), the shared
+  mailboxes stay on IMAP and the error names the permissions to have approved; switching the
+  account to IMAP and back tries again. Each mailbox's Inbox delta is asked for before it moves: one
+  Graph won't open stays on IMAP, and the error names it. Its mail is sent from its own path, so
+  Outlook files the copy in its Sent Items and none is added by hand. Its tags and snooze stay
+  off Graph (`graph_task` only runs with `accounts.graph`, which a shared mailbox never has).
+- **Switching** (`Store::set_mail_graph`, `begin_switch`) keeps everything: each copy's address
+  (UID or Graph id) is cleared, so it waits in its folder as a moved copy does, still shown, and
+  the other way's listing takes it over by Message-ID (`upsert_headers`' stand-in match: the two
+  ways' sizes differ, so the identity can't), body, tags and conversation included. The next
+  folder list takes each stored folder over by role, else by path, case aside (`take_folders_over`,
+  while `switching.<account>` is in `settings`), instead of dropping it for a new one. Once a
+  folder's listing is whole and no action is queued, the copies it didn't bring go
+  (`drop_switch_leftovers`, in the sync's full sweep; `switching.folder.<id>`).
   Signing in again is Graph's sign-in (`enable_graph`, renewing Graph's own token too), and the
   sign-in's IMAP check takes a mailbox that doesn't open as expected for such an account.
 - **Folders** are named by their Graph ids (`raw_name`), which a rename or move keeps; their
@@ -192,7 +229,16 @@ the same sync tasks as IMAP (see How sync works).
   rename, move and delete are Graph's (`childFolders`, PATCH `displayName`, POST `move`, DELETE).
 - **Messages** are addressed by their immutable Graph id (`Prefer: IdType="ImmutableId"`, kept
   when a message moves; `entries.remote_id`). The list's fields come from the message's JSON;
-  threading headers and sizes aren't among them.
+  Graph has none for In-Reply-To, References and the size, so they're asked for as Exchange's own
+  properties (`singleValueExtendedProperties`: `String 0x1042`, `String 0x1039`, `Integer
+  0x0E08`), and put the message in its conversation as IMAP's headers do. The delta refuses
+  them ("Parsing OData Select and Expand failed", though documented as taking `$expand`): a
+  first listing reads them from the folder's list (`$select=id`, pages of up to 200) before the
+  delta's pages, and each new message from the delta asks for its own. Refused, the messages
+  come without them. A listing hands the messages it already has to the store too, which fills in what one
+  stored without them lacks (`upsert_headers`: threading, size); an account listed before this
+  was asked for is listed again once (`GraphService::relist_once`, `graph.fields.<id>` in
+  `settings`), its messages kept.
 - **A folder's sync** is Graph's delta query, its link kept in `folders.delta_link` (cleared by
   `reset_folder`). The first listing goes through every page on one session, the newest 100
   first, 10 pages a step; at its end the messages it didn't bring are removed, the link is kept
@@ -214,7 +260,19 @@ the same sync tasks as IMAP (see How sync works).
   message it's given; Microsoft files sent mail itself). A message already gone (404,
   `graph::GraphGone`) has had its change, so an action sent again after a broken connection
   doesn't fail on what went through; of many messages, the refusals are reported after the rest
-  go. Tags and snooze go through `graph_task` as before. Sending stays SMTP.
+  go. Tags and snooze go through `graph_task` as before.
+- **Sending** goes through Graph too (`send_task`, `Graph::send_mime`): Microsoft can turn SMTP
+  off for a mailbox (Hotmail's "SmtpClientAuthentication is disabled"). The message goes as it
+  was written (POST `sendMail`, base64 MIME) and Outlook files it in Sent Items. Graph takes the
+  recipients from the message, which has no Bcc line (SMTP is given them apart), so those it
+  doesn't name go in one (`graph::with_bcc`) that Outlook leaves out of what it delivers. A
+  message too large for one request (4 MB as base64, `fits_in_one_send`) goes over SMTP. Its
+  token is asked for `Mail.Send` (`oauth::GRAPH_SEND_SCOPES`, a `Session::for_scopes` of Graph's).
+  The sign-in asks for it only for a personal account's address (`oauth::personal_address`):
+  an organization may keep it for its administrator, and asked for with the rest it would block
+  the whole sign-in (Microsoft's "Approval required" lists everything asked for, so it looks as
+  if the app as a whole needs approval). Where it isn't allowed, mail goes over SMTP; if SMTP
+  refuses the message too, the failure says to sign in again.
 - **Requests** (`Graph::request`): a turned-down token is renewed once, then the account must
   sign in again (`oauth::SignInNeeded`); 429/503/504 are waited out as `Retry-After` asks, up to
   20 s twice, then given up (`graph::GraphBusy`) and tried again later, so a busy mailbox doesn't

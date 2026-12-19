@@ -45,7 +45,7 @@ import { Choice, DefaultMailApp, PictureLevels, StartAtLogin, ThemePicker } from
 import { broadcast, endBoot, focusThisWindow, isSettingsWindow, onBroadcast, openSettingsWindow, requestCloseThisWindow, type SettingsAt } from '../lib/windows';
 import { isTauri } from '../api';
 import { ToastHost } from './Toast';
-import { ConfirmHost } from './Actions';
+import { ConfirmHost, confirmDialog } from './Actions';
 import { ContextMenuHost } from './ContextMenu';
 import { CompactHost } from './Compact';
 import { LANGUAGES, language, t } from '../locales';
@@ -532,6 +532,59 @@ export function MarkField(props: { account: Account; onError: (text: string) => 
   );
 }
 
+/** Microsoft accounts: their mail through Microsoft Graph or IMAP (`set_mail_graph`), switched
+ *  after a confirmation that says what it takes; Graph's sign-in first when it isn't allowed. */
+function MailWayField(props: { account: Account; onMessage: (m: { text: string; error?: boolean } | null) => void }) {
+  const [waiting, setWaiting] = createSignal(false);
+  const toGraph = () => !props.account.mailGraph;
+  const change = async () => {
+    const email = props.account.email;
+    // Its shared mailboxes go with it, named.
+    const names = (accounts() ?? [])
+      .filter((a) => a.sharedOf === props.account.id)
+      .map((a) => a.email)
+      .join(', ');
+    const shared = names ? ' ' + (toGraph() ? t('settings.account.mailWay.sharedGraph', { names }) : t('settings.account.mailWay.sharedImap', { names })) : '';
+    const ok = await confirmDialog(
+      (toGraph() ? t('settings.account.mailWay.confirmGraph', { email }) : t('settings.account.mailWay.confirmImap', { email })) + shared,
+      t('settings.account.mailWay.switch'),
+    );
+    if (!ok) return;
+    props.onMessage(null);
+    setWaiting(true);
+    try {
+      await api.setMailGraph(props.account.id, toGraph());
+      props.onMessage({ text: t('settings.account.mailWay.switched', { email }) });
+    } catch (err) {
+      props.onMessage({ text: errorMessage(err), error: true });
+    } finally {
+      // (A shared mailbox Graph won't open is an error after the rest moved.)
+      await reloadAccounts();
+      setWaiting(false);
+    }
+  };
+  return (
+    <Field label={t('settings.account.mailWay.label')}>
+      <span class="st-mail-way">{props.account.mailGraph ? t('settings.account.mailWay.graph') : t('settings.account.mailWay.imap')}</span>
+      <Show
+        when={!waiting()}
+        fallback={
+          <>
+            <span class="st-muted">{t('settings.account.graph.waiting')}</span>
+            <button class="link-btn st-field-action" onClick={() => void api.cancelSignIn()}>
+              {t('common.cancel')}
+            </button>
+          </>
+        }
+      >
+        <button class="link-btn st-field-action" onClick={() => void change()}>
+          {props.account.mailGraph ? t('settings.account.mailWay.toImap') : t('settings.account.mailWay.toGraph')}
+        </button>
+      </Show>
+    </Field>
+  );
+}
+
 /** Microsoft accounts: tags and snooze through Microsoft Graph (Exchange keeps no keywords). */
 function GraphField(props: { account: Account; onMessage: (m: { text: string; error?: boolean } | null) => void }) {
   const [waiting, setWaiting] = createSignal(false);
@@ -939,9 +992,14 @@ function AccountPage(props: { d: AccountDetails }) {
             <Show when={hasShared() ? account() : undefined}>{(a) => <SharedMailboxes account={a()} onMessage={setMsg} />}</Show>
           </Match>
           <Match when={tab() === 'connection'}>
-            <Field label={t('settings.account.incoming')}>
-              {props.d.imapHost}:{props.d.imapPort}
-            </Field>
+            <Show when={account()?.auth === 'microsoft' && own() ? account() : undefined}>
+              {(a) => <MailWayField account={a()} onMessage={setMsg} />}
+            </Show>
+            <Show when={!account()?.mailGraph}>
+              <Field label={t('settings.account.incoming')}>
+                {props.d.imapHost}:{props.d.imapPort}
+              </Field>
+            </Show>
             <SmtpField d={props.d} fixed={account()?.auth === 'microsoft'} onMessage={setMsg} />
             <Show when={account()?.auth !== 'password' && own() ? account() : undefined}>
               {(a) => (
