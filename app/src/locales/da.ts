@@ -65,7 +65,7 @@ export const da = {
       ai: 'AI',
       aiapps: 'AI-apps',
       notifications: 'Notifikationer',
-      keyboard: 'Tastatur',
+      keyboard: 'Tastatur og pegeplade',
       troubleshooting: 'Fejlfinding',
     },
     nav: {
@@ -78,6 +78,22 @@ export const da = {
     sharedMailbox: 'Delt postkasse',
     remove: 'Fjern',
     save: 'Gem',
+    input: {
+      keyboard: 'Tastatur',
+      trackpad: 'Pegeplade',
+      tabsLabel: 'Tastatur og pegeplade',
+    },
+    trackpad: {
+      swipe: 'Strygning',
+      enable: 'Stryg på en besked på listen for at handle på den',
+      enableNote: 'Skub en besked sidelæns: med to fingre på en pegeplade eller én finger på en Magic Mouse.',
+      left: 'Stryg til venstre (fra højre mod venstre)',
+      right: 'Stryg til højre (fra venstre mod højre)',
+      direction: 'Retning',
+      flip: 'Vend strygningernes retning om',
+      flipNote: 'Slå dette til, hvis en besked bevæger sig den modsatte vej af dine fingre. Det afhænger af systemets rulleretning (Naturlig rulning på en Mac, pegepladens rulleretning på Windows og Linux).',
+      actions: { none: 'Ingenting', trash: 'Slet', archive: 'Arkivér', read: 'Markér som læst eller ulæst', star: 'Markér med stjerne eller fjern den' },
+    },
     keyboard: {
       basedOn: 'Baseret på taster fra {preset}. Klik på + for at tilføje en tast (alene eller med {mod}) og × for at fjerne en. Nedtonede taster er låst.',
       search: 'Søg i genveje',

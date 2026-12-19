@@ -484,6 +484,7 @@ export const api = {
   addSharedMailbox: (accountId: number, address: string): Promise<Account> => call('add_shared_mailbox', { accountId, address }),
   /** mailto: links from other programs not yet taken (each opens a new message). */
   takeMailtoLinks: (): Promise<string[]> => call('take_mailto_links', {}),
+  scrollLiftAvailable: (): Promise<boolean> => call('scroll_lift_available', {}),
   /** The order accounts are listed in, first to last. */
   setAccountOrder: (ids: number[]): Promise<void> => call('set_account_order', { ids }),
   /** An account's nickname, how the app names it; null or empty: none (its address). */
@@ -520,6 +521,7 @@ export const events = {
   onExportFinished: (cb: (p: EventMap['export-finished']) => void) => on('export-finished', cb),
   onConfirmClose: (cb: (p: EventMap['confirm-close']) => void) => on('confirm-close', cb),
   onSaveDrafts: (cb: () => void) => on('save-drafts', cb),
+  onScrollLift: (cb: () => void) => on('scroll-lift', cb),
   onAiText: (cb: (p: EventMap['ai-text']) => void) => on('ai-text', cb),
   onMcpConfirm: (cb: (p: EventMap['mcp-confirm']) => void) => on('mcp-confirm', cb),
   onMcpConfirmDone: (cb: (p: EventMap['mcp-confirm-done']) => void) => on('mcp-confirm-done', cb),

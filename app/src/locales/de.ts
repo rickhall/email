@@ -65,7 +65,7 @@ export const de = {
       ai: 'KI',
       aiapps: 'KI-Apps',
       notifications: 'Benachrichtigungen',
-      keyboard: 'Tastatur',
+      keyboard: 'Tastatur und Trackpad',
       troubleshooting: 'Fehlerbehebung',
     },
     nav: {
@@ -78,6 +78,22 @@ export const de = {
     sharedMailbox: 'Geteiltes Postfach',
     remove: 'Entfernen',
     save: 'Speichern',
+    input: {
+      keyboard: 'Tastatur',
+      trackpad: 'Trackpad',
+      tabsLabel: 'Tastatur und Trackpad',
+    },
+    trackpad: {
+      swipe: 'Wischen',
+      enable: 'Eine Nachricht in der Liste wischen, um darauf zu reagieren',
+      enableNote: 'Eine Nachricht seitlich schieben: mit zwei Fingern auf dem Trackpad oder einem Finger auf einer Magic Mouse.',
+      left: 'Nach links wischen (von rechts nach links)',
+      right: 'Nach rechts wischen (von links nach rechts)',
+      direction: 'Richtung',
+      flip: 'Richtung der Wischbewegungen umkehren',
+      flipNote: 'Aktivieren Sie dies, wenn sich eine Nachricht entgegen Ihren Fingern bewegt. Es hängt von der Scrollrichtung Ihres Systems ab (Natürliches Scrollen auf dem Mac, die Scrollrichtung des Touchpads unter Windows und Linux).',
+      actions: { none: 'Nichts', trash: 'Löschen', archive: 'Archivieren', read: 'Als gelesen oder ungelesen markieren', star: 'Mit Stern markieren oder Stern entfernen' },
+    },
     keyboard: {
       basedOn: 'Basiert auf den Tasten von {preset}. Klicken Sie auf +, um eine Taste hinzuzufügen (allein oder mit {mod}), und auf ×, um eine zu entfernen. Abgeblendete Tasten sind fest.',
       search: 'Tastenkürzel suchen',

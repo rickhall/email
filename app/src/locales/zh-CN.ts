@@ -64,7 +64,7 @@ export const zhCN = {
       ai: 'AI',
       aiapps: 'AI 应用',
       notifications: '通知',
-      keyboard: '键盘',
+      keyboard: '键盘和触控板',
       troubleshooting: '故障排除',
     },
     nav: {
@@ -77,6 +77,22 @@ export const zhCN = {
     sharedMailbox: '共享邮箱',
     remove: '移除',
     save: '保存',
+    input: {
+      keyboard: '键盘',
+      trackpad: '触控板',
+      tabsLabel: '键盘和触控板',
+    },
+    trackpad: {
+      swipe: '滑动',
+      enable: '在列表中滑动邮件以执行操作',
+      enableNote: '横向滑动邮件：在触控板上用两根手指，或在 Magic Mouse 上用一根手指。',
+      left: '向左滑动（从右向左）',
+      right: '向右滑动（从左向右）',
+      direction: '方向',
+      flip: '反转滑动方向',
+      flipNote: '如果邮件的移动方向与手指相反，请打开此项。这取决于系统的滚动方向（Mac 上的“自然滚动”，Windows 和 Linux 上触控板的滚动方向）。',
+      actions: { none: '无操作', trash: '删除', archive: '归档', read: '标为已读或未读', star: '加星标或取消星标' },
+    },
     keyboard: {
       basedOn: '基于 {preset} 的按键。点击 + 添加按键（单独按键或与 {mod} 组合），点击 × 移除。灰色的按键不可更改。',
       search: '搜索快捷键',

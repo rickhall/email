@@ -1,6 +1,6 @@
-import { type JSX, batch, on, createEffect, createMemo, createSelector, createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { type JSX, batch, on, createEffect, createMemo, createSelector, createSignal, For, Match, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { createVirtualizer } from '@tanstack/solid-virtual';
-import { api, type Account, type Addr, type Folder, type ListSort, type MessageSummary, type SearchField, type ThreadSummary } from '../api';
+import { api, events, type Account, type Addr, type Folder, type ListSort, type MessageSummary, type SearchField, type ThreadSummary } from '../api';
 import { createPagedList } from '../lib/messageList';
 import { senderPictures } from '../lib/senderIcons';
 import { Avatar } from './Avatar';
@@ -66,13 +66,30 @@ import {
   type QuickFilter,
 } from '../state';
 import { platform } from '../lib/platform';
-import { ChevronIcon, ClockIcon, ForwardIcon, PaperclipIcon, ReplyIcon, ShieldAlertIcon, StarFilledIcon, TrashIcon } from './Icons';
+import { ArchiveIcon, ChevronIcon, ClockIcon, DeleteForeverIcon, ForwardIcon, PaperclipIcon, ReadIcon, ReplyIcon, ShieldAlertIcon, StarFilledIcon, StarIcon, TrashIcon, UnreadIcon } from './Icons';
 import { confirmDialog, useRowMenu, type ActionTarget } from './Actions';
 import { pickedInfo, pickedTarget, pickedTargetShown, type Picked, type PickedRows } from './MultiPane';
 import { contextMenuOpen } from './ContextMenu';
 import { messageItems } from './BodyMenu';
 import { fieldsLabel, scopeLabel } from './SearchOptions';
 import { inSentence, intlLocale, t, parts } from '../locales';
+
+/** What a swipe's bar draws. */
+type SwipeIcon = 'trash' | 'forever' | 'archive' | 'read' | 'unread' | 'star' | 'unstar';
+function SwipeGlyph(props: { icon: SwipeIcon }) {
+  const size = 20;
+  return (
+    <Switch>
+      <Match when={props.icon === 'trash'}><TrashIcon size={size} /></Match>
+      <Match when={props.icon === 'forever'}><DeleteForeverIcon size={size} /></Match>
+      <Match when={props.icon === 'archive'}><ArchiveIcon size={size} /></Match>
+      <Match when={props.icon === 'read'}><ReadIcon size={size} /></Match>
+      <Match when={props.icon === 'unread'}><UnreadIcon size={size} /></Match>
+      <Match when={props.icon === 'star'}><StarIcon size={size} /></Match>
+      <Match when={props.icon === 'unstar'}><StarFilledIcon size={size} /></Match>
+    </Switch>
+  );
+}
 
 /** A clock among the row's markers while a snooze is waiting to go off (its time on hover). */
 function SnoozeMark(props: { until?: number | null }) {
@@ -91,6 +108,8 @@ import { TagDots, tintStyle } from './Tags';
 import { AccountDot, climbToParent, FolderCrumbs, folderPathLabel } from './FolderSwitcher';
 import { registerListNav, runAction, runShortcut } from '../lib/actions';
 import { startMessageDrag } from '../lib/messageDrag';
+import { newSwipe, swipeActsOnLift, swipeOffset, swipePast, swipeProgress, swipeSide, swipeStep, wheelPixels, swipeWait, SWIPE_LIFT_HOLD_MS, type Swipe, type SwipeAction } from '../lib/swipe';
+import { swipeFlip, swipeLeft, swipeOn, swipeRight } from '../lib/swipeActions';
 import { commandFor, hint } from '../lib/shortcuts';
 import { hideToast, showToast } from './Toast';
 import { badgeFor, railOrder } from './Sidebar';
@@ -1322,7 +1341,7 @@ export function MessageList(props: {
         }
         return out;
       },
-      removeMany(items) {
+      removeMany(items, keepOpen = false) {
         const gone = new Set(items);
         const at: number[] = [];
         for (const id of items) {
@@ -1334,7 +1353,10 @@ export function MessageList(props: {
           if (model.remove(gone) > 0) setGroups(removeRows(groups(), at));
           const n = count();
           anchorIdx = -1;
-          if (n > 0 && first >= 0) selectIndex(Math.min(first, n - 1));
+          if (keepOpen) {
+            const open = untrack(selectedId);
+            setSelIndex(open != null ? model.indexOfId(open) : -1);
+          } else if (n > 0 && first >= 0) selectIndex(Math.min(first, n - 1));
           else threaded ? selectThread(null) : selectMessage(null);
         });
       },
@@ -1356,7 +1378,257 @@ export function MessageList(props: {
     }),
   );
 
+  // ---- swiping a row sideways (two fingers on a trackpad, one on a Magic Mouse: wheel events
+  // with a horizontal delta, see lib/swipe.ts): the row follows over a bar that fills in with
+  // an icon, and what it does is decided when they let go: it acts if it has been taken far
+  // enough, or its speed would have taken it that far (as in Mail and Outlook). What each way does is Settings › Keyboard and trackpad.
+
+  /** The row being swiped (the one the gesture began on), the gesture, the row's width, and
+   *  whether its action is under way (the row is on its way off). */
+  let swiping: { el: HTMLElement; i: number; g: Swipe; width: number; busy?: boolean } | null = null;
+  let swipeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The bar behind the swiped row: which row, which way, and what it says. */
+  const [swipeBar, setSwipeBar] = createSignal<{ id: number; side: 'left' | 'right'; kind: SwipeAction; icon: SwipeIcon; label: string } | null>(null);
+  /** What's to be drawn on the row next frame (writes are made once a frame, not per event). */
+  let swipeDraw: { el: HTMLElement; x: number; w: number; p: number } | null = null;
+  let swipeFrame = 0;
+  const drawSwipe = () => {
+    swipeFrame = 0;
+    const d = swipeDraw;
+    swipeDraw = null;
+    if (!d) return;
+    d.el.style.setProperty('--swipe-x', `${d.x}px`);
+    d.el.style.setProperty('--swipe-w', `${d.w}px`);
+    d.el.style.setProperty('--swipe-p', String(d.p));
+  };
+  const actionFor = (side: 'left' | 'right'): SwipeAction => (side === 'left' ? swipeLeft() : swipeRight());
+  /** The bar's words and icon for `action` on this row. */
+  function swipeSays(action: SwipeAction, it: Item): { icon: SwipeIcon; label: string } {
+    const forever = (props.folder.role === 'trash' || props.folder.role === 'junk') && !search;
+    switch (action) {
+      case 'trash':
+        return forever ? { icon: 'forever', label: t('actions.deleteForever') } : { icon: 'trash', label: t('actions.delete') };
+      case 'archive':
+        return { icon: 'archive', label: t('actions.archive') };
+      case 'read':
+        return it.unread ? { icon: 'read', label: t('actions.markRead') } : { icon: 'unread', label: t('actions.markUnread') };
+      case 'star':
+        return it.flagged ? { icon: 'unstar', label: t('actions.unstar') } : { icon: 'star', label: t('actions.star') };
+      default:
+        return { icon: 'trash', label: '' };
+    }
+  }
+  /** The row put back in its place (it slides there), its bar taken away when it has. */
+  function swipeRelease(w: NonNullable<typeof swiping>) {
+    swipeDraw = null;
+    w.el.dataset.release = '';
+    w.el.style.setProperty('--swipe-x', '0px');
+    w.el.style.setProperty('--swipe-w', '0px');
+    setTimeout(() => {
+      if (swiping?.el === w.el && !swiping.g.done) return; // swiped again meanwhile
+      for (const k of ['swipe', 'swipeLabel', 'swipeKind', 'swipeArmed', 'release', 'leaving']) delete w.el.dataset[k];
+      for (const k of ['--swipe-x', '--swipe-w', '--swipe-p']) w.el.style.removeProperty(k);
+      if (!swiping || swiping.el === w.el) setSwipeBar(null);
+    }, 450); // (after its spring back)
+  }
+  /** The swipe's marks taken off at once, without the row sliding back (for a row that has gone). */
+  function swipeClear(w: NonNullable<typeof swiping>) {
+    swipeDraw = null;
+    for (const k of ['swipe', 'swipeLabel', 'swipeKind', 'swipeArmed', 'release', 'leaving']) delete w.el.dataset[k];
+    for (const k of ['--swipe-x', '--swipe-w', '--swipe-p']) w.el.style.removeProperty(k);
+    if (!swiping || swiping.el === w.el) setSwipeBar(null);
+  }
+  /** Acts on the row with message or conversation `id` (it may have moved by now). */
+  async function swipeAct(id: number, action: SwipeAction) {
+    const i = model.indexOfId(id);
+    const it = i >= 0 ? model.row(i) : undefined;
+    if (!it || action === 'none') return;
+    // A search result is in its own folder, and always one message.
+    const fid = search ? (it as MessageSummary).folderId : folderId;
+    const role = folderById(fid)?.role;
+    if (action === 'star') {
+      const mid = threaded ? (it as ThreadSummary).latestMessageId : it.id;
+      return runAction({ kind: it.flagged ? 'unflag' : 'flag' }, { ids: [mid], folderId: fid, advance: false });
+    }
+    const info = await api.selectionInfo(fid, [it.id], threaded);
+    if (info.ids.length === 0) return;
+    const base = { ids: info.ids, folderId: fid };
+    if (action === 'read') return runAction({ kind: info.anyUnread ? 'read' : 'unread' }, { ...base, advance: false });
+    const forever = action === 'trash' && (role === 'trash' || role === 'junk');
+    if (forever && !(await confirmDialog(t('actions.deleteForeverConfirm', { count: info.ids.length }), t('actions.deleteForever')))) return;
+    const kind = action === 'archive' ? 'archive' : forever ? 'deleteForever' : 'trash';
+    // The open row goes as when its own button is pressed (the next one opens); any other
+    // leaves the open one alone.
+    const open = untrack(selectedId) === it.id && !multiPicked();
+    return runAction({ kind }, open ? { ...base, advance: true } : { ...base, advance: false, items: [it.id], keepOpen: true });
+  }
+  /** The swipe has gone far enough: what it does. A row that goes (delete, archive) first slides
+   *  the rest of the way off, then the action is made; the others slide back as they act. */
+  function swipeCommit(w: NonNullable<typeof swiping>, side: 'left' | 'right', action: SwipeAction, id: number) {
+    w.g = { ...w.g, done: true };
+    w.busy = true;
+    if (action !== 'trash' && action !== 'archive') {
+      swipeRelease(w);
+      void swipeAct(id, action);
+      return;
+    }
+    swipeDraw = null;
+    w.el.dataset.release = '';
+    w.el.dataset.leaving = '';
+    w.el.style.setProperty('--swipe-x', `${side === 'left' ? -w.width : w.width}px`);
+    w.el.style.setProperty('--swipe-w', `${w.width}px`);
+    w.el.style.setProperty('--swipe-p', '1');
+    setTimeout(() => {
+      // The gap closes first: the rows below slide up over it, and only then is the message
+      // removed (the list is already as it will be, so nothing jumps).
+      void closeGap(w.el).then((held) => {
+        // The list is drawn by position, so once the row has left, its elements show other
+        // messages: the held rows and the swipe's marks are let go in that very step (before
+        // anything is painted), not when the core has answered, or the list would show a row
+        // out of place meanwhile.
+        const letGo = () => {
+          seen.disconnect();
+          held.forEach((a) => a.cancel());
+          swipeClear(w);
+        };
+        const seen = new MutationObserver(letGo);
+        seen.observe(scrollEl, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-id'] });
+        return swipeAct(id, action).finally(() => {
+          seen.disconnect();
+          held.forEach((a) => a.cancel());
+          // (One that was refused is still there: it slides back.)
+          if (model.indexOfId(id) >= 0) swipeRelease(w);
+          else swipeClear(w);
+        });
+      });
+    }, 160);
+  }
+  /** The rows below `gone` (which has slid off) slide up by its height, and its bar closes to nothing, and they stay so until
+   *  the returned animations are canceled. The list places a row by `translateY`. Resolves
+   *  when they have arrived. */
+  function closeGap(gone: HTMLElement): Promise<Animation[]> {
+    const place = (el: HTMLElement) => Number(/translateY\(([-\d.]+)px\)/.exec(el.style.transform)?.[1] ?? NaN);
+    const top = place(gone);
+    const h = gone.getBoundingClientRect().height;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || Number.isNaN(top) || !h) return Promise.resolve([]);
+    const held: Animation[] = [];
+    for (const el of scrollEl.querySelectorAll<HTMLElement>('.row[data-id]')) {
+      const y = place(el);
+      if (el === gone || !(y > top)) continue;
+      held.push(el.animate([{ transform: `translateY(${y}px)` }, { transform: `translateY(${y - h}px)` }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }));
+    }
+    // The red bar the row left over closes with the gap: its height shrinks away as the rows rise.
+    const bar = gone.querySelector<HTMLElement>('.swipe-bar');
+    if (bar) held.push(bar.animate([{ bottom: '1px' }, { bottom: `${h}px` }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }));
+    return Promise.all(held.map((a) => a.finished.catch(() => {}))).then(() => held);
+  }
+  /** With the system's word for the fingers lifting (the app says it has it: `scroll_lift.rs`,
+   *  or one has come: the tests send one), a swipe acts when they lift. Without, it acts when
+   *  the bar is full. */
+  let liftSeen = false;
+  let liftNative = false;
+  const lifting = () => liftSeen || liftNative;
+  /** They let go: what the swipe does, or the row slides back. */
+  function swipeDecide(w: NonNullable<typeof swiping>) {
+    const side = swipeSide(w.g);
+    const action = side ? actionFor(side) : 'none';
+    const it = model.row(w.i);
+    if (w.g.done || !side || action === 'none' || !it || !swipeActsOnLift(w.g, w.width)) {
+      w.g = { ...w.g, done: true };
+      if (!w.busy) swipeRelease(w);
+      return;
+    }
+    swipeCommit(w, side, action, it.id);
+  }
+  function onLift() {
+    const w = swiping;
+    if (!w || w.g.axis !== 'x' || w.g.done || w.busy) return;
+    // (The last events may still be on their way to the page.)
+    setTimeout(() => {
+      if (swiping === w && !w.g.done && !w.busy) swipeDecide(w);
+    }, 60);
+  }
+  /** The row under the pointer, if any: where a gesture begins. */
+  function swipeRowAt(e: WheelEvent): { el: HTMLElement; i: number } | null {
+    const el = e.target instanceof Element ? (e.target.closest('.row') as HTMLElement | null) : null;
+    const i = el ? Number(el.id.slice(el.id.lastIndexOf('-') + 1)) : -1;
+    return el && i >= 0 ? { el, i } : null;
+  }
+  function onWheel(e: WheelEvent) {
+    if (!swipeOn() || e.ctrlKey || e.defaultPrevented || mainView() !== 'mail' || !!search !== searchActive()) return;
+    if (document.querySelector('.modal-backdrop')) return;
+    // A gesture begins on the row under the pointer, and stays on it; one that begins over no
+    // row (a group's header, the empty list) isn't a swipe.
+    if (!swiping) {
+      const at = swipeRowAt(e);
+      if (!at) return;
+      swiping = { ...at, g: newSwipe(), width: at.el.clientWidth };
+    }
+    let w = swiping;
+    const [wx, dy] = wheelPixels(e, scrollEl.clientHeight);
+    const hold = lifting() ? SWIPE_LIFT_HOLD_MS : undefined;
+    const next = swipeStep(w.g, swipeFlip() ? -wx : wx, dy, e.timeStamp, hold);
+    if (next.began && w.g.at !== -Infinity) {
+      // A new swipe over the old one's momentum (or after its pause): on the row now under the
+      // pointer (the old one may have gone, and the rows moved up). One left short slides back.
+      if (!w.g.done && !w.busy) swipeRelease(w);
+      const at = swipeRowAt(e);
+      if (!at) {
+        swiping = null;
+        clearTimeout(swipeTimer);
+        return;
+      }
+      w = swiping = { ...at, g: next, width: at.el.clientWidth };
+    } else w.g = next;
+    clearTimeout(swipeTimer);
+    const mine = w;
+    swipeTimer = setTimeout(() => {
+      swiping = null;
+      if (mine.busy) return; // on its way off: its own end puts it right
+      swipeRelease(mine); // (left alone short of full: back it goes; for one that has acted, its end)
+    }, swipeWait(w.g, hold));
+    // Up and down is the list scrolling, as ever.
+    if (w.g.axis !== 'x') return;
+    e.preventDefault();
+    if (w.g.done) return;
+    const side = swipeSide(w.g);
+    const action = side ? actionFor(side) : 'none';
+    const it = model.row(w.i);
+    if (!side || action === 'none' || !it) return;
+    if (w.el.dataset.swipe !== side || w.el.dataset.swipeKind !== action) {
+      const says = swipeSays(action, it);
+      w.el.dataset.swipe = side;
+      w.el.dataset.swipeKind = action;
+      w.el.dataset.swipeLabel = says.label;
+      setSwipeBar({ id: it.id, side, kind: action, icon: says.icon, label: says.label });
+    }
+    delete w.el.dataset.release;
+    const lift = lifting();
+    const x = swipeOffset(w.g, w.width, undefined, lift);
+    swipeDraw = { el: w.el, x, w: Math.abs(x), p: swipeProgress(w.g, w.width) };
+    if (!swipeFrame) swipeFrame = requestAnimationFrame(drawSwipe);
+    if (lift) {
+      // Lifting now would act (the icon grows to say so); it's decided when they lift.
+      if (swipeActsOnLift(w.g, w.width)) w.el.dataset.swipeArmed = '';
+      else delete w.el.dataset.swipeArmed;
+    } else if (swipePast(w.g, w.width)) {
+      // The bar is full: it acts, as the bar showed it would.
+      swipeCommit(w, side, action, it.id);
+    }
+  }
+  onCleanup(() => {
+    clearTimeout(swipeTimer);
+    cancelAnimationFrame(swipeFrame);
+  });
+
   onMount(() => {
+    scrollEl.addEventListener('wheel', onWheel, { passive: false });
+    void api.scrollLiftAvailable().then((yes) => (liftNative = yes));
+    const unLift = events.onScrollLift(() => {
+      liftSeen = true;
+      onLift();
+    });
+    onCleanup(() => void unLift.then((f) => f()));
     window.addEventListener('keydown', onKey);
     // Results mount while the user types; don't steal focus from the search field.
     // (Not away from the sender panel: opening a message there brings its folder up.)
@@ -1365,7 +1637,10 @@ export function MessageList(props: {
     const arrival = search ? null : takeUnreadOnArrival(folderId);
     if (arrival) void nextUnread(arrival.back);
   });
-  onCleanup(() => window.removeEventListener('keydown', onKey));
+  onCleanup(() => {
+    window.removeEventListener('keydown', onKey);
+    scrollEl.removeEventListener('wheel', onWheel);
+  });
 
 
   return (
@@ -1684,6 +1959,14 @@ export function MessageList(props: {
                     if (it) void openRowMenu(e, e.currentTarget, it);
                   }}
                 >
+                  <Show when={swipeBar()?.id === m()?.id ? swipeBar() : null}>
+                    {(b) => (
+                      <div class="swipe-bar" data-side={b().side} data-kind={b().kind} role="presentation">
+                        <SwipeGlyph icon={b().icon} />
+                        <span class="swipe-bar-label">{b().label}</span>
+                      </div>
+                    )}
+                  </Show>
                   <Show when={m()} fallback={<SkeletonRow />}>
                     {(it) =>
                       threaded ? (

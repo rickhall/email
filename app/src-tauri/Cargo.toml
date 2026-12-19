@@ -49,6 +49,8 @@ libc = "0.2.191"
 # Notifications through UNUserNotificationCenter (notify.rs): the API macOS shows and lists.
 block2 = "0.6.2"
 objc2 = "0.6.5"
+# The system's scroll events, for when fingers lift from a trackpad (scroll_lift.rs).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["block2", "NSEvent"] }
 objc2-foundation = { version = "0.3.2", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSBundle", "NSError", "NSObject", "NSString"] }
 # Starting at login as a login item (login_item.rs), not a launch agent written to ~/Library.
 smappservice-rs = "0.1.3"

@@ -811,6 +811,8 @@ export interface EventMap {
   'confirm-close': { status: ExportStatus; quit: boolean };
   /** quitting: each compose window saves its draft now, then says so (draft_saved) */
   'save-drafts': null;
+  /** macOS: the fingers lifted from a trackpad or Magic Mouse (a scroll gesture's end). */
+  'scroll-lift': null;
   /** mailto: links came from another program: take them (take_mailto_links) */
   mailto: null;
   /** writing help: a piece of the text being written for request `requestId` */
@@ -1017,6 +1019,8 @@ export interface CommandMap {
   set_display_name: { args: { accountId: number; name: string }; ret: void };
   set_account_order: { args: { ids: number[] }; ret: void };
   take_mailto_links: { args: Record<string, never>; ret: string[] };
+  /** whether the system says when fingers lift from a trackpad (`scroll-lift` events will come) */
+  scroll_lift_available: { args: Record<string, never>; ret: boolean };
   enable_graph: { args: { accountId: number }; ret: void };
   disable_graph: { args: { accountId: number }; ret: void };
   add_shared_mailbox: { args: { accountId: number; address: string }; ret: Account };

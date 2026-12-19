@@ -22,6 +22,7 @@ mod login_item;
 mod login_portal;
 mod mcp;
 mod notify;
+mod scroll_lift;
 mod updater;
 mod window_state;
 
@@ -2273,6 +2274,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             login_item::replace_old_launch_agent();
             notify::init(app.handle());
+            scroll_lift::start(app.handle().clone());
             mailto_links(app);
             if let Ok(dir) = opened_attachments_dir(app.handle()) {
                 let _ = std::fs::remove_dir_all(dir);
@@ -2322,6 +2324,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .invoke_handler(tauri::generate_handler![
             take_mailto_links,
+            scroll_lift::scroll_lift_available,
             close_anyway,
             quit_app,
             minimize_window,

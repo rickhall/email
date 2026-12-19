@@ -737,6 +737,8 @@ export function createMockBackend(): Backend {
     if (!set) return;
     setTimeout(() => set.forEach((cb) => cb(payload)), 0);
   };
+  // macOS tells the app when fingers lift from a trackpad; the tests say so with this.
+  window.addEventListener('mock-scroll-lift', () => emit('scroll-lift', null));
 
   const accounts: Account[] = [];
   let chatListReads = 0;
@@ -3959,6 +3961,9 @@ export function createMockBackend(): Backend {
       const acc = accounts.find((x) => x.id === accountId);
       if (acc) acc.graph = false;
       emit('folders-changed', { accountId });
+    },
+    async scroll_lift_available() {
+      return false; // the browser has no such thing: the tests say so with an event
     },
     async take_mailto_links() {
       return [];

@@ -183,6 +183,17 @@ const SCENES = [
     },
   },
   {
+    // Settings › Keyboard and trackpad › Trackpad: what swiping does.
+    name: 'trackpad',
+    async run({ page, shot }) {
+      await page.keyboard.press('Control+Comma');
+      await page.click('.st-nav-item:has-text("Keyboard and trackpad")');
+      await page.click('.st-tab:has-text("Trackpad")');
+      await page.waitForSelector('.st-tab.on:has-text("Trackpad")');
+      await shot(page);
+    },
+  },
+  {
     // `?`: the shortcuts sheet.
     name: 'shortcuts',
     async run({ page, shot }) {
@@ -294,6 +305,23 @@ const SCENES = [
       await page.click('[aria-label="Address book"]');
       await page.waitForSelector('.ct-row');
       await page.click('.ct-row:has-text("Hannah")');
+      await shot(page);
+    },
+  },
+  {
+    // A row swiped to the left, partway: the strip behind it names what letting go does.
+    name: 'swipe',
+    async run({ page, shot }) {
+      const box = await page.locator('.folder-layer .row').nth(3).boundingBox();
+      await page.mouse.move(box.x + 150, box.y + 30);
+      for (let i = 0; i < 18; i++) await page.mouse.wheel(10, 0);
+      await page.waitForSelector('.row[data-swipe]');
+      // The row slides back when the wheel has been quiet a moment: keep the gesture going.
+      await page.evaluate(() => {
+        const row = document.querySelector('.row[data-swipe]');
+        setInterval(() => row.dispatchEvent(new WheelEvent('wheel', { deltaX: 0.1, bubbles: true, cancelable: true })), 30);
+      });
+      await page.waitForTimeout(150);
       await shot(page);
     },
   },
