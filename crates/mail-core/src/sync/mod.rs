@@ -2196,6 +2196,10 @@ async fn run_outbox(
                 let rejected = is_rejection(&e);
                 if rejected || op.attempts >= 5 {
                     tracing::warn!(op = op.id, "action failed, rolling back: {}", crate::imap::readable(&e));
+                    // A copy to another account (#107: only transfers, nothing changed here): the
+                    // messages it got there stay, so say how many, not that it was undone.
+                    let copy = snapshot.flags.is_empty() && folders.is_empty() && ops.iter().all(|o| matches!(o, ServerOp::Transfer { .. }));
+                    let (arrived, total) = if copy { shared.store.transfers_done(op.id)? } else { (0, 0) };
                     shared.store.finish_op(op.id)?;
                     let mut changed = shared.store.restore(&snapshot)?;
                     changed.extend(snapshot.entries.iter().map(|e| e.folder_id));
@@ -2204,7 +2208,11 @@ async fn run_outbox(
                     shared.emit(CoreEvent::MessagesChanged { folder_ids: changed });
                     shared.emit(CoreEvent::FoldersChanged { account_id: shared.account.id });
                     shared.emit(CoreEvent::ActionFailed {
-                        message: format!("The server didn't accept the change, so it was undone: {e:#}"),
+                        message: match (copy, arrived) {
+                            (false, _) => format!("The server didn't accept the change, so it was undone: {e:#}"),
+                            (true, 0) => format!("The copy didn't go through, so nothing was added: {e:#}"),
+                            (true, n) => format!("Copied {n} of the {total} messages; the others weren't: {e:#}"),
+                        },
                         code: failure_code(&e),
                     });
                     shared.dirty.lock().unwrap().extend(folders.iter().copied());

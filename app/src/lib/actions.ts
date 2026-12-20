@@ -267,6 +267,34 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
   }
 }
 
+/** Copy to a folder of another account (#107): nothing changes here (the rows stay where they
+ *  are), and the toast offers Undo while it waits. With `o.spread`, from each folder its
+ *  messages are in. */
+export async function runCopy(targetFolderId: number, o: Pick<RunOpts, 'ids' | 'folderId' | 'spread'>): Promise<void> {
+  if (o.ids.length === 0) return;
+  const want = new Set(o.ids);
+  const groups: [number, number[]][] = o.spread ? o.spread.map(([f, ids]) => [f, ids.filter((id) => want.has(id))]) : [[o.folderId, o.ids]];
+  setRunning((n) => n + 1);
+  try {
+    const rs = await Promise.all(groups.filter(([, ids]) => ids.length).map(([f, ids]) => api.copyToAccount(ids, f, targetFolderId)));
+    const opIds = rs.flatMap((r) => (r.opId != null ? [r.opId] : []));
+    if (!opIds.length) return;
+    const entry: UndoEntry = { opIds, prev: null, next: null, removed: null, nav: undefined, toastId: 0 };
+    const folder = moveTargetName(targetFolderId, folderById(o.folderId)?.accountId) ?? t('actions.done.folder');
+    entry.toastId = showToast({
+      kind: 'ok',
+      text: t('actions.done.copied', { count: o.ids.length, folder }),
+      action: { label: t('common.undo'), run: () => void undo(entry) },
+      ms: UNDO_WINDOW_MS,
+    });
+    lastUndo = entry;
+  } catch (e) {
+    showToast({ kind: 'error', text: errorMessage(e) });
+  } finally {
+    setRunning((n) => n - 1);
+  }
+}
+
 async function undo(entry: UndoEntry) {
   if (lastUndo === entry) lastUndo = null;
   hideToast(entry.toastId);
@@ -364,6 +392,7 @@ export type BarCommand =
   | 'archive'
   | 'delete'
   | 'move'
+  | 'copy'
   | 'spam'
   | 'unread'
   | 'star'

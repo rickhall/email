@@ -16,7 +16,7 @@ import { BubbleText, textOf } from './ChatText';
 // A chat's messages (#131): each as a bubble, and those that aren't one read all the same.
 
 /** Not on a bubble's menu (see `openMenu`). */
-const LEFT_OUT: BarCommand[] = ['reply', 'replyAll', 'forwardAttachment', 'move', 'spam', 'snooze', 'tag-menu'];
+const LEFT_OUT: BarCommand[] = ['reply', 'replyAll', 'forwardAttachment', 'move', 'copy', 'spam', 'snooze', 'tag-menu'];
 
 /** The folder a message is in, named as the cards' rows name it. */
 export type Where = { name: string; role: FolderRole | null };

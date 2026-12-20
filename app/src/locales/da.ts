@@ -549,6 +549,7 @@ export const da = {
     deleteConversationForever: 'Slet samtalen permanent',
     move: 'Flyt til…',
     moveConversation: 'Flyt samtalen til…',
+    copy: 'Kopiér til…',
     spam: 'Spam',
     spamConversation: 'Markér samtalen som spam',
     notSpam: 'Ikke spam',
@@ -571,6 +572,7 @@ export const da = {
     deleteSeveralButton: { one: 'Slet {count} besked', other: 'Slet {count} beskeder' },
     deleteForeverConfirm: { one: 'Slet {count} besked permanent? Det kan ikke fortrydes.', other: 'Slet {count} beskeder permanent? Det kan ikke fortrydes.' },
     severalAccounts: 'Flyt til… tager mail fra én konto ad gangen: disse ligger i flere. Arkivér, Slet og Spam virker på dem alle.',
+    copySeveralAccounts: 'Kopiér til… tager mail fra én konto ad gangen: disse ligger i flere.',
     picker: {
       label: 'Flyt til mappe',
       filter: 'Filtrér mapper',
@@ -579,6 +581,7 @@ export const da = {
       fromSender: '{count} fra denne afsender her',
       gmailOut: '{account} er en Gmail-konto: flyttet til en anden konto bliver denne mail fjernet fra alle etiketter dér og lagt i papirkurven, som Gmails egen Slet gør.',
       moveOut: 'Flyt',
+      copyLabel: 'Kopiér til en mappe i en anden konto',
     },
     done: {
       archived: { one: 'Arkiveret', other: 'Arkiverede {count} beskeder' },
@@ -587,6 +590,7 @@ export const da = {
       spam: { one: 'Markeret som spam', other: 'Markerede {count} beskeder som spam' },
       notSpam: { one: 'Flyttet til Indbakke', other: 'Flyttede {count} beskeder til Indbakke' },
       moved: { one: 'Flyttet til {folder}', other: 'Flyttede {count} beskeder til {folder}' },
+      copied: { one: 'Kopieret til {folder}', other: 'Kopierede {count} beskeder til {folder}' },
       folder: 'mappe',
       snoozed: { one: 'Udsat: tilbage {when}', other: 'Udsatte {count} beskeder: tilbage {when}' },
       unsnoozed: { one: 'Udsættelse fjernet', other: 'Udsættelse fjernet for {count} beskeder' },

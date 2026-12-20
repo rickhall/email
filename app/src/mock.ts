@@ -2237,6 +2237,22 @@ export function createMockBackend(): Backend {
   const dropsTags = typeof location !== 'undefined' && new URLSearchParams(location.search).has('dropstags');
   let nextOpId = 1;
   const pendingOps = new Map<number, { rollback: () => void; timer: ReturnType<typeof setTimeout> }>();
+  /** Moved or copied to another account (#107): copies of these in `target`, as its sync finds them. */
+  function arriveIn(target: Folder, ms: MessageSummary[]) {
+    const list = folderMsgs.get(target.id) ?? [];
+    for (const m of ms) {
+      const c: MessageSummary = { ...m, id: nextMsgId++, folderId: target.id };
+      const was = meta.get(m.id);
+      if (was) meta.set(c.id, { ...was, accountId: target.accountId, threadId: c.id });
+      byId.set(c.id, c);
+      list.push(c);
+    }
+    list.sort((a, b) => b.date - a.date);
+    folderMsgs.set(target.id, list);
+    recount(target);
+    emit('messages-changed', { folderIds: [target.id] });
+    emit('folders-changed', { accountId: target.accountId });
+  }
 
   function roleFolder(accountId: number, ...roles: FolderRole[]) {
     for (const r of roles) {
@@ -3390,21 +3406,30 @@ export function createMockBackend(): Backend {
       clearTimeout(op.timer);
       op.timer = setTimeout(() => {
         pendingOps.delete(r.opId!);
-        const list = folderMsgs.get(target.id) ?? [];
-        for (const m of ms) {
-          const c: MessageSummary = { ...m, id: nextMsgId++, folderId: target.id };
-          const was = meta.get(m.id);
-          if (was) meta.set(c.id, { ...was, accountId: target.accountId, threadId: c.id });
-          byId.set(c.id, c);
-          list.push(c);
-        }
-        list.sort((a, b) => b.date - a.date);
-        folderMsgs.set(target.id, list);
-        recount(target);
-        emit('messages-changed', { folderIds: [target.id] });
-        emit('folders-changed', { accountId: target.accountId });
+        arriveIn(target, ms);
       }, 5000);
       return r;
+    },
+    async copy_to_account({ messageIds, folderId, targetFolderId }) {
+      await sleep(40);
+      const ctx = folders.get(folderId);
+      const target = folders.get(targetFolderId);
+      if (!ctx || !target || !target.selectable) throw "The folder it's copied to isn't there any more.";
+      if (target.accountId === ctx.accountId) throw 'Copy to… is for another account’s folders.';
+      const to = accounts.find((a) => a.id === target.accountId)!;
+      const from = accounts.find((a) => a.id === ctx.accountId)!;
+      if (from.mailGraph) throw `Mail can't be copied out of ${from.email} to another account yet: its mail goes through Microsoft Graph.`;
+      if (to.mailGraph) throw `Mail can't be copied to ${to.email} yet: its mail goes through Microsoft Graph, which only takes drafts.`;
+      const ms = messageIds.map((id) => byId.get(id)).filter((m): m is MessageSummary => !!m);
+      if (ms.some((m) => meta.get(m.id)?.accountId !== ctx.accountId)) throw 'Copy to another account takes the mail of one account at a time.';
+      // Nothing changes here; after the undo window, a copy in the other account's folder.
+      const opId = nextOpId++;
+      const timer = setTimeout(() => {
+        pendingOps.delete(opId);
+        arriveIn(target, ms);
+      }, 5000);
+      pendingOps.set(opId, { rollback: () => {}, timer });
+      return { opId, undoable: true };
     },
     async undo_action({ opId }) {
       // As slow as the real core's (a transaction behind IPC): what the UI does meanwhile shows.

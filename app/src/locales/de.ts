@@ -549,6 +549,7 @@ export const de = {
     deleteConversationForever: 'Die Unterhaltung endgültig löschen',
     move: 'Verschieben nach…',
     moveConversation: 'Die Unterhaltung verschieben nach…',
+    copy: 'Kopieren nach…',
     spam: 'Spam',
     spamConversation: 'Die Unterhaltung als Spam markieren',
     notSpam: 'Kein Spam',
@@ -571,6 +572,7 @@ export const de = {
     deleteSeveralButton: { one: '{count} Nachricht löschen', other: '{count} Nachrichten löschen' },
     deleteForeverConfirm: { one: '{count} Nachricht endgültig löschen? Das lässt sich nicht rückgängig machen.', other: '{count} Nachrichten endgültig löschen? Das lässt sich nicht rückgängig machen.' },
     severalAccounts: '„Verschieben nach…“ nimmt die E-Mails jeweils eines Kontos: Diese liegen in mehreren. Archivieren, Löschen und Spam wirken auf alle.',
+    copySeveralAccounts: '„Kopieren nach…“ nimmt die E-Mails jeweils eines Kontos: Diese liegen in mehreren.',
     picker: {
       label: 'In Ordner verschieben',
       filter: 'Ordner filtern',
@@ -579,6 +581,7 @@ export const de = {
       fromSender: '{count} von diesem Absender hier',
       gmailOut: '{account} ist ein Gmail-Konto: In ein anderes Konto verschoben, wird diese E-Mail dort aus allen Labels entfernt und in den Papierkorb gelegt, wie es Gmails eigenes Löschen tut.',
       moveOut: 'Verschieben',
+      copyLabel: 'In einen Ordner eines anderen Kontos kopieren',
     },
     done: {
       archived: { one: 'Archiviert', other: '{count} Nachrichten archiviert' },
@@ -587,6 +590,7 @@ export const de = {
       spam: { one: 'Als Spam markiert', other: '{count} Nachrichten als Spam markiert' },
       notSpam: { one: 'In den Posteingang verschoben', other: '{count} Nachrichten in den Posteingang verschoben' },
       moved: { one: 'Nach {folder} verschoben', other: '{count} Nachrichten nach {folder} verschoben' },
+      copied: { one: 'Nach {folder} kopiert', other: '{count} Nachrichten nach {folder} kopiert' },
       folder: 'Ordner',
       snoozed: { one: 'Zurückgestellt: zurück {when}', other: '{count} Nachrichten zurückgestellt: zurück {when}' },
       unsnoozed: { one: 'Nicht mehr zurückgestellt', other: '{count} Nachrichten nicht mehr zurückgestellt' },

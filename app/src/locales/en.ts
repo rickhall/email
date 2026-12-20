@@ -621,6 +621,7 @@ export const en = {
     deleteConversationForever: 'Delete the conversation forever',
     move: 'Move to…',
     moveConversation: 'Move the conversation to…',
+    copy: 'Copy to…',
     spam: 'Spam',
     spamConversation: 'Mark the conversation as spam',
     notSpam: 'Not spam',
@@ -645,6 +646,7 @@ export const en = {
     deleteSeveralButton: { one: 'Delete {count} message', other: 'Delete {count} messages' },
     deleteForeverConfirm: { one: "Delete {count} message forever? This can't be undone.", other: "Delete {count} messages forever? This can't be undone." },
     severalAccounts: 'Move to… takes the mail of one account at a time: these are in several. Archive, Delete and Spam work on all of them.',
+    copySeveralAccounts: 'Copy to… takes the mail of one account at a time: these are in several.',
     /** Move to…'s list of folders. */
     picker: {
       label: 'Move to folder',
@@ -654,6 +656,7 @@ export const en = {
       fromSender: '{count} from this sender here',
       gmailOut: '{account} is a Gmail account: moved to another account, this mail is taken out of every label there and put in its Trash, as Gmail’s own Delete does.',
       moveOut: 'Move',
+      copyLabel: 'Copy to a folder of another account',
     },
     /** What was done, in the toast that offers Undo. */
     done: {
@@ -663,6 +666,7 @@ export const en = {
       spam: { one: 'Marked as spam', other: 'Marked {count} messages as spam' },
       notSpam: { one: 'Moved to Inbox', other: 'Moved {count} messages to Inbox' },
       moved: { one: 'Moved to {folder}', other: 'Moved {count} messages to {folder}' },
+      copied: { one: 'Copied to {folder}', other: 'Copied {count} messages to {folder}' },
       /** In {folder}'s place when its name isn't known. */
       folder: 'folder',
       snoozed: { one: 'Snoozed: back {when}', other: 'Snoozed {count} messages: back {when}' },

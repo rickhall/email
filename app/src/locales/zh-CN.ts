@@ -546,6 +546,7 @@ export const zhCN = {
     deleteConversationForever: '永久删除此会话',
     move: '移动到…',
     moveConversation: '将此会话移动到…',
+    copy: '复制到…',
     spam: '垃圾邮件',
     spamConversation: '将此会话标为垃圾邮件',
     notSpam: '非垃圾邮件',
@@ -568,6 +569,7 @@ export const zhCN = {
     deleteSeveralButton: { other: '删除 {count} 封邮件' },
     deleteForeverConfirm: { other: '永久删除 {count} 封邮件？此操作无法撤销。' },
     severalAccounts: '“移动到…”一次只能处理一个账户的邮件：这些邮件分属多个账户。归档、删除和垃圾邮件可作用于全部邮件。',
+    copySeveralAccounts: '“复制到…”一次只能处理一个账户的邮件：这些邮件分属多个账户。',
     picker: {
       label: '移动到文件夹',
       filter: '筛选文件夹',
@@ -576,6 +578,7 @@ export const zhCN = {
       fromSender: '此处有 {count} 封来自此发件人',
       gmailOut: '{account} 是 Gmail 账户：移动到其他账户后，这些邮件会从该账户的所有标签中移除并放入其废纸篓，与 Gmail 自己的删除相同。',
       moveOut: '移动',
+      copyLabel: '复制到其他账户的文件夹',
     },
     done: {
       archived: { other: '已归档 {count} 封邮件' },
@@ -584,6 +587,7 @@ export const zhCN = {
       spam: { other: '已将 {count} 封邮件标为垃圾邮件' },
       notSpam: { other: '已将 {count} 封邮件移到收件箱' },
       moved: { other: '已将 {count} 封邮件移动到“{folder}”' },
+      copied: { other: '已将 {count} 封邮件复制到“{folder}”' },
       folder: '文件夹',
       snoozed: { other: '已为 {count} 封邮件设置稍后提醒：{when} 回来' },
       unsnoozed: { other: '已取消 {count} 封邮件的稍后提醒' },

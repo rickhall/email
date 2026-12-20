@@ -5467,6 +5467,63 @@ describe('moving mail to another account (#107)', () => {
       await close();
     }
   });
+
+  test('Copy to… (a row’s menu) offers only the other accounts’ folders; the message stays, Undo cancels the copy, and one copy arrives after the undo window', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const { id, subject } = await openFirst(page, 1);
+      const row = page.locator(`.folder-layer .row[data-id="${id}"]`);
+      const copy = async () => {
+        await row.click({ button: 'right' });
+        await page.locator('.ctx-menu .vm-item', { hasText: 'Copy to…' }).click();
+        const picker = page.locator('.move-picker[aria-label="Copy to a folder of another account"]');
+        await picker.waitFor();
+        // Only the other account's folders: none of this one's.
+        const labels = await picker.locator('.mp-row').evaluateAll((rows) => rows.map((r) => r.getAttribute('aria-label')));
+        assert.ok(labels.length > 3 && labels.every((l) => l?.endsWith(', john.doe@example.com')), labels.join(' | '));
+        await picker.locator('.mp-filter').fill('Receipts');
+        await picker.locator('.mp-row', { hasText: 'Receipts' }).waitFor();
+        await page.keyboard.press('Enter');
+        const toast = page.locator('.toast', { hasText: 'Copied to Receipts (john.doe@example.com)' });
+        await toast.waitFor();
+        return toast;
+      };
+      const toast = await copy();
+      await page.waitForTimeout(300);
+      assert.equal(await row.count(), 1, 'it stays here');
+      await toast.locator('button', { hasText: 'Undo' }).click();
+      await toast.waitFor({ state: 'detached' });
+      await copy();
+      await page.waitForTimeout(5500);
+      assert.equal(await row.count(), 1, 'still here after');
+      await folderIn(page, 0, 'Receipts').click();
+      await page.locator('.folder-layer .row', { hasText: subject }).first().waitFor({ timeout: 10_000 });
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('.folder-layer .row', { hasText: subject }).count(), 1, 'one copy: the undone one never went');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  for (const [init, what] of [
+    [() => localStorage.setItem('mock.mailGraph', JSON.stringify(['john.doe@example.com'])), 'the only other account’s'],
+    [() => localStorage.setItem('mock.mailGraph', JSON.stringify(['john@example.org'])), 'its own account’s'],
+  ]) {
+    test(`Copy to… isn’t offered when ${what} mail goes through Microsoft Graph`, async () => {
+      const { page, errors, close } = await open({ threaded: false, init });
+      try {
+        await openFirst(page, 1);
+        await page.locator('.folder-layer .row').first().click({ button: 'right' });
+        await page.locator('.ctx-menu').waitFor();
+        const items = (await page.locator('.ctx-menu .vm-item .vm-label').allTextContents()).map((t) => t.trim());
+        assert.ok(items.includes('Move to…') && !items.includes('Copy to…'), items.join(' | '));
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    });
+  }
 });
 
 describe('dialogs over dialogs', () => {
@@ -8090,7 +8147,7 @@ describe("a row's menu", () => {
       await b.click({ button: 'right' });
       await page.locator('.ctx-menu').waitFor();
       assert.ok(Date.now() - t0 < 600, `the menu, before the core's answer: ${Date.now() - t0} ms`);
-      assert.match((await menuItems(page))[8], /^Mark as (un)?read$/, 'its items from the row');
+      assert.match((await menuItems(page))[9], /^Mark as (un)?read$/, 'its items from the row');
       // Chosen at once: done when the answer comes, on that row.
       await item(page, 'Archive').click();
       await page.locator(`.folder-layer .row[data-id="${bId}"]`).waitFor({ state: 'detached' });
@@ -8113,10 +8170,10 @@ describe("a row's menu", () => {
       await b.click({ button: 'right' });
       await page.locator('.ctx-menu').waitFor();
       const items = await menuItems(page);
-      assert.deepEqual(items.slice(0, 8), ['Reply', 'Reply all', 'Forward', 'Forward as attachment', 'Archive', 'Delete', 'Move to…', 'Spam']);
-      assert.match(items[8], /^Mark as (un)?read$/);
-      assert.match(items[9], /^(Un)?[Ss]tar$/);
-      assert.deepEqual(items.slice(10, 12), ['Snooze…', 'Tag…']);
+      assert.deepEqual(items.slice(0, 9), ['Reply', 'Reply all', 'Forward', 'Forward as attachment', 'Archive', 'Delete', 'Move to…', 'Copy to…', 'Spam']);
+      assert.match(items[9], /^Mark as (un)?read$/);
+      assert.match(items[10], /^(Un)?[Ss]tar$/);
+      assert.deepEqual(items.slice(11, 13), ['Snooze…', 'Tag…']);
       assert.equal(items.at(-1), 'Show source…', "the row's own items after them");
       assert.equal(await page.locator('.ctx-menu .vm-sep').count(), 3, 'a line between the groups');
       // Each with its key at the right, as the shortcut sheet has it (as Linux shows it: ⌘⇧L on a Mac).

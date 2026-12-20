@@ -1603,36 +1603,38 @@ impl Core {
         Ok(result)
     }
 
-    /// What a move to a folder of another account (#107) takes at a time, for now: each message
-    /// is downloaded and kept here (`transfer_bodies`) before the action is queued.
+    /// What a move or copy to a folder of another account (#107) takes at a time, for now: each
+    /// message is downloaded and kept here (`transfer_bodies`) before the action is queued.
     pub const TRANSFER_MAX_MESSAGES: usize = 1_000;
     pub const TRANSFER_MAX_BYTES: u64 = 500 * 1024 * 1024;
 
-    /// The transfers of a move of messages of `account` to `target_folder` of `target` (#107):
+    /// The transfers of a move (or with `copy`, a copy) of messages of `account` to
+    /// `target_folder` of `target` (#107):
     /// each message whole, downloaded first (`whole_message`: this account must be connected for
     /// one kept here without its attachments) and kept apart (`stage_transfer_body`), with its
     /// flags, tags where that server is known to keep them, and its date. Returns the commands
     /// and the messages kept for them, to queue together (`enqueue_transfer`); on an error,
     /// those kept so far are dropped.
-    async fn transfers(&self, message_ids: &[i64], account: &Account, target: &Account, target_folder: &str) -> Result<(Vec<actions::ServerOp>, Vec<i64>)> {
+    async fn transfers(&self, message_ids: &[i64], account: &Account, target: &Account, target_folder: &str, copy: bool) -> Result<(Vec<actions::ServerOp>, Vec<i64>)> {
+        let (moved, verb, moving, mv) = if copy { ("copied", "Copy to", "Copying", "copy") } else { ("moved", "Move to", "Moving", "move") };
         if account.mail_graph {
-            bail!("Mail can't be moved out of {} to another account yet: its mail goes through Microsoft Graph.", account.email);
+            bail!("Mail can't be {moved} out of {} to another account yet: its mail goes through Microsoft Graph.", account.email);
         }
         if target.mail_graph {
-            bail!("Mail can't be moved to {} yet: its mail goes through Microsoft Graph, which only takes drafts.", target.email);
+            bail!("Mail can't be {moved} to {} yet: its mail goes through Microsoft Graph, which only takes drafts.", target.email);
         }
         for &id in message_ids {
             if self.store.message_account(id)? != Some(account.id) {
-                bail!("Move to another account takes the mail of one account at a time.");
+                bail!("{verb} another account takes the mail of one account at a time.");
             }
             if self.store.message_draft(id)?.is_some() || self.store.failed_send_of(id)?.is_some() {
-                bail!("A draft, or a message that wasn't sent, can't be moved to another account: send it or delete it first.");
+                bail!("A draft, or a message that wasn't sent, can't be {moved} to another account: send it or delete it first.");
             }
         }
         let bytes = self.store.messages_size(message_ids)?;
         if message_ids.len() > Self::TRANSFER_MAX_MESSAGES || bytes > Self::TRANSFER_MAX_BYTES {
             bail!(
-                "Moving to another account takes up to {} messages or {} MB at a time for now (each is downloaded first), and these are {} messages, {} MB: move them in smaller parts.",
+                "{moving} to another account takes up to {} messages or {} MB at a time for now (each is downloaded first), and these are {} messages, {} MB: {mv} them in smaller parts.",
                 Self::TRANSFER_MAX_MESSAGES,
                 Self::TRANSFER_MAX_BYTES / (1024 * 1024),
                 message_ids.len(),
@@ -1647,7 +1649,7 @@ impl Core {
         let mut staged = Vec::with_capacity(message_ids.len());
         let made: Result<()> = async {
             for &id in message_ids {
-                let (raw, _) = self.whole_message(id).await.map_err(|e| anyhow!("Couldn't download a message to move it: {e:#}"))?;
+                let (raw, _) = self.whole_message(id).await.map_err(|e| anyhow!("Couldn't download a message to {mv} it: {e:#}"))?;
                 let body = self.store.stage_transfer_body(&raw)?;
                 staged.push(body);
                 let bits = self.store.message_flags(id)?;
@@ -1682,6 +1684,42 @@ impl Core {
         Ok((ops, staged))
     }
 
+    /// Copy messages viewed in `folder_id` to `target_folder_id`, a folder of another account
+    /// (#107): the transfers of a move to it, and nothing taken out here, as one queued action,
+    /// so Undo takes it back within the usual time. Nothing changes here: the copies show there
+    /// once that account syncs the folder, and this account's sync doesn't wait for it
+    /// (`Store::has_pending_ops`).
+    pub async fn copy_to_account(&self, message_ids: &[i64], folder_id: i64, target_folder_id: i64) -> Result<ActionResult> {
+        let (account_id, _) = self.store.folder(folder_id)?.ok_or_else(|| anyhow!("unknown folder"))?;
+        let (target_id, target_folder) =
+            self.store.folder(target_folder_id)?.ok_or_else(|| anyhow!("The folder it's copied to isn't there any more."))?;
+        if target_id == account_id {
+            bail!("Copy to… is for another account's folders.");
+        }
+        let accounts = self.store.accounts()?;
+        let find = |id: i64| accounts.iter().find(|a| a.id == id).ok_or_else(|| anyhow!("no such account"));
+        let (account, target) = (find(account_id)?, find(target_id)?);
+        let (ops, staged) = self.transfers(message_ids, account, target, &target_folder, true).await?;
+        let queued: Result<i64> = (|| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+            // No snapshot and no folders: nothing here to put back if it's refused (flags the user
+            // changes meanwhile stay as they are), and the transfer has the other account sync its
+            // folder itself.
+            self.store.enqueue_transfer(account_id, &serde_json::to_string(&ops)?, &serde_json::to_string(&store::Snapshot::default())?, "[]", now + actions::UNDO_WINDOW_MS, &staged)
+        })();
+        let op_id = match queued {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = self.store.drop_staged_transfer_bodies(&staged);
+                return Err(e);
+            }
+        };
+        if let Some(s) = self.running.lock().unwrap().get(&account_id) {
+            s.wake_outbox();
+        }
+        Ok(ActionResult { op_id: Some(op_id), undoable: true })
+    }
+
     /// Move messages viewed in `folder_id` to `target_folder_id`, a folder of another account
     /// (#107): each one whole, with its flags, tags and date, added there first, and only then
     /// taken out of this account (to its Trash; on Gmail out of every label, as Gmail's own
@@ -1698,7 +1736,7 @@ impl Core {
         let accounts = self.store.accounts()?;
         let find = |id: i64| accounts.iter().find(|a| a.id == id).ok_or_else(|| anyhow!("no such account"));
         let (account, target) = (find(account_id)?, find(target_id)?);
-        let (mut ops, staged) = self.transfers(message_ids, account, target, &target_folder).await?;
+        let (mut ops, staged) = self.transfers(message_ids, account, target, &target_folder, false).await?;
         let queued: Result<(i64, actions::Planned, Vec<i64>)> = (|| {
             // Taken out here: to Trash, or for good from Trash and Spam.
             let role = self.store.folders(account_id)?.into_iter().find(|f| f.id == folder_id).and_then(|f| f.role);
@@ -4766,6 +4804,50 @@ mod transfer_tests {
         core.store.set_mail_graph(archive.id, true).unwrap();
         let err = core.move_to_account(&[id], trash, old).await.unwrap_err();
         assert!(format!("{err:#}").contains("Microsoft Graph, which only takes drafts"), "{err:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Copied to another account (#107): only the transfers, nothing taken out here, nothing
+    /// changed here meanwhile; Undo takes it back. Not to the account's own folders.
+    #[tokio::test]
+    async fn a_message_copied_to_another_account_only_goes_there() {
+        let dir = std::env::temp_dir().join(format!("mail-core-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let main = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap();
+        let archive = core.store.insert_account("john.archive@example.net", "John Doe", Provider::Imap, "imap.example.net", 993).unwrap();
+        let folder = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role, selectable: true };
+        core.store.sync_folder_list(main.id, &[folder("INBOX", Some(FolderRole::Inbox)), folder("Trash", Some(FolderRole::Trash))]).unwrap();
+        core.store.sync_folder_list(archive.id, &[folder("INBOX", Some(FolderRole::Inbox)), folder("Old mail", None)]).unwrap();
+        let id_of = |account: i64, raw: &str| core.store.folders(account).unwrap().into_iter().find(|f| f.raw_name == raw).unwrap().id;
+        let (inbox, trash, old) = (id_of(main.id, "INBOX"), id_of(main.id, "Trash"), id_of(archive.id, "Old mail"));
+        let rec = HeaderRecord { uid: 7, subject: "Receipt".into(), message_id: Some("r1@example.org".into()), date: 1_700_000_000, flags: model::flags::SEEN, ..Default::default() };
+        core.store.upsert_headers(main.id, inbox, &[rec], &HashMap::new()).unwrap();
+        let id = core.store.message_ids_for_uids(inbox, &[7]).unwrap()[0];
+        core.store.store_body(id, b"Message-ID: <r1@example.org>\r\nSubject: Receipt\r\n\r\nThanks!\r\n", None, false, None).unwrap();
+
+        let done = core.copy_to_account(&[id], inbox, old).await.unwrap();
+        assert!(done.undoable, "within the usual time");
+        assert_eq!(core.store.message_folder_ids(id).unwrap(), [inbox], "still here, nothing changed");
+        assert!(!core.store.has_pending_ops(main.id).unwrap(), "this account's sync doesn't wait for it");
+        core.undo_action(done.op_id.unwrap()).unwrap();
+        assert_eq!(core.store.message_folder_ids(id).unwrap(), [inbox]);
+        assert!(core.store.claim_op_among(main.id, &[done.op_id.unwrap()]).unwrap().is_none(), "nothing left to send");
+
+        let done = core.copy_to_account(&[id], inbox, old).await.unwrap();
+        let op = core.store.claim_op_among(main.id, &[done.op_id.unwrap()]).unwrap().unwrap();
+        let ops: Vec<actions::ServerOp> = serde_json::from_str(&op.ops).unwrap();
+        assert!(
+            matches!(&ops[..], [actions::ServerOp::Transfer { account_id, folder, .. }] if *account_id == archive.id && folder == "Old mail"),
+            "only the transfer, nothing taken out here: {ops:?}"
+        );
+        assert_eq!((op.folders.as_str(), op.snapshot.contains(&format!("{id}"))), ("[]", false), "nothing here to put back");
+        // A move does hold it back (syncing before it's sent would put the message back).
+        let moved = core.move_to_account(&[id], inbox, old).await.unwrap();
+        assert!(core.store.has_pending_ops(main.id).unwrap());
+        core.undo_action(moved.op_id.unwrap()).unwrap();
+        let err = core.copy_to_account(&[id], inbox, trash).await.unwrap_err();
+        assert!(format!("{err:#}").contains("another account"), "{err:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
