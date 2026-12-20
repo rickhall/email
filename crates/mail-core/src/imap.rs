@@ -934,24 +934,35 @@ impl Connection {
                 let raw = base64::engine::general_purpose::STANDARD.decode(raw)?;
                 self.session.append(folder, Some("(\\Seen)"), None, &raw).await?;
             }
-            ServerOp::Transfer { folder, raw, flags, date, message_id, .. } => {
-                use base64::Engine;
-                // There already (an earlier attempt got there): nothing to add.
-                if let Some(id) = message_id {
-                    self.ensure_selected(folder).await?;
-                    let query = format!("HEADER Message-ID {}", crate::actions::quote(&format!("<{id}>")));
-                    if !self.session.uid_search(query).await?.is_empty() {
-                        return Ok(());
-                    }
-                }
-                let raw = base64::engine::general_purpose::STANDARD.decode(raw)?;
-                let when = internal_date(*date);
-                self.session.append(folder, Some(flags), when.as_deref(), &raw).await?;
-            }
+            // Sent with its message, by `add_whole`.
+            ServerOp::Transfer { .. } => return Err(anyhow!("a transfer sent without its message")),
             ServerOp::Find { .. } | ServerOp::FindByMessageId { .. } => return Err(anyhow!("nested Find")),
             // Sent by the outbox through Graph, never over IMAP.
             ServerOp::Graph { .. } | ServerOp::GraphReport { .. } => return Err(anyhow!("a Graph change sent over IMAP")),
         }
+        Ok(())
+    }
+
+    /// Add a whole message to `folder` (#107: one moved or copied from another account), with
+    /// these flags (an IMAP flag list) and its date as the internal date. With `look_first`, its
+    /// Message-ID: an APPEND tried before may have got there, so one with that Message-ID and
+    /// the same size counts as it, and it isn't added again. A different message with that
+    /// Message-ID (a mailing list's copy, a sender reusing them) doesn't: at worst a size the
+    /// server counts otherwise costs a second copy, never a message that's removed unadded.
+    pub async fn add_whole(&mut self, folder: &str, raw: &[u8], flags: &str, date: i64, look_first: Option<&str>) -> Result<()> {
+        if let Some(id) = look_first {
+            self.ensure_selected(folder).await?;
+            let query = format!("HEADER Message-ID {}", crate::actions::quote(&format!("<{id}>")));
+            let uids: Vec<u32> = self.session.uid_search(query).await?.into_iter().collect();
+            if !uids.is_empty() {
+                let found: Vec<Fetch> = self.session.uid_fetch(uid_set(&uids), "(UID RFC822.SIZE)").await?.try_collect().await?;
+                if found.iter().any(|f| f.size.map(|s| s as usize) == Some(raw.len())) {
+                    return Ok(());
+                }
+            }
+        }
+        let when = internal_date(date);
+        self.session.append(folder, Some(flags), when.as_deref(), raw).await?;
         Ok(())
     }
 

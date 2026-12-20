@@ -251,6 +251,18 @@ CREATE TABLE IF NOT EXISTS pending_ops (
     attempts   INTEGER NOT NULL DEFAULT 0
 );
 
+-- A message moved or copied to another account (#107), whole, while its transfer is queued
+-- (`ServerOp::Transfer`'s `body`): kept apart from the action's commands, which stay small.
+-- Stored as each one is downloaded (no action yet: `op_id` NULL), then given to the action
+-- with it; gone with the action. `tried`: its APPEND may have been sent (see `Transfer`).
+CREATE TABLE IF NOT EXISTS transfer_bodies (
+    id     INTEGER PRIMARY KEY,
+    op_id  INTEGER REFERENCES pending_ops(id) ON DELETE CASCADE,
+    raw    BLOB NOT NULL,
+    tried  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS transfer_bodies_op ON transfer_bodies(op_id);
+
 -- Tag names and colours (keywords are on the server; definitions are local, like Thunderbird's).
 CREATE TABLE IF NOT EXISTS tags (
     keyword  TEXT PRIMARY KEY,
@@ -721,6 +733,18 @@ const MIGRATIONS: &[(&str, fn(&Connection) -> Result<()>)] = &[
             db.execute_batch("ALTER TABLE messages ADD COLUMN edit_of TEXT;")?;
         }
         Ok(())
+    }),
+    // messages moved or copied to another account, kept apart from their queued action (#107)
+    ("transfer bodies", |db| {
+        Ok(db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS transfer_bodies (
+                 id     INTEGER PRIMARY KEY,
+                 op_id  INTEGER REFERENCES pending_ops(id) ON DELETE CASCADE,
+                 raw    BLOB NOT NULL,
+                 tried  INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS transfer_bodies_op ON transfer_bodies(op_id);",
+        )?)
     }),
 ];
 const SCHEMA_VERSION: i64 = BASE_VERSION + MIGRATIONS.len() as i64;
@@ -4794,6 +4818,77 @@ impl Store {
         Ok(db.last_insert_rowid())
     }
 
+    /// Keep a message to be moved or copied to another account (#107) until its action is queued
+    /// (`enqueue_transfer`): its id, for `ServerOp::Transfer`'s `body`.
+    pub fn stage_transfer_body(&self, raw: &[u8]) -> Result<i64> {
+        let db = self.db();
+        db.execute("INSERT INTO transfer_bodies (raw) VALUES (?1)", [raw])?;
+        Ok(db.last_insert_rowid())
+    }
+
+    /// Messages staged for an action that won't be queued after all.
+    pub fn drop_staged_transfer_bodies(&self, ids: &[i64]) -> Result<()> {
+        let db = self.db();
+        let mut del = db.prepare_cached("DELETE FROM transfer_bodies WHERE id=?1 AND op_id IS NULL")?;
+        for id in ids {
+            del.execute([id])?;
+        }
+        Ok(())
+    }
+
+    /// Queue an action (as `enqueue_ops`) with the staged messages its transfers send, in one
+    /// transaction: queued with them, or not at all.
+    pub fn enqueue_transfer(&self, account_id: i64, ops: &str, snapshot: &str, folders: &str, not_before_ms: i64, bodies: &[i64]) -> Result<i64> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO pending_ops (account_id, ops, snapshot, folders, not_before) VALUES (?1,?2,?3,?4,?5)",
+            params![account_id, ops, snapshot, folders, not_before_ms],
+        )?;
+        let op_id = tx.last_insert_rowid();
+        {
+            let mut link = tx.prepare_cached("UPDATE transfer_bodies SET op_id=?1 WHERE id=?2 AND op_id IS NULL")?;
+            for id in bodies {
+                if link.execute(params![op_id, id])? != 1 {
+                    anyhow::bail!("a message to send was no longer kept");
+                }
+            }
+        }
+        tx.commit()?;
+        // As in `enqueue_ops`.
+        self.local_epoch.fetch_add(1, Ordering::SeqCst);
+        Ok(op_id)
+    }
+
+    /// A queued transfer's message (None: not kept, as for an action queued before they were),
+    /// and whether it was tried: its APPEND may have been sent.
+    pub fn transfer_body(&self, id: i64) -> Result<Option<(Vec<u8>, bool)>> {
+        Ok(self.db().query_row("SELECT raw, tried FROM transfer_bodies WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    /// Noted before its APPEND is sent, so an attempt after a quit or crash looks for it first.
+    pub fn mark_transfer_tried(&self, id: i64) -> Result<()> {
+        self.db().execute("UPDATE transfer_bodies SET tried=1 WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// A transfer done (recorded in its action first): its message isn't needed any more.
+    pub fn drop_transfer_body(&self, id: i64) -> Result<()> {
+        self.db().execute("DELETE FROM transfer_bodies WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// What a selection holds, by the sizes its servers gave: how many and how many bytes.
+    pub fn messages_size(&self, ids: &[i64]) -> Result<u64> {
+        let db = self.rdb();
+        let mut get = db.prepare_cached("SELECT size FROM messages WHERE id=?1")?;
+        let mut total = 0u64;
+        for id in ids {
+            total += get.query_row([id], |r| r.get::<_, i64>(0)).optional()?.unwrap_or(0).max(0) as u64;
+        }
+        Ok(total)
+    }
+
     /// Cancel an op that hasn't been sent yet; returns its snapshot JSON.
     pub fn cancel_op(&self, op_id: i64) -> Result<Option<String>> {
         let db = self.db();
@@ -4908,6 +5003,8 @@ impl Store {
     /// Ops interrupted by a crash or quit mid-send are retried, not lost.
     pub fn reset_started_ops(&self) -> Result<()> {
         self.db().execute("UPDATE pending_ops SET started=0 WHERE started=1", [])?;
+        // Messages downloaded for a move or copy that wasn't queued (a quit meanwhile).
+        self.db().execute("DELETE FROM transfer_bodies WHERE op_id IS NULL", [])?;
         // A send interrupted mid-SMTP is tried again: SMTP has no "did it arrive?", so a rare
         // duplicate beats a lost message.
         self.db().execute("UPDATE outgoing SET started=0 WHERE started=1", [])?;
@@ -6227,6 +6324,45 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    /// Messages moved to another account (#107) are kept apart from their action: staged one by
+    /// one, then given to it as it's queued (or not at all), and gone with it (Undo, done), or
+    /// at start when no action took them.
+    #[test]
+    fn transfer_bodies_go_with_their_action() {
+        let dir = std::env::temp_dir().join(format!("mail-store-transfer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Store::open(&dir).unwrap();
+        let a = s.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap();
+        let kept = |s: &Store| -> i64 { s.db().query_row("SELECT count(*) FROM transfer_bodies", [], |r| r.get(0)).unwrap() };
+        let (one, two) = (s.stage_transfer_body(b"one").unwrap(), s.stage_transfer_body(b"two").unwrap());
+        // Queued with them: Undo takes them too.
+        let op = s.enqueue_transfer(a.id, "[]", "{}", "[]", 0, &[one, two]).unwrap();
+        assert_eq!(s.transfer_body(one).unwrap(), Some((b"one".to_vec(), false)));
+        s.mark_transfer_tried(one).unwrap();
+        assert_eq!(s.transfer_body(one).unwrap(), Some((b"one".to_vec(), true)), "tried");
+        assert!(s.cancel_op(op).unwrap().is_some());
+        assert_eq!(kept(&s), 0, "gone with the action");
+        // One not kept any more: nothing queued at all.
+        let three = s.stage_transfer_body(b"three").unwrap();
+        assert!(s.enqueue_transfer(a.id, "[]", "{}", "[]", 0, &[three, 999]).is_err());
+        assert!(!s.has_pending_ops(a.id).unwrap(), "not queued");
+        // Done: gone with the action too.
+        let op = s.enqueue_transfer(a.id, "[]", "{}", "[]", 0, &[three]).unwrap();
+        s.finish_op(op).unwrap();
+        assert_eq!(kept(&s), 0);
+        // Staged for an action never queued: dropped, or at the next start.
+        let four = s.stage_transfer_body(b"four").unwrap();
+        s.drop_staged_transfer_bodies(&[four]).unwrap();
+        s.stage_transfer_body(b"five").unwrap();
+        let six = s.stage_transfer_body(b"six").unwrap();
+        let op = s.enqueue_transfer(a.id, "[]", "{}", "[]", 0, &[six]).unwrap();
+        s.reset_started_ops().unwrap();
+        assert_eq!(kept(&s), 1, "only the queued one's");
+        assert!(s.transfer_body(six).unwrap().is_some());
+        s.finish_op(op).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     /// A slow read tells waiting for the read connection, held by another read, from the
@@ -8577,12 +8713,12 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap();
         drop(store);
-        let (missed, _) = MIGRATIONS[MIGRATIONS.len() - 5];
+        let (missed, _) = MIGRATIONS[MIGRATIONS.len() - 6];
         assert_eq!(missed, "muted accounts", "the test drops that step's column");
         {
             let db = Connection::open(dir.join("mail.db")).unwrap();
             db.execute("DELETE FROM migrations WHERE name=?1", [missed]).unwrap();
-            db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 4)).unwrap();
+            db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 5)).unwrap();
         }
         let store = Store::open(&dir).unwrap();
         let id = store.accounts().unwrap()[0].id;
@@ -8754,7 +8890,7 @@ mod tests {
             // senders, for each account's notifications, for mail through Graph, for List-Ids and
             // for muted accounts, for senders' checks, for reactions, for the chat index and for
             // chat edits
-            SCHEMA_VERSION - 14
+            SCHEMA_VERSION - 15
         ))
         .unwrap();
         drop(db);
@@ -8778,7 +8914,7 @@ mod tests {
         };
         // As version 24 left it: no column for muting (the senders' checks step comes after).
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 5)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 6)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         // Added, not muted; what was set before is kept.
@@ -8820,7 +8956,7 @@ mod tests {
         // step adds it, and the background batches fill it in.
         drop(store);
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 4)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 5)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         let auth = |id: i64| -> Option<i64> { store.rdb().query_row("SELECT sender_auth FROM messages WHERE id=?1", [id], |r| r.get(0)).unwrap() };
@@ -8848,7 +8984,7 @@ mod tests {
             // at 22, before the Graph step (23), the one for List-Ids (24), the one for muted
             // accounts (25), the one for senders' checks (26), the one for reactions (27), the chat
             // index (28) and the one for chat edits (29)
-            SCHEMA_VERSION - 7
+            SCHEMA_VERSION - 8
         ))
         .unwrap();
         drop(db);
@@ -8869,7 +9005,7 @@ mod tests {
         // As a build of #104 left it: its step (the sender_auth column) as 25, so at 25 without
         // the muted accounts' column; the step for muted accounts (25) is skipped, as done.
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 4)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 5)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         assert_eq!(store.accounts().unwrap().len(), 1, "the accounts read, the column there");

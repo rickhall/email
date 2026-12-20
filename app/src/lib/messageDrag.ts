@@ -64,7 +64,9 @@ export function startMessageDrag(e: MouseEvent, o: DragSource): void {
     const id = el ? Number(el.dataset.folderId) : NaN;
     const f = folderById(id);
     if (!f || !f.selectable || f.id === o.excludeFolderId) return null;
-    if (f.accountId !== o.accountId && accounts()?.find((a) => a.id === f.accountId)?.mailGraph) return null;
+    // Another account's: not into or out of one whose mail goes through Microsoft Graph.
+    const graph = (id: number) => !!accounts()?.find((a) => a.id === id)?.mailGraph;
+    if (f.accountId !== o.accountId && (graph(f.accountId) || graph(o.accountId))) return null;
     return f.id;
   };
 

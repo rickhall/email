@@ -12,6 +12,7 @@ interface Account {
   keywords: boolean | null;  // server keeps keywords of our own (tags, snooze); null until its first sync. Outlook: false
   markLetter: string | null; // its marker's letter as the user set it; null: automatic
   graph: boolean;            // Microsoft: tags and snooze through Microsoft Graph (enable_graph)
+  mailGraph?: boolean;       // its mail itself goes through Microsoft Graph (no IMAP): no moves into or out of it to another account
   sharedOf: number | null;   // a shared mailbox of that Microsoft account, opened with its sign-in (add_shared_mailbox); null: an account of its own
   markColor: string | null;  // its marker's colour, a palette name (src/lib/accountMarks.ts); null: automatic
 }
@@ -161,6 +162,7 @@ interface SyncStatus {
 | `save_attachment` | `{ messageId, index }` | `string` — absolute path written in the Downloads folder (`name (1).ext` if taken) |
 | `save_all_attachments` | `{ messageId }` | `string[]` — absolute paths of every attachment, each saved directly in Downloads (`name (1).ext` if taken) |
 | `apply_action` | `{ action: Action, messageIds: number[], folderId }` | `{ opId: number \| null, undoable: boolean }` — applies locally at once (emits `messages-changed` / `folders-changed`); moves are sent to the server after a 5 s undo window, read/star at once. Rejects (string) when the action doesn't apply (e.g. no Archive folder) |
+| `move_to_account` | `{ messageIds: number[], folderId, targetFolderId }` | `{ opId, undoable }`, as `apply_action` — to a folder of another account (#107): each message is downloaded whole first (the account must be connected), queued with the action, then the messages leave here (to Trash; for good from Trash and Spam); they're added there first, then removed here, after the undo window. A folder of the same account is a plain move. Rejects (string): mail of several accounts, a draft or failed send, an account whose mail goes through Graph (either side), more than 1,000 messages or 500 MB |
 | `undo_action` | `{ opId }` | `void` — within the undo window; rejects "Too late to undo…" otherwise |
 | `mark_folder_read` | `{ folderId }` | `number` — marks every unread message in the folder read (one `UID STORE` per folder on the server); how many were unread |
 | `create_folder` | `{ accountId, parentId, name }` | `number` — the new folder's id. Made on the server at once (not queued): under `parentId`, or with null at the top of the account (under INBOX on servers that keep every folder there). Refused (an error to show) when the name is empty, has the server's separator, `*` or `%`, or is taken beside it; on Gmail, under Inbox or its own folders. The folder list is read again first (`folders-changed`). |

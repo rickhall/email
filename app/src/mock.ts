@@ -3377,6 +3377,8 @@ export function createMockBackend(): Backend {
       if (!ctx || !target || !target.selectable) throw "The folder it's moved to isn't there any more.";
       if (target.accountId === ctx.accountId) return applyAction({ kind: 'move', targetFolderId }, messageIds, folderId);
       const to = accounts.find((a) => a.id === target.accountId)!;
+      const from = accounts.find((a) => a.id === ctx.accountId)!;
+      if (from.mailGraph) throw `Mail can't be moved out of ${from.email} to another account yet: its mail goes through Microsoft Graph.`;
       if (to.mailGraph) throw `Mail can't be moved to ${to.email} yet: its mail goes through Microsoft Graph, which only takes drafts.`;
       const ms = messageIds.map((id) => byId.get(id)).filter((m): m is MessageSummary => !!m);
       if (ms.some((m) => meta.get(m.id)?.accountId !== ctx.accountId)) throw 'Move to another account takes the mail of one account at a time.';

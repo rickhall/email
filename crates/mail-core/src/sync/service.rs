@@ -165,6 +165,9 @@ pub trait MailSession: Send {
     /// Sends one queued change (see `actions::ServerOp`).
     fn run_op<'a>(&'a mut self, op: &'a crate::actions::ServerOp) -> BoxFuture<'a, Result<()>>;
 
+    /// Adds a whole message of another account to `folder` (#107; see `ImapClient::add_whole`).
+    fn add_whole<'a>(&'a mut self, folder: &'a str, raw: &'a [u8], flags: &'a str, date: i64, look_first: Option<&'a str>) -> BoxFuture<'a, Result<()>>;
+
     /// Opens `folder` to watch it.
     fn open_folder<'a>(&'a mut self, folder: &'a str) -> BoxFuture<'a, Result<OpenFolder>>;
 
@@ -439,6 +442,10 @@ impl MailSession for ImapSession {
 
     fn run_op<'a>(&'a mut self, op: &'a crate::actions::ServerOp) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { self.c()?.run_op(op).await })
+    }
+
+    fn add_whole<'a>(&'a mut self, folder: &'a str, raw: &'a [u8], flags: &'a str, date: i64, look_first: Option<&'a str>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.c()?.add_whole(folder, raw, flags, date, look_first).await })
     }
 
     fn open_folder<'a>(&'a mut self, folder: &'a str) -> BoxFuture<'a, Result<OpenFolder>> {

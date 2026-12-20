@@ -2094,10 +2094,14 @@ async fn run_outbox(
             };
             match sent {
                 Ok(()) => {
-                    ops.remove(0);
+                    let sent_op = ops.remove(0);
                     done += 1;
                     sent_now += 1;
                     shared.store.update_op(op.id, &serde_json::to_string(&ops)?)?;
+                    // Recorded as done first: its message isn't needed any more.
+                    if let ServerOp::Transfer { body, .. } = sent_op {
+                        shared.store.drop_transfer_body(body)?;
+                    }
                 }
                 Err(e) => {
                     if e.chain().any(|c| c.is::<imap::KeywordsNotKept>()) {
@@ -2223,24 +2227,47 @@ async fn run_outbox(
 /// `other` for the next), and have it sync the folder. Not through that account's own
 /// `connect`: one whose sign-in was refused parks there, and this would wait with it.
 async fn run_transfer(shared: &Shared, op: &crate::actions::ServerOp, other: &mut Option<(i64, Box<dyn MailSession>)>) -> Result<()> {
-    let crate::actions::ServerOp::Transfer { account_id, folder, .. } = op else {
+    use std::sync::atomic::Ordering;
+    let crate::actions::ServerOp::Transfer { account_id, folder, body, flags, date, message_id } = op else {
         return Err(anyhow::anyhow!("not a transfer"));
     };
-    let Some(target) = shared.syncs.get(*account_id) else {
-        return Err(anyhow::anyhow!(
-            "the account it's moved to isn't running: it was removed, or is waiting for its sign-in"
-        ));
+    let Some((raw, tried)) = shared.store.transfer_body(*body)? else {
+        return Err(imap::OpRejected("The message to send isn't kept here any more (an action queued by an older version of the app), so nothing was added or taken out.".into()).into());
     };
+    // Not running yet (just started) or any more (removed): tried again, then undone.
+    let Some(target) = shared.syncs.get(*account_id) else {
+        return Err(anyhow::anyhow!("the account it's going to isn't running: it was removed, or hasn't started yet"));
+    };
+    // A refused sign-in won't come right by trying again: undone now, saying whose.
+    let sign_in = |e: Option<anyhow::Error>| {
+        let why = e.map(|e| format!(" ({})", crate::imap::readable(&e))).unwrap_or_default();
+        anyhow::Error::from(imap::OpRejected(format!(
+            "{}, the account it's going to, needs its sign-in again{why}: sign in to it in Settings › Accounts, then try again.",
+            target.account.email
+        )))
+    };
+    if target.auth_failed.load(Ordering::SeqCst) {
+        return Err(sign_in(None));
+    }
     if other.as_ref().is_none_or(|(id, _)| id != account_id) {
         *other = None;
-        let conn = target.service.connect().await.map_err(|e| {
-            anyhow::anyhow!("couldn't connect to {}, where it's moved to: {}", target.account.email, crate::imap::readable(&e))
-        })?;
+        let conn = match target.service.connect().await {
+            Ok(conn) => conn,
+            Err(e) if imap::is_auth_error(&e) || e.is::<crate::oauth::SignInNeeded>() => return Err(sign_in(Some(e))),
+            Err(e) => return Err(e.context(format!("couldn't connect to {}, the account it's going to", target.account.email))),
+        };
         *other = Some((*account_id, conn));
     }
+    // Noted before the APPEND goes: from then on it may be there without that being recorded.
+    if !tried {
+        shared.store.mark_transfer_tried(*body)?;
+    }
+    let look_first = if tried { message_id.as_deref() } else { None };
     let conn = &mut other.as_mut().expect("connected above").1;
     let activity = conn.activity();
-    let sent = imap::stall_timeout(&activity, STALL_TIMEOUT, "adding a message to another account", conn.run_op(op)).await.and_then(|r| r);
+    let sent = imap::stall_timeout(&activity, STALL_TIMEOUT, "adding a message to another account", conn.add_whole(folder, &raw, flags, *date, look_first))
+        .await
+        .and_then(|r| r);
     if sent.is_err() {
         *other = None;
     }

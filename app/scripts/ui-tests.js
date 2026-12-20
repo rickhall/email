@@ -8431,6 +8431,30 @@ describe('drag to folder', () => {
       await close();
     }
   });
+
+  test('mail of an account whose mail goes through Microsoft Graph goes to no other account: not in Move to…, no drop there', async () => {
+    const { page, errors, close } = await open({ threaded: false, init: () => localStorage.setItem('mock.mailGraph', JSON.stringify(['john.doe@example.com'])) });
+    try {
+      const id = await rows(page).first().getAttribute('data-id');
+      await rows(page).first().click();
+      await page.locator('.reader h1').waitFor();
+      await page.keyboard.press('v');
+      await page.locator('.move-picker .mp-row').first().waitFor();
+      assert.equal(await page.locator('.move-picker .mp-account').count(), 0, 'no other account listed');
+      assert.ok(await page.locator('.move-picker .mp-row', { hasText: 'Receipts' }).count(), 'its own folders still are');
+      await page.keyboard.press('Escape');
+      const other = page.locator('.sidebar .account').nth(1).locator('.folder', { hasText: 'Inbox' }).first();
+      await drag(page, rows(page).first(), other);
+      assert.equal(await page.locator('.drag-ghost.ok').count(), 0, 'no drop offered');
+      await page.mouse.up();
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('.toast', { hasText: 'Moved' }).count(), 0, 'nothing moved');
+      assert.equal(await rows(page).first().getAttribute('data-id'), id, 'the row stays');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe('favorite folders', () => {

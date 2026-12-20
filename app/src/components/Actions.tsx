@@ -251,7 +251,12 @@ export function MovePicker(props: {
   const fromSender = (f: Folder) => (NOT_SUGGESTED.has(f.role ?? '') || isInbox(f) ? 0 : (suggested().get(f.id) ?? 0));
   /** The other accounts (#107), in the sidebar's order: not those whose mail goes through
    *  Microsoft Graph, which takes only drafts. */
-  const others = createMemo(() => (accounts() ?? []).filter((a) => a.id !== props.accountId && !a.mailGraph));
+  const others = createMemo(() => {
+    const all = accounts() ?? [];
+    // None out of an account whose mail goes through Graph either.
+    if (all.find((a) => a.id === props.accountId)?.mailGraph) return [];
+    return all.filter((a) => a.id !== props.accountId && !a.mailGraph);
+  });
   const all = createMemo(() => {
     const targets = moveTargets(props.accountId, props.excludeFolderId);
     const n = (f: Folder) => (NOT_SUGGESTED.has(f.role ?? '') || isInbox(f) ? 0 : (suggested().get(f.id) ?? 0));

@@ -482,7 +482,8 @@ async fn add_user(a: &App, s: &Servers, user: &str) -> Account {
 }
 
 /// Moved to another account (#107): there whole, with its flags and date, and then out of its
-/// own account's Inbox (to its Trash); one the other has already isn't added a second time.
+/// own account's Inbox (to its Trash). A different message there with the same Message-ID (a
+/// mailing list's copy, with its footer) doesn't count as it: it's still added.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_moved_to_another_account_arrives_whole_then_leaves_its_own() {
     let Some(s) = servers() else { return };
@@ -493,11 +494,15 @@ async fn a_message_moved_to_another_account_arrives_whole_then_leaves_its_own() 
     append(&mut other, "INBOX", &keep, Some("(\\Seen \\Flagged)")).await;
     let have = raw_message("Jane Doe <jane@example.test>", &user, "Have it", 4);
     append(&mut other, "INBOX", &have, None).await;
-    append(&mut there, "INBOX", &have, None).await;
+    append(&mut there, "INBOX", &format!("{have}-- \r\nThe list's footer\r\n"), None).await;
+    // Even one of the same size: only a transfer tried before looks.
+    let twin = raw_message("Jane Doe <jane@example.test>", &user, "Twin", 5);
+    append(&mut other, "INBOX", &twin, None).await;
+    append(&mut there, "INBOX", &twin.replace("Body of", "Text of"), None).await;
     let a = app(&s, &user).await;
     folders_listed(&a).await;
     let b = add_user(&a, &s, &archive).await;
-    until("the messages", 30, || a.messages(FolderRole::Inbox).len() == 2).await;
+    until("the messages", 30, || a.messages(FolderRole::Inbox).len() == 3).await;
     let target = a.core.folders(b.id).unwrap().into_iter().find(|f| f.role == Some(FolderRole::Inbox)).unwrap();
     let ids: Vec<i64> = a.messages(FolderRole::Inbox).iter().map(|m| m.id).collect();
     a.core.move_to_account(&ids, a.folder(FolderRole::Inbox).id, target.id).await.expect("moving");
@@ -514,13 +519,35 @@ async fn a_message_moved_to_another_account_arrives_whole_then_leaves_its_own() 
     assert_eq!(fetched[0].internal_date().map(|d| d.timestamp()), Some(1_767_520_800), "its own date (4 Jan 2026 10:00)");
     let flags = flags_on_server(&mut there, "INBOX", uids[0]).await;
     assert!(flags.iter().any(|f| f.contains("Seen")) && flags.iter().any(|f| f.contains("Flagged")), "{flags:?}");
-    assert_eq!(on_server(&mut there, "INBOX", "Have it").await.len(), 1, "not added a second time");
+    assert_eq!(on_server(&mut there, "INBOX", "Have it").await.len(), 2, "added beside the list's copy");
+    assert_eq!(on_server(&mut there, "INBOX", "Twin").await.len(), 2, "added beside the other one of its size");
     assert!(on_server(&mut other, "INBOX", "Have it").await.is_empty());
     // The other account shows it, synced after it went there.
     until("the other account's Inbox", 30, || {
         a.core.list_messages(target.id, 0, 100).map(|p| p.messages.iter().any(|m| m.subject == "Keep me")).unwrap_or(false)
     })
     .await;
+}
+
+/// A transfer tried before (#107: its APPEND may have got there without that being recorded)
+/// looks first, and isn't added again when the same message is there: the same Message-ID and
+/// size. One with that Message-ID and another size is a different message: still added. One not
+/// tried before doesn't look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_tried_before_adds_no_second_copy_of_the_same_message() {
+    let Some(s) = servers() else { return };
+    let user = new_user("xfer-again");
+    let mut there = other_client(&s, &user).await;
+    let m = raw_message("Jane Doe <jane@example.test>", &user, "Again", 6);
+    append(&mut there, "INBOX", &m, None).await;
+    let id = Some("6.Again@example.test");
+    there.add_whole("INBOX", m.as_bytes(), "()", 0, id).await.expect("adding");
+    assert_eq!(on_server(&mut there, "INBOX", "Again").await.len(), 1, "there already");
+    let footer = format!("{m}-- \r\nThe list's footer\r\n");
+    there.add_whole("INBOX", footer.as_bytes(), "()", 0, id).await.expect("adding");
+    assert_eq!(on_server(&mut there, "INBOX", "Again").await.len(), 2, "another size: another message");
+    there.add_whole("INBOX", m.as_bytes(), "()", 0, None).await.expect("adding");
+    assert_eq!(on_server(&mut there, "INBOX", "Again").await.len(), 3, "not tried before: added");
 }
 
 /// The other account refused it (its folder was deleted meanwhile): nothing taken out here,

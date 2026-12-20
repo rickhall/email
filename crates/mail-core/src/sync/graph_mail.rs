@@ -425,6 +425,10 @@ impl MailSession for GraphSession {
         Box::pin(self.run(op, None))
     }
 
+    fn add_whole<'a>(&'a mut self, _folder: &'a str, _raw: &'a [u8], _flags: &'a str, _date: i64, _look_first: Option<&'a str>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err(GraphRejected("Mail from another account can't be added through Microsoft Graph yet.".into()).into()) })
+    }
+
     fn open_folder<'a>(&'a mut self, _folder: &'a str) -> BoxFuture<'a, Result<OpenFolder>> {
         Box::pin(async { Err(anyhow!("Microsoft Graph doesn't tell of changes as they happen")) })
     }
