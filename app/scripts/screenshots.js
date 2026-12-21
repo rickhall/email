@@ -347,6 +347,19 @@ const SCENES = [
     },
   },
   {
+    // Move to…: after the account's own folders, the other account's, under its name (#107).
+    name: 'move-account',
+    async run({ page, shot }) {
+      await openRow(page, '.row:has-text("Morning Brief")');
+      await page.keyboard.press('v');
+      await page.waitForSelector('.move-picker .mp-account');
+      await page.locator('.move-picker .mp-account').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await page.locator('.move-picker .mp-account + .mp-row').hover();
+      await page.waitForTimeout(200);
+      await shot(page);
+    },
+  },
+  {
     // A conversation: a reply of yours in Sent, shown under the message it answers by that
     // message's tab.
     name: 'conversation',
@@ -407,6 +420,16 @@ const SCENES = [
     },
   },
   {
+    // Unread mail in accounts below the sidebar's fold: the count at its bottom edge.
+    name: 'unread-beyond',
+    query: '&shared',
+    async run({ page, shot }) {
+      await page.locator('.sidebar-scroll .unread-beyond.down .unread-beyond-pill').waitFor();
+      await page.waitForTimeout(300);
+      await shot(page);
+    },
+  },
+  {
     // A conversation as a chat (#131): each message's new text in a bubble, the box at the bottom.
     name: 'chat',
     query: '&chat',
@@ -454,6 +477,26 @@ const SCENES = [
       const item = await page.locator('.ctx-menu .vm-item', { hasText: 'React' }).boundingBox();
       await page.mouse.click(item.x + item.width / 2, item.y + item.height / 2);
       await page.locator('.chat-react-pop').waitFor();
+      await page.waitForTimeout(500);
+      await shot(page);
+    },
+  },
+  {
+    // Edits in a chat (#149): Jane's correction, its earlier version shown, and John editing his.
+    name: 'chat-edit',
+    query: '&chat',
+    async run({ page, shot }) {
+      await page.click('.row:has-text("Hike on Sunday?")');
+      await page.locator('.chat-switch').click();
+      await page.locator('.chat-edited-mark').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.chat-bubble.loading'));
+      await page.locator('.chat-edited-mark').click();
+      await page.locator('.chat-row.mine .chat-bubble', { hasText: '7:30 at the trailhead' }).click({ button: 'right' });
+      // (By where it is: the menu's opening animation is held still here, so it never "settles".)
+      const item = await page.locator('.ctx-menu .vm-item', { hasText: /^Edit$/ }).boundingBox();
+      await page.mouse.click(item.x + item.width / 2, item.y + item.height / 2);
+      await page.locator('.chat-editing').waitFor();
+      await page.locator('.chat-box textarea').fill('Count me in too.\n7:45 at the trailhead? I’ll bring the map.');
       await page.waitForTimeout(500);
       await shot(page);
     },

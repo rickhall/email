@@ -260,6 +260,12 @@ export const en = {
       undoOff: 'Off: sent at once',
       undoSeconds: '{n} seconds',
       undoNote: 'How long a sent message waits before it goes out, so Undo can take it back.',
+      chatEnter: 'Enter in a chat',
+      chatEnterSend: 'Sends the message',
+      chatEnterLine: 'Starts a new line',
+      chatEnterSendNote: 'Shift+Enter starts a new line.',
+      /** {keys}: ⌘↵ (Ctrl+Enter elsewhere). */
+      chatEnterLineNote: '{keys} sends the message, as in the compose window.',
       emailLinks: 'Email links',
       defaultApp: 'Default mail app',
       inSystemSettings: 'Set it in your system’s settings.',
@@ -329,6 +335,13 @@ export const en = {
     connectionLimit: 'Connection limit reached · retrying',
     /** Beside a muted account's name. */
     muted: 'Muted: no notifications, unread counts in gray',
+    /** Unread mail in accounts scrolled out of sight (UnreadBeyond.tsx): the button's text, and
+     *  what it says for a screen reader and in its tooltip ({accounts}: "Work (3), Home (1)"). */
+    unreadCount: '{count} unread',
+    unreadAbove: '{count} unread above: show it',
+    unreadBelow: '{count} unread below: show it',
+    unreadAboveIn: 'Unread mail above: {accounts}',
+    unreadBelowIn: 'Unread mail below: {accounts}',
   },
   /** The sync status at the foot of the sidebar (and the rail), and its popover. */
   sync: {
@@ -599,6 +612,9 @@ export const en = {
     /** A notification's message, hidden by View options › Show: shown, the filter off (with a way back). */
     filterOff: 'Filter turned off to show this message',
     filterOnAgain: 'On again',
+    /** Group by conversation turned on or off from its shortcut (⌘/Ctrl+T), with Undo. */
+    groupedOn: 'Grouped by conversation',
+    groupedOff: 'Each message on its own, not grouped by conversation',
   },
   /** The buttons over a message or conversation (and on a conversation's cards), and their toasts. */
   actions: {
@@ -624,6 +640,7 @@ export const en = {
     deleteConversationForever: 'Delete the conversation forever',
     move: 'Move to…',
     moveConversation: 'Move the conversation to…',
+    copy: 'Copy to…',
     spam: 'Spam',
     spamConversation: 'Mark the conversation as spam',
     notSpam: 'Not spam',
@@ -648,6 +665,7 @@ export const en = {
     deleteSeveralButton: { one: 'Delete {count} message', other: 'Delete {count} messages' },
     deleteForeverConfirm: { one: "Delete {count} message forever? This can't be undone.", other: "Delete {count} messages forever? This can't be undone." },
     severalAccounts: 'Move to… takes the mail of one account at a time: these are in several. Archive, Delete and Spam work on all of them.',
+    copySeveralAccounts: 'Copy to… takes the mail of one account at a time: these are in several.',
     /** Move to…'s list of folders. */
     picker: {
       label: 'Move to folder',
@@ -655,6 +673,9 @@ export const en = {
       folders: 'Folders',
       noMatch: 'No matching folder',
       fromSender: '{count} from this sender here',
+      gmailOut: '{account} is a Gmail account: moved to another account, this mail is taken out of every label there and put in its Trash, as Gmail’s own Delete does.',
+      moveOut: 'Move',
+      copyLabel: 'Copy to a folder of another account',
     },
     /** What was done, in the toast that offers Undo. */
     done: {
@@ -664,6 +685,7 @@ export const en = {
       spam: { one: 'Marked as spam', other: 'Marked {count} messages as spam' },
       notSpam: { one: 'Moved to Inbox', other: 'Moved {count} messages to Inbox' },
       moved: { one: 'Moved to {folder}', other: 'Moved {count} messages to {folder}' },
+      copied: { one: 'Copied to {folder}', other: 'Copied {count} messages to {folder}' },
       /** In {folder}'s place when its name isn't known. */
       folder: 'folder',
       snoozed: { one: 'Snoozed: back {when}', other: 'Snoozed {count} messages: back {when}' },
@@ -1141,6 +1163,13 @@ export const en = {
     /** Over the box, the bubble (or part) being answered. */
     answering: 'Replying to {name}',
     stopAnswering: 'Don’t reply to this',
+    edit: 'Edit',
+    editing: 'Editing your message',
+    stopEditing: 'Stop editing',
+    edited: 'edited',
+    showVersions: 'Show the earlier versions',
+    hideVersions: 'Hide the earlier versions',
+    versions: 'Earlier versions',
     /** A bubble's menu: react to it with an emoji (sent as a reaction, a short reply elsewhere). */
     react: 'React',
     reactMore: 'More emoji',
@@ -1148,7 +1177,8 @@ export const en = {
     reactedBy: '{names} reacted with {emoji}',
     you: 'You',
     box: 'Your reply',
-    send: 'Send (Enter)',
+    /** {keys}: the key that sends, Enter or ⌘↵ (Ctrl+Enter elsewhere), as Settings › General says. */
+    send: 'Send ({keys})',
     showAll: 'Show the whole message',
     showLess: 'Show less',
     from: 'Replying from {account}',
@@ -1169,6 +1199,8 @@ export const en = {
     /** Before the newest message in a chat's row: who wrote it. */
     lastFrom: '{name}:',
     noChats: 'No chats here. Turn on Chat in a conversation to find it here too: it stays where it is.',
+    /** After a reply that didn't go, when something else has been written in the box since. */
+    unsentInDrafts: 'What you wrote is in Drafts.',
   },
   /** The strip with the sender at the top of a message, once its header has scrolled away. */
   whoStrip: {
@@ -1208,6 +1240,9 @@ export const en = {
     fewer: 'Show fewer',
     saveAll: 'Save all',
     saveAllTitle: { one: 'Save all {count} attachment to Downloads', other: 'Save all {count} attachments to Downloads' },
+    /** The same button with one attachment. */
+    save: 'Save',
+    saveOneTitle: 'Save {name} to Downloads',
   },
   /** Find in the open message (Ctrl/⌘+F), and in a message's source. */
   findBar: {

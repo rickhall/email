@@ -16,7 +16,7 @@ const LOCALES = fileURLToPath(new URL('../src/locales/', import.meta.url));
 
 /** Texts a language doesn't have yet, by its file's name: dotted keys ('tags.menu.manage'). */
 // The chat view (#131), a proof of concept: in English only until it's settled.
-const CHAT = ['chat.switch', 'chat.onTitle', 'chat.offTitle', 'chat.suggestTitle', 'chat.today', 'chat.replyTo', 'chat.replyAll', 'chat.reply', 'chat.answering', 'chat.stopAnswering', 'chat.react', 'chat.reactMore', 'chat.reactedBy', 'chat.you', 'chat.box', 'chat.send', 'chat.showAll', 'chat.showLess', 'chat.from', 'chat.inFolder', 'chat.showReactions', 'chat.hideReactions', 'chat.chats', 'chat.chatsTitle', 'chat.unreadChats', 'chat.allChats', 'chat.noChats', 'chat.lastFrom', 'chat.picture', 'frame.resizeChats'];
+const CHAT = ['chat.switch', 'chat.onTitle', 'chat.offTitle', 'chat.suggestTitle', 'chat.today', 'chat.replyTo', 'chat.replyAll', 'chat.reply', 'chat.answering', 'chat.stopAnswering', 'chat.edit', 'chat.editing', 'chat.stopEditing', 'chat.edited', 'chat.showVersions', 'chat.hideVersions', 'chat.versions', 'chat.react', 'chat.reactMore', 'chat.reactedBy', 'chat.you', 'chat.box', 'chat.send', 'chat.showAll', 'chat.showLess', 'chat.from', 'chat.inFolder', 'chat.showReactions', 'chat.hideReactions', 'chat.chats', 'chat.chatsTitle', 'chat.unreadChats', 'chat.allChats', 'chat.noChats', 'chat.lastFrom', 'chat.picture', 'chat.unsentInDrafts', 'frame.resizeChats'];
 const HIDDEN = ['conversationView.showReplies', 'conversationView.hideReplies', 'conversationView.showAllHidden', 'conversationView.hideAllHidden'];
 const VIEWS = ['frame.resizeContacts'];
 // The setup questions (Onboarding.tsx), new.
@@ -30,10 +30,16 @@ const ONBOARDING = [
   'onboarding.account.label', 'onboarding.account.title', 'onboarding.account.intro', 'onboarding.account.looks',
   'onboarding.account.notifications', 'onboarding.account.contacts', 'onboarding.account.dontAsk',
 ];
+// Group by conversation's shortcut said in a toast, new.
+const GROUPING = ['messageList.groupedOn', 'messageList.groupedOff'];
+// Save beside a single attachment, new.
+const SAVE_ONE = ['attachmentChips.save', 'attachmentChips.saveOneTitle'];
+// Unread mail in accounts out of sight (UnreadBeyond.tsx), new.
+const UNREAD_BEYOND = ['unreadCount', 'unreadAbove', 'unreadBelow', 'unreadAboveIn', 'unreadBelowIn'].map((k) => `sidebar.${k}`);
 export const NOT_YET = {
-  da: [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING],
-  de: [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING],
-  'zh-CN': [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING],
+  da: [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...GROUPING, ...SAVE_ONE],
+  de: [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...GROUPING, ...SAVE_ONE],
+  'zh-CN': [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...GROUPING, ...SAVE_ONE],
 };
 
 const isText = (v) => typeof v === 'string' || (typeof v === 'object' && v !== null && 'other' in v);

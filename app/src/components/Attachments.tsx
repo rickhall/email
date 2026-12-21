@@ -175,7 +175,9 @@ function Chip(props: { messageId: number; a: Attachment; list: Attachment[]; mat
       aria-disabled={!!b()}
       aria-label={t(props.a.openable ? 'attachmentChips.openNamed' : 'attachmentChips.saveNamed', { name: props.a.name, size: fmtSize(props.a.size) })}
       title={tip()}
-      onClick={() => void runAttachment(props.messageId, props.a, 'open')}
+      onClick={(e) =>
+        void runAttachment(props.messageId, props.a, (e.target as Element).closest('.att-chip-save') ? 'save' : 'open')
+      }
       onContextMenu={(e) => attachmentMenu(e, props.messageId, props.a, props.list)}
       onKeyDown={(e) => {
         if (saveKey(e) || e.key === 'Enter' || e.key === ' ') {
@@ -204,6 +206,12 @@ function Chip(props: { messageId: number; a: Attachment; list: Attachment[]; mat
         <Show when={!props.a.downloaded}>
           <CloudIcon size={11} class="icon att-cloud" />
         </Show>
+        {/* On hover, over the size (which keeps its room): a click here saves it, so saving
+            one of several isn't only in the right-click menu. (A part of the chip, not a button
+            in it; from the keyboard, ⌘/Ctrl+S or Shift+Enter.) */}
+        <span class="att-chip-save" aria-hidden="true" title={t('attachmentChips.saveOneTitle', { name: props.a.name })}>
+          <DownloadIcon size={13} />
+        </span>
       </span>
     </button>
   );
@@ -285,7 +293,28 @@ export function AttachmentChips(props: { messageId: number; list: Attachment[] }
           {t('attachmentChips.fewer')}
         </button>
       </Show>
-      <Show when={props.list.length > 1}>
+      {/* Save all, or with one attachment Save: saving it isn't only in its right-click menu,
+          as a click on it opens it. */}
+      <Show
+        when={props.list.length > 1}
+        fallback={
+          <Show when={props.list[0]}>
+            {(a) => (
+              <button
+                class="link-btn att-save-all"
+                aria-disabled={!!busy[key(props.messageId, a())]}
+                title={t('attachmentChips.saveOneTitle', { name: a().name })}
+                onClick={() => void runAttachment(props.messageId, a(), 'save')}
+              >
+                <Show when={busy[key(props.messageId, a())] !== 'save'} fallback={<span class="spinner small" />}>
+                  <DownloadIcon size={12} />
+                </Show>
+                {t('attachmentChips.save')}
+              </button>
+            )}
+          </Show>
+        }
+      >
         <button
           class="link-btn att-save-all"
           aria-disabled={saving()}

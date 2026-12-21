@@ -974,6 +974,18 @@ async fn apply_action(
     core.apply_action(action, &message_ids, folder_id).map_err(err)
 }
 
+/// Move to a folder of another account (#107): added there first, then taken out here.
+#[tauri::command]
+async fn move_to_account(core: State<'_, Arc<Core>>, message_ids: Vec<i64>, folder_id: i64, target_folder_id: i64) -> Res<ActionResult> {
+    core.move_to_account(&message_ids, folder_id, target_folder_id).await.map_err(err)
+}
+
+/// Copy to a folder of another account (#107): added there, nothing taken out here.
+#[tauri::command]
+async fn copy_to_account(core: State<'_, Arc<Core>>, message_ids: Vec<i64>, folder_id: i64, target_folder_id: i64) -> Res<ActionResult> {
+    core.copy_to_account(&message_ids, folder_id, target_folder_id).await.map_err(err)
+}
+
 /// The list's row ids from `offset` (⇧-click ranges, Select All).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -2448,6 +2460,8 @@ pub fn run() {
             reveal_path,
             app_version,
             apply_action,
+            move_to_account,
+            copy_to_account,
             undo_action,
             index_of,
             locate_message,

@@ -15,8 +15,6 @@ import {
   activeSearchView,
   selectedFolderId,
   threaded,
-  setThreaded,
-  threadedPref,
   listSort,
   listFilter,
   multiPicked,
@@ -49,7 +47,7 @@ import { FolderSwitcherHost, openFolderSwitcher } from './components/FolderSwitc
 import { flyout, RAIL_W, setFlyout, sidebarMode, toggleSidebar } from './lib/layout';
 import { api, errorMessage, events } from './api';
 import { showToast } from './components/Toast';
-import { ViewMenuPopover } from './components/ViewMenu';
+import { toggleThreadedByKey, ViewMenuPopover } from './components/ViewMenu';
 import { ConfirmHost, PromptHost } from './components/Actions';
 import { isTextInput, openShortcuts, ShortcutsHost } from './components/ShortcutsSheet';
 import { openSettings, SettingsHost } from './components/Settings';
@@ -241,7 +239,7 @@ export function App() {
           focusSearch();
           break;
         case 'toggle-threaded':
-          setThreaded(!threadedPref());
+          toggleThreadedByKey();
           break;
         case 'sort-received':
         case 'sort-from':

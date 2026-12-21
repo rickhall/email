@@ -1,5 +1,5 @@
 import { Select } from './Select';
-import { createEffect, createSelector, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSelector, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { Editor, Extension } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -1045,6 +1045,14 @@ export function Composer() {
   const [dropping, setDropping] = createSignal(false);
   onMount(() => onFileDrop(setDropping, addFiles));
   const c = () => compose() as ComposeState;
+  // A forward's original, built once: the draft's state changes with every key typed, and a frame
+  // given a new document loads it again, blank meanwhile: it flickered as you typed.
+  const quoteHtml = createMemo(() => c().quoteHtml);
+  const quoteRemote = createMemo(() => !!c().quoteRemote);
+  const quoteDoc = createMemo(() => {
+    const q = quoteHtml();
+    return q ? buildSrcdoc(q, quoteRemote(), QUOTE_FRAME_CSS) : '';
+  });
 
   // Text still in an address field (not a chip): checked on Send. A complete address is
   // added and sent; anything else stops the send there, with the cursor in that field.
@@ -1599,7 +1607,7 @@ export function Composer() {
           </Show>
         </Show>
         <Show when={c().quoteHtml}>
-          {(q) => (
+          {(_q) => (
             <>
               {/* A reply's quote is folded (it can be a whole conversation); a forward's is the
                   content. A reply's can be answered inline. */}
@@ -1615,7 +1623,7 @@ export function Composer() {
                 <div class="cmp-quote" aria-label={c().mode === 'forward' ? t('composer.forwardedMessage') : t('composer.quotedMessage')}>
                   {/* The original's remote pictures as the reader shows them: where they're allowed
                       (that message, its sender or domain), here too. */}
-                  <AutoHeightFrame doc={buildSrcdoc(q(), !!c().quoteRemote, QUOTE_FRAME_CSS)} remote={!!c().quoteRemote} />
+                  <AutoHeightFrame doc={quoteDoc()} remote={quoteRemote()} />
                 </div>
               </Show>
             </>

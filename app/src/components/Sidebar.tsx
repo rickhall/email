@@ -26,6 +26,10 @@ import { folderLayout, isInboxPath, ROLE_ORDER, roleFolders, type TreeNode } fro
 import { t } from '../locales';
 
 export { isInboxPath, ROLE_ORDER, roleFolders };
+import { unreadBeyond, unreadMark } from './UnreadBeyond';
+
+/** An account's Inbox (by role, or by name where the server gives none). */
+const isInbox = (f: Folder) => f.role === 'inbox' || isInboxPath(f);
 
 /** The end of a favorite's and an account's tooltip. */
 const dragToReorder = () => t('sidebar.dragToReorder', { keys: `${platform === 'macos' ? '⌥' : 'Alt'}+↑/↓` });
@@ -471,6 +475,7 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
       data-folder-id={props.folder.id}
       data-account-id={props.folder.accountId}
       data-fav-key={props.fav ? (key() ?? undefined) : undefined}
+      {...(isInbox(props.folder) ? unreadMark(props.folder.accountId, badgeFor(props.folder)) : {})}
       aria-expanded={kids() ? isExpanded(props.node!) : undefined}
       onPointerDown={props.fav ? (e) => startFavDrag(e, key()) : undefined}
       onKeyDown={(e) => {
@@ -850,6 +855,8 @@ function AccountSection(props: { account: Account; index: number }) {
         onContextMenu={(e) => accountMenu(e, props.account)}
         aria-expanded={!collapsed()}
         title={`${accountTitle(props.account)}\n${dragToReorder()}`}
+        data-account-id={props.account.id}
+        {...(collapsed() ? unreadMark(props.account.id, totalUnread()) : {})}
       >
         <span class="disclosure" classList={{ open: !collapsed() }}>
           <ChevronIcon size={12} />
@@ -910,6 +917,9 @@ export function Sidebar(props: { flyout?: boolean }) {
   const contacts = () => mainView() === 'contacts';
   const inChats = () => mainView() === 'chats';
   const title = () => (contacts() ? t('sidebar.contacts') : inChats() ? t('chat.chats') : t('sidebar.mailboxes'));
+  let scrollEl: HTMLDivElement | undefined;
+  const scroller = (el: HTMLDivElement) => (scrollEl = el);
+  const beyond = unreadBeyond({ scroller: () => scrollEl });
   return (
     <nav class="sidebar" classList={{ flyout: !!props.flyout }} aria-label={title()}>
       <div class="sidebar-top" data-tauri-drag-region={DRAG}>
@@ -950,7 +960,8 @@ export function Sidebar(props: { flyout?: boolean }) {
           </button>
         </span>
       </div>
-      <div class="sidebar-scroll">
+      <div class="sidebar-scroll" ref={scroller}>
+        {beyond.top}
         {/* Chats: their accounts to choose from, or with one, the chat list itself. */}
         <Show when={!inChats()} fallback={<Show when={chatsToChoose()} fallback={<ChatList aside />}><ChatAccounts /></Show>}>
         <Show
@@ -975,6 +986,7 @@ export function Sidebar(props: { flyout?: boolean }) {
           </Show>
         </Show>
         </Show>
+        {beyond.bottom}
       </div>
       <SyncFooter />
     </nav>

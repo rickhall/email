@@ -349,6 +349,13 @@ export const api = {
   /** Applies locally at once; moves reach the server after a 5 s undo window. */
   applyAction: (action: Action, messageIds: number[], folderId: number): Promise<ActionResult> =>
     call('apply_action', { action, messageIds, folderId }),
+  /** Move to a folder of another account (#107): each message downloaded whole first (so this
+   *  can take a while), added there, and only then taken out here, after the same undo window. */
+  moveToAccount: (messageIds: number[], folderId: number, targetFolderId: number): Promise<ActionResult> =>
+    call('move_to_account', { messageIds, folderId, targetFolderId }),
+  /** Copy to a folder of another account (#107): as `moveToAccount`, nothing taken out here. */
+  copyToAccount: (messageIds: number[], folderId: number, targetFolderId: number): Promise<ActionResult> =>
+    call('copy_to_account', { messageIds, folderId, targetFolderId }),
   undoAction: (opId: number): Promise<void> => call('undo_action', { opId }),
   listTags: (): Promise<TagDef[]> => call('list_tags', undefined),
   /** Create (keyword null) or rename/recolour; returns the keyword. */

@@ -1,8 +1,9 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Attachment, type FileInfo, type MessageSummary } from '../api';
-import { PICTURE, commonTail, mayBeReaction, newText, reactionEmoji, withoutSignOff, withoutTail } from '../lib/chat';
-import { chatSends, GMAIL_LIMIT, QUOTE_STYLE, reopen, sendingToast, sendReplyNow, undoSeconds } from '../lib/compose';
+import { PICTURE, commonTail, editText, mayBeReaction, newText, reactionEmoji, readsAsEdit, withoutSignOff, withoutTail } from '../lib/chat';
+import { chatEnter, chatSends, GMAIL_LIMIT, QUOTE_STYLE, letGoChatDraft, reopen, saveChatDraft, sendingToast, sendReplyNow, undoSeconds, type ChatBox, type ComposeState } from '../lib/compose';
+import { MOD } from '../lib/shortcuts';
 import { onFileDropOn, pickFiles } from '../lib/windows';
 import { pastedPictures, scalePicture } from '../lib/pictures';
 import { dayLabel, fmtSize } from '../lib/format';
@@ -28,6 +29,10 @@ type Me = { name: string; email: string } | undefined;
 /** The emoji a reaction offers first (#131); + opens the picker for any other. */
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
+/** Each chat's box kept as a draft (#164), by conversation: its draft's id, and the save under
+ *  way, so a chat opened again while the last one is still being saved waits for it. */
+const keptDrafts = new Map<number, { id: number | null; saving: Promise<void> }>();
+
 export function ChatView(props: {
   threadId: number;
   messages: MessageSummary[];
@@ -38,6 +43,9 @@ export function ChatView(props: {
   actions: (m: MessageSummary) => ActionTarget;
   /** Something was sent: the conversation looks again (the reply's copy in Sent joins it). */
   onSent: () => void;
+  /** The conversation's drafts written here, newest first: the chat's own is put back in the
+   *  box (#164). */
+  draftIds?: number[];
   ref?: (el: HTMLElement) => void;
 }) {
   /** Each message's whole text, once its body is in. */
@@ -163,7 +171,7 @@ export function ChatView(props: {
     const index = new Map(props.messages.map((m, i) => [m.id, i]));
     props.messages.forEach((m, i) => {
       const on = m.repliesTo;
-      if (on == null || (index.get(on) ?? i) >= i || out.has(on)) return;
+      if (on == null || (index.get(on) ?? i) >= i || out.has(on) || m.edits != null) return;
       const s = shown().get(m.id);
       const emoji = m.reaction || (s ? reactionEmoji(s.text) : null);
       if (emoji) out.set(m.id, { on, emoji });
@@ -179,10 +187,68 @@ export function ChatView(props: {
     }
     return out;
   });
+  // ---- edits (#149): not bubbles of their own; the message edited shows its newest text, marked
+  // "edited", the earlier ones a click away (the core says which count: the sender's own).
+  /** Each message's edits here, oldest first. */
+  const editsOn = createMemo(() => {
+    const out = new Map<number, MessageSummary[]>();
+    for (const m of [...props.messages].sort((a, b) => a.date - b.date || a.id - b.id))
+      if (m.edits != null) out.set(m.edits, [...(out.get(m.edits) ?? []), m]);
+    return out;
+  });
+  /** Edits being sent, shown at once on the message they edit, until their copy's text is in. */
+  const [editsSent, setEditsSent] = createSignal<{ key: number; on: number; text: string; known: Set<number> }[]>([]);
+  createEffect(() => {
+    const s = shown();
+    const sent = editsSent();
+    const done = sent.filter((x) => (editsOn().get(x.on) ?? []).some((e) => !x.known.has(e.id) && s.has(e.id)));
+    if (done.length) setEditsSent(sent.filter((x) => !done.includes(x)));
+  });
+  /** A message's versions, oldest first (with their dates): its own text, then each edit's; null
+   *  until its text is in. */
+  const versionsOf = (m: MessageSummary) => {
+    const first = shown().get(m.id);
+    if (!first) return null;
+    const out = [{ text: first.text, date: m.date }];
+    for (const e of editsOn().get(m.id) ?? []) {
+      // (One the server refused isn't: its bubble says so, with Edit.)
+      if (e.sendFailed) continue;
+      const s = shown().get(e.id);
+      const text = s ? editText(ownText(s.text)) : '';
+      if (text) out.push({ text, date: e.date });
+    }
+    const sending = editsSent().filter((x) => x.on === m.id);
+    if (sending.length) out.push({ text: sending[sending.length - 1]!.text, date: Math.floor(Date.now() / 1000) });
+    return out;
+  };
+  /** What a bubble shows: its newest version, once edited. Its caret shows that edit's message
+   *  whole (what it quotes, a signature), as another bubble's does; nothing while it's being sent. */
+  const shownOf = (m: MessageSummary): Shown | undefined => {
+    const v = versionsOf(m);
+    if (!v || v.length < 2) return shown().get(m.id);
+    const text = v[v.length - 1]!.text;
+    const sending = editsSent().some((x) => x.on === m.id);
+    const last = sending
+      ? undefined
+      : (editsOn().get(m.id) ?? []).filter((e) => !e.sendFailed && editText(ownText(shown().get(e.id)?.text ?? ''))).pop();
+    const full = (last && shown().get(last.id)?.full) || text;
+    return { text, full, cut: full.trim() !== text };
+  };
   /** Bubbles whose reactions are shown as messages too (their badge clicked). */
   const [revealed, setRevealed] = createSignal(new Set<number>());
-  /** Messages that came in while the chat is open, until their body is in (at most a few
-   *  seconds): one may turn out to be a reaction, so it isn't shown as a bubble first. */
+  /** Each message here, by id. */
+  const byId = createMemo(() => new Map(props.messages.map((m) => [m.id, m])));
+  /** A reply to a message from the same sender whose body wasn't stored when the list was read:
+   *  it may be an edit (#149), which the core knows only once the body is (and the list is read
+   *  again), so it isn't shown as a bubble of its own and then go. */
+  const mayBeEdit = (m: MessageSummary) => {
+    if (m.hasBody || m.edits != null || m.repliesTo == null || m.repliesTo === m.id) return false;
+    const on = byId().get(m.repliesTo);
+    return on != null && on.fromAddr.toLowerCase() === m.fromAddr.toLowerCase();
+  };
+  /** Messages that came in while the chat is open, and those that may be edits when it opens,
+   *  until their body is in (at most a few seconds): one may turn out to be a reaction or an
+   *  edit, so it isn't shown as a bubble first. */
   const [arriving, setArriving] = createSignal(new Set<number>());
   /** Messages that came in while the chat is open: they slide in (older ones loaded above don't). */
   const cameIn = new Set<number>();
@@ -193,7 +259,7 @@ export function ChatView(props: {
         () => props.messages,
         (list) => {
           if (seen) for (const m of list) if (!seen.has(m.id)) cameIn.add(m.id);
-          const fresh = seen ? list.filter((m) => !seen!.has(m.id) && !m.hasBody).map((m) => m.id) : [];
+          const fresh = (seen ? list.filter((m) => !seen!.has(m.id) && !m.hasBody) : list.filter(mayBeEdit)).map((m) => m.id);
           seen = new Set(list.map((m) => m.id));
           if (!fresh.length) return;
           setArriving(new Set([...arriving(), ...fresh]));
@@ -238,7 +304,7 @@ export function ChatView(props: {
   // once the chat is closed, where a toast offers it for the time left. A reply's Undo is there
   // with its bubble, before the core has queued it (`qid` null: that can wait a moment behind
   // other reads): taken back then, it's canceled as soon as it's queued (`early`), and never goes.
-  type Undoable = { key: number; qid: number | null; sendAt: number; on: number; real: number | null; react: boolean; undone: () => void; away: (draft: unknown) => void };
+  type Undoable = { key: number; qid: number | null; sendAt: number; on: number; real: number | null; react: boolean; edit?: boolean; undone: () => void; away: (draft: unknown) => void };
   const [undoable, setUndoable] = createSignal<Undoable[]>([]);
   const forget = (key: number) => setUndoable(undoable().filter((u) => u.key !== key));
   /** Replies taken back before they were queued, by key. */
@@ -270,7 +336,10 @@ export function ChatView(props: {
   /** A reply whose copy turned out to be a reaction (only an emoji): the bubble it's shown on. */
   const reactsOn = (u: Undoable) => (u.real != null ? (reactions().get(u.real)?.on ?? null) : null);
   /** Undo for a reply's bubble `id` (its stand-in or its copy). */
-  const replyUndo = (id: number) => undoable().find((u) => !u.react && reactsOn(u) == null && (u.on === id || u.real === id));
+  const replyUndo = (id: number) => undoable().find((u) => !u.react && !u.edit && reactsOn(u) == null && (u.on === id || u.real === id));
+  /** Undo beside "edited" on bubble `id`: its edit being sent (#149); the newest, the one shown,
+   *  when it was edited again within the time to undo. */
+  const editUndo = (id: number) => [...undoable()].reverse().find((u) => u.edit && u.on === id);
   /** Undo beside the reactions on bubble `id`: one sent from its menu, or a reply of only an emoji. */
   const reactUndo = (id: number) => undoable().find((u) => (u.react ? u.on === id : reactsOn(u) === id));
   onCleanup(() => {
@@ -305,7 +374,8 @@ export function ChatView(props: {
         let changed = false;
         const next = ps.map((p) => {
           if (p.real != null) return p;
-          const real = msgs.find((m) => m.id > 0 && mine(m) && !p.known.has(m.id) && !taken.has(m.id));
+          // (Not an edit sent meanwhile, #149: that's no bubble.)
+          const real = msgs.find((m) => m.id > 0 && mine(m) && m.edits == null && !p.known.has(m.id) && !taken.has(m.id));
           if (!real) return p;
           taken.add(real.id);
           replaced.add(real.id);
@@ -325,11 +395,17 @@ export function ChatView(props: {
     const ps = pending();
     if (ps.some((p) => p.real != null && s.has(p.real))) setPending(ps.filter((p) => p.real == null || !s.has(p.real)));
   });
-  /** Not a bubble: a reaction (unless its bubble's are shown); and, until that's known, a
-   *  message just come in without its body, or one whose first words are emoji while its text
-   *  is read, so a reaction doesn't show as a bubble and then go. */
+  /** Not a bubble: a reaction (unless its bubble's are shown), or an edit; and, until that's
+   *  known, a message just come in without its body, or one whose first words are emoji while
+   *  its text is read, so a reaction doesn't show as a bubble and then go; and one that may be
+   *  an edit while its text is read, then, if that reads as one, until the core has said. */
   const hidden = (m: MessageSummary) => {
     if (pending().some((p) => p.real === m.id)) return true;
+    if (m.edits != null) return true;
+    if (mayBeEdit(m)) {
+      const s = shown().get(m.id);
+      if (s && readsAsEdit(ownText(s.text))) return true;
+    }
     const r = reactions().get(m.id);
     if (r) return !revealed().has(r.on);
     if (!m.hasBody && arriving().has(m.id)) return true;
@@ -338,7 +414,7 @@ export function ChatView(props: {
   /** The messages shown as bubbles, and those being sent. */
   const list = createMemo(() => [...props.messages.slice(bubblesFrom()).filter((m) => !hidden(m)), ...pending().map((p) => p.m)]);
 
-  const people = createMemo(() => new Set(props.messages.filter((m) => !mine(m) && !reactions().has(m.id)).map((m) => m.fromAddr.toLowerCase())).size);
+  const people = createMemo(() => new Set(props.messages.filter((m) => !mine(m) && !reactions().has(m.id) && m.edits == null).map((m) => m.fromAddr.toLowerCase())).size);
   /** A bubble chosen to answer (Reply on its menu), and what of it: the part selected, else
    *  all it shows. Shown over the box, and quoted in the reply. */
   const [answering, setAnswering] = createSignal<{ id: number; text: string } | null>(null);
@@ -365,6 +441,7 @@ export function ChatView(props: {
     return a && list().some((m) => m.id === a.id) ? a : null;
   });
   function answer(id: number, text: string) {
+    if (editing()) stopEdit();
     setAnswering({ id, text: ownText(text).trim() });
     box?.focus();
   }
@@ -436,7 +513,7 @@ export function ChatView(props: {
     if (reserveEl) reserveEl.style.height = `${reserve}px`;
   };
   const estimate = () => {
-    const n = props.messages.slice(0, bubblesFrom()).filter((m) => !reactions().has(m.id)).length;
+    const n = props.messages.slice(0, bubblesFrom()).filter((m) => !reactions().has(m.id) && m.edits == null).length;
     const rows = inner?.querySelectorAll<HTMLElement>('.chat-row');
     if (!n || !rows?.length) return 0;
     const span = rows[rows.length - 1]!.getBoundingClientRect().bottom - rows[0]!.getBoundingClientRect().top;
@@ -545,6 +622,8 @@ export function ChatView(props: {
   // most servers take, it says so and doesn't send.
   const [files, setFiles] = createSignal<FileInfo[]>([]);
   const addFiles = (fs: FileInfo[]) => {
+    // (An edit is text only, #149.)
+    if (editing()) return;
     const fresh = fs.filter((f) => !files().some((x) => x.path === f.path));
     if (fresh.length) setFiles([...files(), ...fresh]);
     box?.focus();
@@ -556,7 +635,8 @@ export function ChatView(props: {
   const [pics, setPics] = createSignal<{ src: string; width: number; height: number }[]>([]);
   const onPaste = (e: ClipboardEvent) => {
     const found = pastedPictures(e.clipboardData);
-    if (!found.length) return;
+    // (An edit is text only, #149.)
+    if (!found.length || editing()) return;
     e.preventDefault();
     for (const f of found) {
       scalePicture(f, { max: 1600, budget: 900_000, showMax: 480 }).then(
@@ -565,14 +645,160 @@ export function ChatView(props: {
       );
     }
   };
-  // Held from the first thing written to the box until it's empty again (sent, or cleared).
+  // Held from the first thing written to the box until it's empty again (sent, or cleared); a
+  // draft put back brings back the one it held.
+  const writing = () => !!draft().trim() || files().length > 0 || pics().length > 0;
+  createEffect(on(writing, (w) => setHeld(w ? (untrack(held) ?? untrack(newest)?.id ?? null) : null)));
+
+  // ---- editing one's own message (#149): Edit on its menu puts its text in the box, "Editing"
+  // over it with × to stop; what was in the box is set aside meanwhile (not saved over its
+  // draft) and back once it's sent or stopped. Text only.
+  const [editing, setEditing] = createSignal<{ id: number; old: string } | null>(null);
+  type Aside = { text: string; files: FileInfo[]; pics: ChatBox['pics']; answering: { id: number; text: string } | null; held: number | null };
+  let aside: Aside | null = null;
+  const canEdit = (m: MessageSummary) => mine(m) && m.id > 0 && !m.sending && !m.sendFailed && !!versionsOf(m);
+  function startEdit(m: MessageSummary, text?: string) {
+    const v = versionsOf(m);
+    if (!v) return;
+    if (!untrack(editing)) {
+      if (saveTimer !== undefined) saveDraft();
+      aside = { text: draft(), files: files(), pics: pics(), answering: untrack(answering), held: untrack(held) };
+    }
+    const old = v[v.length - 1]!.text;
+    batch(() => {
+      setEditing({ id: m.id, old });
+      setDraft(text ?? old);
+      setFiles([]);
+      setPics([]);
+      setAnswering(null);
+    });
+    box?.focus();
+    box?.setSelectionRange(box.value.length, box.value.length);
+  }
+  function stopEdit() {
+    const a = aside;
+    aside = null;
+    batch(() => {
+      setEditing(null);
+      setDraft(a?.text ?? '');
+      setFiles(a?.files ?? []);
+      setPics(a?.pics ?? []);
+      setAnswering(a?.answering ?? null);
+      setHeld(a?.held ?? null);
+    });
+  }
+
+  // ---- the box kept as a draft (#164): saved a moment after a change and when the chat closes,
+  // in Drafts like any draft (Edit draft opens it in a compose window); put back in the box when
+  // the chat opens again. Emptying the box deletes it, and sending sends it (the core deletes it).
+  const kept = keptDrafts.get(props.threadId) ?? { id: null, saving: Promise.resolve() };
+  keptDrafts.set(props.threadId, kept);
+  // Saving, putting back and sending take turns in `kept.saving`, so each sees the draft as the
+  // one before left it.
+  /** Until the draft, if there is one, is back: nothing is saved over it. */
+  let restoring = true;
+  /** The box changed while it was being put back (written in, sent, a bubble chosen). */
+  let changed = false;
+  let sentMeanwhile = false;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The chat's draft, in turn: none once a compose window has saved it (Edit draft), without
+   *  its chat part, or it's gone; then it's left to that window, and the chat starts another. */
+  /** The last save of the box's draft failed (its toast shown). */
+  let saveFailed = false;
+  async function ownDraft(): Promise<number | null> {
+    if (kept.id == null) return null;
+    const d = (await api.openDraft(kept.id).catch(() => null)) as ComposeState | null;
+    if (!d?.chat) kept.id = null;
+    return kept.id;
+  }
+  function saveDraft() {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    // (What's in the box is an edit: the draft is what was set aside, saved as it was.)
+    if (untrack(editing)) return;
+    const to = untrack(replyTo);
+    const chat: ChatBox = { text: draft(), pics: pics(), answering: untrack(answered), held: held() };
+    const sending = files();
+    const all = untrack(people) > 1;
+    const r = writing() && to ? replyOf(chat.text, chat.pics, to, chat.answering) : null;
+    kept.saving = kept.saving.then(async () => {
+      try {
+        const id = await ownDraft();
+        if (r && to) kept.id = await saveChatDraft(id, to.id, all, r.body, sending, r.quote, chat);
+        else if (id != null) {
+          kept.id = null;
+          await api.deleteDraft(id);
+        }
+        saveFailed = false;
+      } catch (e) {
+        // Once, not at each pause in typing, until a save works again.
+        if (!saveFailed) showToast({ kind: 'error', text: errorMessage(e) });
+        saveFailed = true;
+      }
+    });
+  }
   createEffect(
     on(
-      () => !!draft().trim() || files().length > 0 || pics().length > 0,
-      (writing) => setHeld(writing ? (untrack(newest)?.id ?? null) : null),
+      () => [draft(), files(), pics(), answering()],
+      () => {
+        if (restoring) {
+          changed = true;
+          return;
+        }
+        if (untrack(editing)) return;
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(saveDraft, 1500);
+      },
+      { defer: true },
     ),
   );
-  const canSend = () => (!!draft().trim() || files().length > 0 || pics().length > 0) && !tooLarge() && !busy();
+  onCleanup(() => {
+    // (Changed while being put back: saved once that's done, over the draft it found.)
+    if (saveTimer !== undefined || (restoring && changed)) saveDraft();
+  });
+  onMount(() => {
+    kept.saving = kept.saving.then(async () => {
+      try {
+        // Its own, the newest with a chat part: one saved from a compose window since (Edit
+        // draft) has none, and is left to it.
+        const ids = [...new Set([...(kept.id != null ? [kept.id] : []), ...untrack(() => props.draftIds ?? [])])];
+        let found: { id: number; d: ComposeState; c: ChatBox } | null = null;
+        for (const id of ids) {
+          const d = (await api.openDraft(id).catch(() => null)) as ComposeState | null;
+          if (d?.chat) {
+            found = { id, d, c: d.chat };
+            break;
+          }
+        }
+        kept.id = found?.id ?? null;
+        const touched = changed;
+        // What was written or sent meanwhile wins, and is saved over it below; a bubble chosen
+        // meanwhile stays chosen, with the rest put back.
+        const busyAside = !!aside && (!!aside.text.trim() || aside.files.length > 0 || aside.pics.length > 0);
+        if (found && !closed && !sentMeanwhile && untrack(editing)) {
+          // Being edited meanwhile (#149): it's what was set aside, back once that's done.
+          const { d, c } = found;
+          if (!busyAside) aside = { text: c.text, files: d.files ?? [], pics: c.pics, answering: aside?.answering ?? c.answering, held: c.held };
+        } else if (found && !closed && !writing() && !sentMeanwhile) {
+          const { d, c } = found;
+          batch(() => {
+            setDraft(c.text);
+            setFiles(d.files ?? []);
+            setPics(c.pics);
+            if (!untrack(answering)) {
+              setAnswering(c.answering);
+              setHeld(c.held);
+            }
+          });
+        }
+        restoring = false;
+        if (touched && !closed) saveDraft();
+      } finally {
+        restoring = false;
+      }
+    });
+  });
+  const canSend = () => (editing() ? !!draft().trim() && !files().length && !pics().length : !!draft().trim() || files().length > 0 || pics().length > 0) && !tooLarge() && !busy();
   const [dropping, setDropping] = createSignal(false);
   // The emoji picker, over the box: a pick goes in where the cursor was; a click outside or Esc
   // closes it, back in the box.
@@ -653,7 +879,7 @@ export function ChatView(props: {
   async function react(m: MessageSummary, emoji: string) {
     setReacting(null);
     try {
-      const quote = quoteOf(ownText(shown().get(m.id)?.text ?? ''));
+      const quote = quoteOf(ownText(shownOf(m)?.text ?? ''));
       const q = await sendReplyNow(m.id, people() > 1, quote ? `<blockquote style="${QUOTE_STYLE}">${quote}</blockquote>` : '', [], null, emoji);
       props.onSent();
       claim(q.id, null);
@@ -707,7 +933,75 @@ export function ChatView(props: {
       })
       .join('');
 
+  /** The key that sends, for the send button's name: Enter, or ⌘↵ / Ctrl+Enter when Enter
+   *  starts a new line. */
+  const sendKeys = () => (chatEnter() === 'send' ? 'Enter' : MOD === '⌘' ? '⌘↵' : 'Ctrl+Enter');
+
+  /** The reply's HTML, and what it quotes under it, for what's in the box. */
+  function replyOf(text: string, pasted: ChatBox['pics'], to: MessageSummary, chosen: ChatBox['answering']) {
+    const pictures = pasted.map((p) => `<p><img src="${p.src}" width="${p.width}" height="${p.height}"></p>`).join('');
+    // A bubble chosen (Reply on it): what of it is answered goes over the answer, as a quote,
+    // and nothing under it; so every mail program, and the chat on both sides, shows what it's
+    // for. Else the bubble answered is quoted under it, as replies are.
+    const body = chosen ? `<blockquote style="${QUOTE_STYLE}">${quoteOf(chosen.text)}</blockquote>${html(text)}${pictures}` : html(text) + pictures;
+    const quote = chosen ? null : quoteOf(ownText(shownOf(to)?.text ?? '')) || undefined;
+    return { body, quote };
+  }
+
+  /** Send an edit of the user's own message (#149): a reply to it with Chat-Edit, its new text
+   *  after ✏️ under a quote of the old, so other mail programs show what it corrects. Shown on
+   *  the message at once, with Undo by "edited", as a reply has by "Sending…". */
+  async function sendEdit() {
+    const e = editing();
+    const text = draft().trim();
+    if (!e || !canSend()) return;
+    stopEdit();
+    if (text === e.old.trim()) return;
+    const body = `<blockquote style="${QUOTE_STYLE}">${quoteOf(e.old)}</blockquote>${html(`\u270F\uFE0F ${text}`)}`;
+    const key = -++pendingSeq;
+    setEditsSent([...editsSent(), { key, on: e.id, text, known: new Set((editsOn().get(e.id) ?? []).map((x) => x.id)) }]);
+    const dropSent = () => setEditsSent(editsSent().filter((x) => x.key !== key));
+    // Taken back, or not sent: the edit is back in the box (unless something else is in it now).
+    const putBack = () => {
+      dropSent();
+      const m = props.messages.find((x) => x.id === e.id);
+      if (m && !editing() && !writing()) startEdit(m, text);
+    };
+    offerUndo({ key, qid: null, sendAt: Date.now() + undoSeconds() * 1000, on: e.id, real: null, react: false, edit: true, undone: () => (putBack(), props.onSent()), away: () => {} });
+    try {
+      const q = await sendReplyNow(e.id, people() > 1, body, [], null, undefined, null, true);
+      if (early.has(key)) {
+        void api.cancelSend(q.id).then(() => props.onSent(), (err) => showToast({ kind: 'error', text: errorMessage(err) }));
+        return;
+      }
+      if (closed) return sendingToast(q.id, q.sendAt, () => {});
+      props.onSent();
+      // Refused by the server: on the message's bubble, why, and Edit (the edit back in the box).
+      claim(q.id, (message) => {
+        const f: Failed = {
+          on: e.id,
+          message: message ?? t('composer.unknownError'),
+          edit: () => {
+            setFailed(failed().filter((x) => x !== f));
+            void api.cancelSend(q.id).then(
+              () => (props.onSent(), putBack()),
+              (err) => showToast({ kind: 'error', text: errorMessage(err) }),
+            );
+          },
+        };
+        setFailed([...failed(), f]);
+      });
+      queued(key, q.id, q.sendAt);
+    } catch (err) {
+      forget(key);
+      if (early.has(key)) return;
+      putBack();
+      showToast({ kind: 'error', text: errorMessage(err) });
+    }
+  }
+
   async function send() {
+    if (editing()) return sendEdit();
     const text = draft();
     const sending = files();
     const pasted = pics();
@@ -715,13 +1009,21 @@ export function ChatView(props: {
     const chosen = answered();
     if (!canSend() || !to) return;
     setBusy(true);
-    const pictures = pasted.map((p) => `<p><img src="${p.src}" width="${p.width}" height="${p.height}"></p>`).join('');
-    // A bubble chosen (Reply on it): what of it is answered goes over the answer, as a quote,
-    // and nothing under it; so every mail program, and the chat on both sides, shows what it's
-    // for. Else the bubble answered is quoted under it, as replies are.
-    const body = chosen ? `<blockquote style="${QUOTE_STYLE}">${quoteOf(chosen.text)}</blockquote>${html(text)}${pictures}` : html(text) + pictures;
-    const quote = chosen ? null : quoteOf(ownText(shown().get(to.id)?.text ?? '')) || undefined;
+    const { body, quote } = replyOf(text, pasted, to, chosen);
     const stand = addPending(to, body, sending);
+    // Its draft is sent with it (a save still to come isn't made).
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    if (restoring) sentMeanwhile = true;
+    const sentDraft = kept.saving.then(async () => {
+      const id = await ownDraft();
+      kept.id = null;
+      return id;
+    });
+    kept.saving = sentDraft.then(
+      () => {},
+      () => {},
+    );
     // The box is empty at once, as in any chat (queuing the reply can wait for the core a moment);
     // what was in it comes back should it not go, or with Undo (unless something else is in it now).
     setDraft('');
@@ -729,15 +1031,17 @@ export function ChatView(props: {
     setPics([]);
     setAnswering(null);
     stick = true;
+    /** Whether it's back in the box (not if something else is in it now). */
     const putBack = () => {
       dropPending(stand);
-      if (draft().trim() || files().length || pics().length) return;
+      if (draft().trim() || files().length || pics().length) return false;
       setDraft(text);
       setFiles(sending);
       setPics(pasted);
       if (!answering()) setAnswering(chosen);
       // What it answered, as when it was written (not what has come in since).
       if (!chosen) setHeld(to.id);
+      return true;
     };
     const takeBack = () => {
       putBack();
@@ -746,8 +1050,11 @@ export function ChatView(props: {
     };
     // Undo at once, with the bubble (its stand-in's id as its key until it's queued).
     offerUndo({ key: stand, qid: null, sendAt: Date.now() + undoSeconds() * 1000, on: stand, real: null, react: false, undone: takeBack, away: reopen });
+    let draftId: number | null = null;
     try {
-      const q = await sendReplyNow(to.id, people() > 1, body, sending, quote);
+      draftId = await sentDraft;
+      const q = await sendReplyNow(to.id, people() > 1, body, sending, quote, undefined, draftId);
+      draftId = null;
       // Taken back while it was being queued: canceled now, so it never goes.
       if (early.has(stand)) {
         void api.cancelSend(q.id).then(() => props.onSent(), (e) => showToast({ kind: 'error', text: errorMessage(e) }));
@@ -772,9 +1079,21 @@ export function ChatView(props: {
       queued(stand, q.id, q.sendAt);
     } catch (e) {
       forget(stand);
-      if (early.has(stand)) return;
-      putBack();
-      showToast({ kind: 'error', text: errorMessage(e) });
+      // Not sent: its draft is still there. Put back in the box, it's saved to it again (or to
+      // the box's draft, if one was saved since). Something else in the box now: it stays in
+      // Drafts as an ordinary draft, which the chat leaves alone.
+      const unsent = draftId;
+      const taken = early.has(stand);
+      const back = !taken && putBack();
+      if (unsent != null)
+        kept.saving = kept.saving.then(async () => {
+          if (!taken && !back) await letGoChatDraft(unsent).catch(() => {});
+          else if (kept.id == null) kept.id = unsent;
+          else if (kept.id !== unsent) await api.deleteDraft(unsent).catch(() => {});
+        });
+      if (taken) return;
+      const why = errorMessage(e);
+      showToast({ kind: 'error', text: back || unsent == null ? why : `${why} ${t('chat.unsentInDrafts')}` });
     } finally {
       setBusy(false);
     }
@@ -830,10 +1149,13 @@ export function ChatView(props: {
                           first={at(m.id).first}
                           last={at(m.id).last}
                           group={people() > 1}
-                          shown={shown().get(m.id)}
+                          shown={shownOf(m)}
+                          edited={((v) => (v && v.length > 1 ? v.slice(0, -1) : undefined))(versionsOf(m))}
+                          onEdit={canEdit(m) ? () => startEdit(m) : undefined}
+                          undoEdit={((u) => (u ? () => undo(u) : undefined))(editUndo(m.id))}
                           pending={pending().find((p) => p.m.id === m.id)?.files}
                           where={whereOf(m)}
-                          actions={{ ...props.actions(m), onReply: () => answer(m.id, shown().get(m.id)?.text ?? '') }}
+                          actions={{ ...props.actions(m), onReply: () => answer(m.id, shownOf(m)?.text ?? '') }}
                           onAct={holdPlace}
                           menu={bubbleMenu}
                           onReply={(text) => answer(m.id, text)}
@@ -906,6 +1228,18 @@ export function ChatView(props: {
             </Show>
           </div>
         )}
+      </Show>
+      {/* Editing one's own message (#149): over the box, with × to stop (what was in the box
+          comes back). */}
+      <Show when={editing()}>
+        <div class="chat-files chat-answering chat-editing">
+          <span class="chat-answer">
+            <span class="chat-answer-text">{t('chat.editing')}</span>
+            <button type="button" class="addr-x" aria-label={t('chat.stopEditing')} title={t('chat.stopEditing')} onClick={() => (stopEdit(), box?.focus())}>
+              <CloseIcon size={9} />
+            </button>
+          </span>
+        </div>
       </Show>
       {/* The bubble (or the part of it) the reply answers, over the box, with × to answer the
           newest again. */}
@@ -982,7 +1316,7 @@ export function ChatView(props: {
             </span>
           )}
         </Show>
-        {/* The field: the text and, inside its border, the emoji button. */}
+        {/* The field: the text and, inside its border at the bottom right, the paperclip and emoji buttons. */}
         <div class="chat-field">
           <textarea
             ref={box}
@@ -993,8 +1327,11 @@ export function ChatView(props: {
             onInput={(e) => setDraft(e.currentTarget.value)}
             onPaste={onPaste}
             onKeyDown={(e) => {
-              // Enter sends; Shift+Enter is a new line. (Not while an input method is composing.)
-              if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
+              // Enter sends and Shift+Enter is a new line, or Enter is a new line (Settings ›
+              // General › Sending); ⌘↵ / Ctrl+Enter sends either way. (Not while an input method
+              // is composing.)
+              const mod = e.metaKey || e.ctrlKey;
+              if (e.key === 'Enter' && !e.altKey && !e.isComposing && (mod || (chatEnter() === 'send' && !e.shiftKey))) {
                 e.preventDefault();
                 void send();
               } else if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !draft() && !files().length && !pics().length) {
@@ -1006,42 +1343,45 @@ export function ChatView(props: {
                 }
               } else if (e.key === 'Escape') {
                 e.preventDefault();
-                // First the bubble being answered goes; then the box is left.
-                if (answered()) setAnswering(null);
+                // First an edit stops, or the bubble being answered goes; then the box is left.
+                if (editing()) stopEdit();
+                else if (answered()) setAnswering(null);
                 else scrollEl.focus({ preventScroll: true });
               }
             }}
           />
-          <button
-            type="button"
-            class="chat-emoji-btn chat-attach-btn"
-            title={t('composer.toolbar.attach')}
-            aria-label={t('composer.toolbar.attach')}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void pickFiles().then(addFiles)}
-          >
-            <PaperclipIcon size={17} />
-          </button>
-          <span class="chat-emoji">
+          <span class="chat-tools">
             <button
               type="button"
-              class="chat-emoji-btn"
-              classList={{ on: emojiOpen() }}
-              title={t('composer.toolbar.emoji')}
-              aria-label={t('composer.toolbar.emoji')}
-              aria-haspopup="dialog"
-              aria-expanded={emojiOpen()}
+              class="chat-emoji-btn chat-attach-btn"
+              title={t('composer.toolbar.attach')}
+              aria-label={t('composer.toolbar.attach')}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => (emojiOpen() ? closeEmoji() : setEmojiOpen(true))}
+              onClick={() => void pickFiles().then(addFiles)}
             >
-              <SmileIcon size={18} />
+              <PaperclipIcon size={17} />
             </button>
-            <Show when={emojiOpen()}>
-              <EmojiPicker ref={(el) => (emojiEl = el)} onPick={insertEmoji} />
-            </Show>
+            <span class="chat-emoji">
+              <button
+                type="button"
+                class="chat-emoji-btn"
+                classList={{ on: emojiOpen() }}
+                title={t('composer.toolbar.emoji')}
+                aria-label={t('composer.toolbar.emoji')}
+                aria-haspopup="dialog"
+                aria-expanded={emojiOpen()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => (emojiOpen() ? closeEmoji() : setEmojiOpen(true))}
+              >
+                <SmileIcon size={18} />
+              </button>
+              <Show when={emojiOpen()}>
+                <EmojiPicker ref={(el) => (emojiEl = el)} onPick={insertEmoji} />
+              </Show>
+            </span>
           </span>
         </div>
-        <button class="chat-send" type="submit" disabled={!canSend()} title={t('chat.send')} aria-label={t('chat.send')}>
+        <button class="chat-send" type="submit" disabled={!canSend()} title={t('chat.send', { keys: sendKeys() })} aria-label={t('chat.send', { keys: sendKeys() })}>
           <ArrowUpIcon size={16} />
         </button>
       </form>

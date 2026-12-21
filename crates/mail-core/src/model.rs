@@ -54,7 +54,6 @@ pub struct Account {
     pub graph: bool,
     /// A Microsoft account whose mail goes through Microsoft Graph, not IMAP (`sync::graph`):
     /// for a mailbox Microsoft won't open over IMAP. Needs `graph` too.
-    #[serde(skip)]
     pub mail_graph: bool,
     /// Its marker (the tinted letter in the sidebar) as the user set it; None: automatic.
     pub mark_letter: Option<String>,
@@ -235,6 +234,10 @@ pub struct MessageSummary {
     /// The message it replies to (its In-Reply-To), when that's in the conversation: a
     /// reaction's message. Only in a conversation's messages.
     pub replies_to: Option<i64>,
+    /// The message here it edits (#149: its `Chat-Edit`), when that counts: in this
+    /// conversation, from the same address, the edit vouched for (`from_vouched`); an edit of an
+    /// edit names the message first edited. Only in a conversation's messages.
+    pub edits: Option<i64>,
 }
 
 /// What the actions need about the messages behind several picked rows.
@@ -676,6 +679,10 @@ pub struct SendRequest {
     /// other mail programs show.
     #[serde(default)]
     pub reaction: Option<String>,
+    /// An edit of `replying_to` (#149): it goes with a `Chat-Edit` header naming it, `html` being
+    /// what's shown (the new text, under a quote of the old, for other mail programs).
+    #[serde(default)]
+    pub edit: bool,
     /// The message this forwards: `$Forwarded` once sent.
     pub forwarding: Option<i64>,
     /// Attachments of `forwarding` to send along (their `index`).

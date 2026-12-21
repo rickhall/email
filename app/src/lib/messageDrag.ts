@@ -1,11 +1,13 @@
 import { createSignal } from 'solid-js';
 import { api } from '../api';
-import { folderById } from '../state';
+import { accounts, folderById } from '../state';
 import { runAction } from './actions';
+import { confirmMoveOut } from '../components/Actions';
 
 // Dragging messages from the list onto a folder (sidebar, rail, flyout, favorites). Pointer-based,
 // like reordering accounts: HTML5 drag and drop is unreliable in the app's webviews. The folder
-// under the pointer is found by its data-folder-id; only the same account's folders take the drop.
+// under the pointer is found by its data-folder-id. Another account's folders take it too (#107),
+// as Move to… does, but for those whose mail goes through Microsoft Graph (only drafts there).
 
 export interface MessageDrag {
   accountId: number;
@@ -61,7 +63,10 @@ export function startMessageDrag(e: MouseEvent, o: DragSource): void {
     const el = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-folder-id]');
     const id = el ? Number(el.dataset.folderId) : NaN;
     const f = folderById(id);
-    if (!f || !f.selectable || f.accountId !== o.accountId || f.id === o.excludeFolderId) return null;
+    if (!f || !f.selectable || f.id === o.excludeFolderId) return null;
+    // Another account's: not into or out of one whose mail goes through Microsoft Graph.
+    const graph = (id: number) => !!accounts()?.find((a) => a.id === id)?.mailGraph;
+    if (f.accountId !== o.accountId && (graph(f.accountId) || graph(o.accountId))) return null;
     return f.id;
   };
 
@@ -114,10 +119,12 @@ export function startMessageDrag(e: MouseEvent, o: DragSource): void {
     setMsgDrag(null);
     if (drop && !started) o.onClick?.();
     if (!drop || !d || d.targetId == null) return;
-    const target = d.targetId;
-    void idsPromise.then(
-      (ids) => {
-        if (ids.length) void runAction({ kind: 'move', targetFolderId: target }, { ids, folderId: o.sourceFolderId, advance: true, items: o.items });
+    const target = folderById(d.targetId);
+    if (!target) return;
+    // Out of a Gmail account into another: asked first, as from Move to….
+    void Promise.all([idsPromise, confirmMoveOut(o.accountId, target)]).then(
+      ([ids, yes]) => {
+        if (ids.length && yes) void runAction({ kind: 'move', targetFolderId: target.id }, { ids, folderId: o.sourceFolderId, advance: true, items: o.items });
       },
       () => {},
     );

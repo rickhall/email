@@ -36,6 +36,7 @@ export const SETTINGS_KEYS: string[] = [
   'notify.whileInUse',
   'notify.details',
   'send.undoSeconds',
+  'send.chatEnter',
   'updates.auto',
   'ai.model',
 ];

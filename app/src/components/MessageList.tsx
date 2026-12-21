@@ -41,8 +41,6 @@ import {
   selectedThreadId,
   selectMessage,
   selectThread,
-  setThreaded,
-  threadedPref,
   selectFolderAtUnread,
   takeUnreadOnArrival,
   takeReveal,
@@ -101,7 +99,7 @@ function SnoozeMark(props: { until?: number | null }) {
     </Show>
   );
 }
-import { ViewMenuButton } from './ViewMenu';
+import { toggleThreadedByKey, ViewMenuButton } from './ViewMenu';
 import { SaveSearchButton } from './SaveSearch';
 import { foldRequest } from '../lib/groupFolding';
 import { TagDots, tintStyle } from './Tags';
@@ -1172,7 +1170,7 @@ export function MessageList(props: {
         break;
       case 'threaded':
         if (search) return;
-        setThreaded(!untrack(threadedPref));
+        untrack(toggleThreadedByKey);
         break;
       case 'scope':
         if (search) return;

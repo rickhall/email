@@ -15,7 +15,7 @@ import { folderLayout } from '../src/lib/folderLayout.ts';
 import { analyzePlain } from '../src/lib/quotes.ts';
 import { tallFrameMedia, tallMedia } from '../src/lib/frameMedia.ts';
 import { EMOJI, searchEmoji } from '../src/lib/emoji.ts';
-import { chatLike, commonTail, mayBeReaction, newText, PICTURE, pictureLine, reactionEmoji, withoutSignOff, withoutTail } from '../src/lib/chat.ts';
+import { chatLike, commonTail, editText, mayBeReaction, newText, PICTURE, pictureLine, reactionEmoji, readsAsEdit, withoutSignOff, withoutTail } from '../src/lib/chat.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { devConfig, tauriArgs } from './tauri-args.js';
 import { translator } from '../src/lib/i18n.ts';
@@ -812,6 +812,15 @@ test('chat: a reply of only an emoji (one to three) is a reaction', () => {
   assert.equal(mayBeReaction(null), false);
 });
 
+test('chat: an edit’s text, and whether a bubble’s text reads as one (#149)', () => {
+  assert.equal(editText('\u270F\uFE0F Lunch at 1?'), 'Lunch at 1?');
+  assert.equal(editText(' \u270F Lunch at 1?'), 'Lunch at 1?');
+  assert.equal(readsAsEdit('\u270F\uFE0F Lunch at 1?'), true);
+  assert.equal(readsAsEdit('\n\u270F Lunch at 1?'), true);
+  assert.equal(readsAsEdit('Lunch at 1? \u270F\uFE0F'), false);
+  assert.equal(readsAsEdit('Lunch at 1?'), false);
+});
+
 test('chat: a sender’s signature is what all their messages end with', () => {
   const tail = commonTail(['How about 9?\n\nJane', 'Deal!\nJane', 'Hi John,\n\nAre you up for it?\n\nJane']);
   assert.deepEqual(tail, ['Jane']);
@@ -925,4 +934,15 @@ test('each Linux row links its architecture’s Flatpak, with how to install it'
   assert.match(row('ARM64'), /\[Flatpak\]\([^)]*Email_0\.1\.9_aarch64\.flatpak\)/);
   assert.doesNotMatch(row('x86-64'), /aarch64\.flatpak/);
   for (const system of ['x86-64', 'ARM64']) assert.match(row(system), /flatpak install --user --reinstall/);
+});
+
+test('each user-select in the styles has its -webkit- form too (WebKit, the Linux app, reads only that)', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const missing = [];
+  for (const m of css.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+    const plain = [...m[2].matchAll(/(?<![-\w])user-select:\s*([\w-]+)/g)].map((x) => x[1]).sort();
+    const webkit = [...m[2].matchAll(/-webkit-user-select:\s*([\w-]+)/g)].map((x) => x[1]).sort();
+    if (plain.join() !== webkit.join()) missing.push(m[1].trim().split('\n').pop());
+  }
+  assert.deepEqual(missing, []);
 });

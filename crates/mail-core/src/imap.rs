@@ -793,9 +793,52 @@ impl Connection {
         Ok(f.flags().any(|x| matches!(x, async_imap::types::Flag::Custom(k) if k.eq_ignore_ascii_case(keyword))))
     }
 
-    /// Whether message `uid` is still in the selected folder (`UID SEARCH UID`).
-    async fn still_here(&mut self, uid: u32) -> Result<bool> {
-        Ok(self.session.uid_search(format!("UID {uid}")).await?.contains(&uid))
+    /// Whether any of messages `uids` is still in the selected folder (`UID SEARCH UID`).
+    async fn any_still_here(&mut self, uids: &[u32]) -> Result<bool> {
+        let found = self.session.uid_search(format!("UID {}", uid_set(uids))).await?;
+        Ok(uids.iter().any(|u| found.contains(u)))
+    }
+
+    /// Move messages `uids` of the selected folder (`folder`) to `target`, in one command.
+    async fn move_uids(&mut self, folder: &str, uids: &[u32], target: &str) -> Result<()> {
+        let set = uid_set(uids);
+        if self.caps.move_ext {
+            if let Err(e) = self.session.uid_mv(&set, target).await {
+                // Gmail sometimes answers a move it made with NO ("System Error (Failure)"): the
+                // messages have left this folder, so the move is done. Any still here, it's a
+                // real refusal.
+                if !matches!(e, async_imap::error::Error::No(_)) || self.any_still_here(uids).await? {
+                    return Err(e.into());
+                }
+                tracing::info!(folder, target, n = uids.len(), "the server refused a move it made: the messages have left the folder");
+            }
+        } else {
+            self.session.uid_copy(&set, target).await?;
+            let r: Vec<Fetch> = self.session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?.try_collect().await?;
+            drop(r);
+            // Without UIDPLUS a plain EXPUNGE could remove other clients' \Deleted messages
+            // here; leave ours flagged for the server's own cleanup.
+            if self.caps.uidplus {
+                let r: Vec<_> = self.session.uid_expunge(&set).await?.try_collect().await?;
+                drop(r);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gmail: change the labels of messages `uids` of the selected folder, in one command each.
+    async fn label_uids(&mut self, uids: &[u32], add: &[String], remove: &[String]) -> Result<()> {
+        let set = uid_set(uids);
+        for step in label_steps(add, remove) {
+            match step {
+                LabelStep::Copy(mailbox) => self.session.uid_copy(&set, mailbox).await?,
+                LabelStep::Store(query) => {
+                    let r: Vec<Fetch> = self.session.uid_store(&set, query).await?.try_collect().await?;
+                    drop(r);
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn run_addressed(&mut self, op: &crate::actions::ServerOp) -> Result<()> {
@@ -807,37 +850,27 @@ impl Connection {
         }
         match op {
             ServerOp::Labels { folder, at, add, remove } => {
-                let uid = &imap_uid(at)?;
+                let uid = imap_uid(at)?;
                 self.ensure_selected(folder).await?;
-                for step in label_steps(add, remove) {
-                    match step {
-                        LabelStep::Copy(mailbox) => self.session.uid_copy(uid.to_string(), mailbox).await?,
-                        LabelStep::Store(query) => store(self, *uid, query).await?,
-                    }
+                self.label_uids(&[uid], add, remove).await?;
+            }
+            ServerOp::LabelsMany { folder, at, add, remove } => {
+                let uids = at.iter().map(imap_uid).collect::<Result<Vec<u32>>>()?;
+                self.ensure_selected(folder).await?;
+                for part in uids.chunks(crate::actions::MANY) {
+                    self.label_uids(part, add, remove).await?;
                 }
             }
             ServerOp::Move { folder, at, target } => {
-                let uid = &imap_uid(at)?;
+                let uid = imap_uid(at)?;
                 self.ensure_selected(folder).await?;
-                if self.caps.move_ext {
-                    if let Err(e) = self.session.uid_mv(uid.to_string(), target).await {
-                        // Gmail sometimes answers a move it made with NO ("System Error
-                        // (Failure)"): the message has left this folder, so the move is done.
-                        // Still here, it's a real refusal.
-                        if !matches!(e, async_imap::error::Error::No(_)) || self.still_here(*uid).await? {
-                            return Err(e.into());
-                        }
-                        tracing::info!(folder, target, "the server refused a move it made: the message has left the folder");
-                    }
-                } else {
-                    self.session.uid_copy(uid.to_string(), target).await?;
-                    store(self, *uid, "+FLAGS.SILENT (\\Deleted)".into()).await?;
-                    // Without UIDPLUS a plain EXPUNGE could remove other clients' \Deleted
-                    // messages here; leave ours flagged for the server's own cleanup.
-                    if self.caps.uidplus {
-                        let r: Vec<_> = self.session.uid_expunge(uid.to_string()).await?.try_collect().await?;
-                        drop(r);
-                    }
+                self.move_uids(folder, &[uid], target).await?;
+            }
+            ServerOp::MoveMany { folder, at, target } => {
+                let uids = at.iter().map(imap_uid).collect::<Result<Vec<u32>>>()?;
+                self.ensure_selected(folder).await?;
+                for part in uids.chunks(crate::actions::MANY) {
+                    self.move_uids(folder, part, target).await?;
                 }
             }
             ServerOp::Flags { folder, at, flag, on } => {
@@ -901,10 +934,35 @@ impl Connection {
                 let raw = base64::engine::general_purpose::STANDARD.decode(raw)?;
                 self.session.append(folder, Some("(\\Seen)"), None, &raw).await?;
             }
+            // Sent with its message, by `add_whole`.
+            ServerOp::Transfer { .. } => return Err(anyhow!("a transfer sent without its message")),
             ServerOp::Find { .. } | ServerOp::FindByMessageId { .. } => return Err(anyhow!("nested Find")),
             // Sent by the outbox through Graph, never over IMAP.
             ServerOp::Graph { .. } | ServerOp::GraphReport { .. } => return Err(anyhow!("a Graph change sent over IMAP")),
         }
+        Ok(())
+    }
+
+    /// Add a whole message to `folder` (#107: one moved or copied from another account), with
+    /// these flags (an IMAP flag list) and its date as the internal date. With `look_first`, its
+    /// Message-ID: an APPEND tried before may have got there, so one with that Message-ID and
+    /// the same size counts as it, and it isn't added again. A different message with that
+    /// Message-ID (a mailing list's copy, a sender reusing them) doesn't: at worst a size the
+    /// server counts otherwise costs a second copy, never a message that's removed unadded.
+    pub async fn add_whole(&mut self, folder: &str, raw: &[u8], flags: &str, date: i64, look_first: Option<&str>) -> Result<()> {
+        if let Some(id) = look_first {
+            self.ensure_selected(folder).await?;
+            let query = format!("HEADER Message-ID {}", crate::actions::quote(&format!("<{id}>")));
+            let uids: Vec<u32> = self.session.uid_search(query).await?.into_iter().collect();
+            if !uids.is_empty() {
+                let found: Vec<Fetch> = self.session.uid_fetch(uid_set(&uids), "(UID RFC822.SIZE)").await?.try_collect().await?;
+                if found.iter().any(|f| f.size.map(|s| s as usize) == Some(raw.len())) {
+                    return Ok(());
+                }
+            }
+        }
+        let when = internal_date(date);
+        self.session.append(folder, Some(flags), when.as_deref(), raw).await?;
         Ok(())
     }
 
@@ -931,6 +989,13 @@ impl Connection {
     pub async fn logout(mut self) {
         let _ = tokio::time::timeout(Duration::from_secs(5), self.session.logout()).await;
     }
+}
+
+/// A message's date (Unix seconds) as APPEND's internal date, quoted (`"01-Jan-2024 09:30:00
+/// +0000"`); None for one that isn't a date (the server then uses the time it's added).
+pub fn internal_date(secs: i64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp(secs, 0).filter(|_| secs > 0)?;
+    Some(format!("\"{}\"", at.format("%d-%b-%Y %H:%M:%S +0000")))
 }
 
 /// Exposes a FETCH response's body sections to `partial::rebuild`.

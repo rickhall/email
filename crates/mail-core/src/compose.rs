@@ -33,6 +33,8 @@ pub struct Outgoing {
     /// A reaction to the message it replies to (#131): this emoji, in Gmail's format, the body
     /// being what other mail programs show instead.
     pub reaction: Option<String>,
+    /// An edit (#149) of the message with this Message-ID (no angle brackets): its `Chat-Edit`.
+    pub edit_of: Option<String>,
 }
 
 impl Outgoing {
@@ -443,6 +445,10 @@ pub fn build(msg: &Outgoing, message_id: &str, date: i64) -> Result<Vec<u8>> {
     if !msg.references.is_empty() {
         b = b.references(msg.references.iter().map(|s| s.as_str()).collect::<Vec<_>>());
     }
+    if let Some(id) = &msg.edit_of {
+        // Bare, as Delta Chat writes it (its spec's example).
+        b = b.header("Chat-Edit", mail_builder::headers::raw::Raw::new(id.as_str()));
+    }
     let html_part = if images.is_empty() {
         MimePart::new("text/html", html.as_str())
     } else {
@@ -804,6 +810,7 @@ mod tests {
             in_reply_to: Some("orig@example.net".into()),
             references: vec!["first@example.net".into(), "orig@example.net".into()],
             reaction: None,
+            edit_of: None,
         };
         let raw = build(&msg, "new@example.com", 1_700_000_000).unwrap();
         let s = String::from_utf8_lossy(&raw);

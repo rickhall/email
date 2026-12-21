@@ -408,6 +408,14 @@ pub fn reaction_of(raw: &[u8]) -> Option<String> {
         .find_map(|p| std::str::from_utf8(p.contents()).ok()?.split_whitespace().next().filter(|e| is_emoji(e)).map(str::to_string))
 }
 
+/// What a chat edit (#149) corrects: the Message-ID in its `Chat-Edit` header (Delta Chat's,
+/// with or without angle brackets). Whether it counts is decided where it's shown
+/// (`Store::thread_messages`): only from the same sender, vouched for, in the same conversation.
+pub fn edit_of(raw: &[u8]) -> Option<String> {
+    let msg = MessageParser::default().parse_headers(raw)?;
+    parse_msg_ids(msg.header_raw("Chat-Edit")?, &HashSet::new()).into_iter().next()
+}
+
 /// One emoji, as far as can be told without Unicode's tables: short, with no letters, digits,
 /// punctuation or spaces of its own (a sequence's joiners, selectors and skin tones are fine).
 fn is_emoji(s: &str) -> bool {

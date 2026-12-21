@@ -16,7 +16,7 @@ import { BubbleText, textOf } from './ChatText';
 // A chat's messages (#131): each as a bubble, and those that aren't one read all the same.
 
 /** Not on a bubble's menu (see `openMenu`). */
-const LEFT_OUT: BarCommand[] = ['reply', 'replyAll', 'forwardAttachment', 'move', 'spam', 'snooze', 'tag-menu'];
+const LEFT_OUT: BarCommand[] = ['reply', 'replyAll', 'forwardAttachment', 'move', 'copy', 'spam', 'snooze', 'tag-menu'];
 
 /** The folder a message is in, named as the cards' rows name it. */
 export type Where = { name: string; role: FolderRole | null };
@@ -81,10 +81,18 @@ export function Bubble(props: {
   failed?: { message: string; edit: () => void };
   /** The user's reaction to it is being sent: Undo beside its reactions. */
   undoReact?: () => void;
+  /** Edited (#149): its earlier versions, oldest first (it shows the newest), a click on
+   *  "edited" away. */
+  edited?: { text: string; date: number }[];
+  /** Edit on its menu: the user's own (#149). */
+  onEdit?: () => void;
+  /** Its edit is being sent: Undo beside "edited". */
+  undoEdit?: () => void;
 }) {
   const id = props.m.id;
   const body = props.pending ? null : createMessageBody(id);
   const [whole, setWhole] = createSignal(false);
+  const [versions, setVersions] = createSignal(false);
   createEffect(() => {
     const s = body?.shown();
     if (s) props.onText(textOf(s.d));
@@ -124,10 +132,10 @@ export function Bubble(props: {
         .map((c) => (c as HTMLElement).innerText)
         .join('\n')
         .trim();
-    const shown = of(['chat-where']);
+    const shown = of(['chat-where', 'chat-edited', 'chat-versions']);
     const sel = document.getSelection();
     const part = sel && !sel.isCollapsed && bubbleEl.contains(sel.anchorNode) && bubbleEl.contains(sel.focusNode) ? sel.toString().trim() : '';
-    return { shown, reply: part || of(['chat-where', 'chat-quote']) || shown };
+    return { shown, reply: part || of(['chat-where', 'chat-edited', 'chat-versions', 'chat-quote']) || shown };
   };
   /** Its menu, by its ⋯ or where it was right-clicked: Reply, React, Copy (and a link's or a
    *  picture's items there), then what's done to one message, as a row's menu has them: Forward,
@@ -143,6 +151,8 @@ export function Bubble(props: {
     if (props.pending) return void (point.length && openContextMenu(e, point));
     const first: MenuItem[] = [];
     if (reply) first.push({ label: t('chat.reply'), run: () => props.onReply(reply) });
+    const edit = props.onEdit;
+    if (edit) first.push({ label: t('chat.edit'), run: edit });
     const react = props.onReact;
     if (react) first.push({ label: t('chat.react'), run: () => react(bubbleEl) });
     if (first.length && point.length) point[0] = { ...point[0]!, separatorBefore: true };
@@ -188,6 +198,58 @@ export function Bubble(props: {
           >
             <Show when={props.shown} fallback={<div class="chat-skel" aria-hidden="true" />}>
               {(s) => <BubbleText text={whole() ? s().full : s().text} />}
+            </Show>
+            {/* Edited (#149): marked so, always (the earlier text is still in everyone's mail);
+                a click shows the earlier versions, under it. */}
+            <Show when={props.edited || props.undoEdit}>
+              <div class="chat-edited">
+                <Show when={props.edited}>
+                  <button
+                    type="button"
+                    class="chat-edited-mark"
+                    aria-expanded={versions()}
+                    title={versions() ? t('chat.hideVersions') : t('chat.showVersions')}
+                    onClick={(e) => {
+                      // It stays where it was on screen, the bubble growing or shrinking above it.
+                      const btn = e.currentTarget;
+                      const scroller = btn.closest<HTMLElement>('.chat-scroll');
+                      const before = btn.getBoundingClientRect().top;
+                      setVersions((v) => !v);
+                      if (scroller) scroller.scrollTop += btn.getBoundingClientRect().top - before;
+                    }}
+                  >
+                    {t('chat.edited')}
+                  </button>
+                </Show>
+                <Show when={props.undoEdit}>
+                  {(run) => (
+                    <>
+                      <Show when={props.edited}>
+                        <span class="dot-sep">·</span>
+                      </Show>
+                      <button type="button" class="chat-undo" onClick={() => run()()}>
+                        {t('common.undo')}
+                      </button>
+                    </>
+                  )}
+                </Show>
+              </div>
+            </Show>
+            <Show when={versions() && props.edited}>
+              {(v) => (
+                <div class="chat-versions" aria-label={t('chat.versions')}>
+                  <For each={[...v()].reverse()}>
+                    {(x) => (
+                      <div class="chat-version">
+                        <time class="chat-version-time" dateTime={new Date(x.date * 1000).toISOString()} title={longDate(x.date)}>
+                          {timeOfDay(x.date)}
+                        </time>
+                        <span class="chat-version-text">{x.text}</span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              )}
             </Show>
             {/* Where it is, when not here: in the bubble, so a run stays one block. */}
             <Show when={props.where}>

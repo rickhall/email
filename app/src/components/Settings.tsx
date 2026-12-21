@@ -5,7 +5,7 @@ import { AiAppsSection } from './AiApps';
 import { GoogleClientNote, GoogleContactsField } from './GoogleContacts';
 import { BrowserSignIn, SwitchToGoogle } from './AccountSignIn';
 import { attachmentSearch, domainRules, httpPictures, setAttachmentSearch, setDomainRules, setHttpPictures } from '../lib/privacy';
-import { setUndoSeconds, undoSeconds, UNDO_SECONDS } from '../lib/compose';
+import { chatEnter, setChatEnter, setUndoSeconds, undoSeconds, UNDO_SECONDS, type ChatEnter } from '../lib/compose';
 import { pinFavorites, setPinFavorites } from '../lib/favorites';
 import { SWIPE_ACTIONS, type SwipeAction } from '../lib/swipe';
 import { setSwipeFlip, setSwipeLeft, setSwipeOn, setSwipeRight, swipeFlip, swipeLeft, swipeOn, swipeRight } from '../lib/swipeActions';
@@ -1265,6 +1265,11 @@ const UNDO_OPTIONS = UNDO_SECONDS.map((n) => ({
   label: n === 0 ? t('settings.general.undoOff') : t('settings.general.undoSeconds', { n }),
 }));
 
+const CHAT_ENTER_OPTIONS: { value: ChatEnter; label: string }[] = [
+  { value: 'send', label: t('settings.general.chatEnterSend') },
+  { value: 'newline', label: t('settings.general.chatEnterLine') },
+];
+
 function GeneralSection() {
   return (
     <div class="st-body">
@@ -1386,6 +1391,22 @@ function GeneralSection() {
               class="st-undo-send"
             />
             <span class="st-muted st-field-note">{t('settings.general.undoNote')}</span>
+          </div>
+        </Field>
+        <Field label={t('settings.general.chatEnter')} class="st-field-top">
+          <div class="st-stack">
+            <Select
+              value={chatEnter()}
+              options={CHAT_ENTER_OPTIONS}
+              onChange={setChatEnter}
+              label={t('settings.general.chatEnter')}
+              class="st-chat-enter"
+            />
+            <span class="st-muted st-field-note">
+              {chatEnter() === 'send'
+                ? t('settings.general.chatEnterSendNote')
+                : t('settings.general.chatEnterLineNote', { keys: MOD === '⌘' ? '⌘↵' : 'Ctrl+Enter' })}
+            </span>
           </div>
         </Field>
       </SettingsGroup>

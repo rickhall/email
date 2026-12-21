@@ -25,6 +25,9 @@ export interface Account {
   markColor: string | null;
   /** muted (#110, its Notifications tab): its counts subdued, Next unread passes it by */
   muted: boolean;
+  /** Microsoft: its mail goes through Microsoft Graph, not IMAP (takes no mail moved from
+   *  another account, #107) */
+  mailGraph?: boolean;
 }
 
 /** What exporting an account involves (its dialog). */
@@ -137,6 +140,10 @@ export interface MessageSummary {
   /** the message it replies to (its In-Reply-To), when that's in the conversation: a
    *  reaction's message (only in a conversation's messages) */
   repliesTo?: number | null;
+  /** the message here it edits (#149: its Chat-Edit), when that counts: from the same address,
+   *  vouched for; an edit of an edit names the message first edited (only in a conversation's
+   *  messages, once its body is in) */
+  edits?: number | null;
   /** bytes (the whole message, as the server counts it) */
   size?: number;
   /** its recipients (To, then Cc): shown instead of the sender for mail of ours (Sent, Drafts) */
@@ -635,6 +642,8 @@ export interface SendRequest {
   /** a reaction to `replyingTo` (#131): this emoji, in Gmail's format; the core puts what other
    *  mail programs show over `html` (the quote) */
   reaction?: string | null;
+  /** an edit of `replyingTo` (#149): it goes with a Chat-Edit header naming it; text only */
+  edit?: boolean;
 }
 
 export type ReplyMode = 'reply' | 'replyAll' | 'forward';
@@ -935,6 +944,8 @@ export interface CommandMap {
   set_start_at_login: { args: { on: boolean }; ret: void };
   draft_attachment_files: { args: { messageId: number }; ret: string[] };
   apply_action: { args: { action: Action; messageIds: number[]; folderId: number }; ret: ActionResult };
+  move_to_account: { args: { messageIds: number[]; folderId: number; targetFolderId: number }; ret: ActionResult };
+  copy_to_account: { args: { messageIds: number[]; folderId: number; targetFolderId: number }; ret: ActionResult };
   undo_action: { args: { opId: number }; ret: void };
   mark_folder_read: { args: { folderId: number }; ret: number };
   empty_folder: { args: { folderId: number }; ret: FolderEmptied };

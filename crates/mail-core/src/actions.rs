@@ -91,6 +91,7 @@ fn merge(parts: Vec<Planned>, delay_ms: i64) -> Planned {
         out.change.message_ids.extend(p.change.message_ids);
         out.change.remove.extend(p.change.remove);
         out.change.add.extend(p.change.add);
+        out.change.add_known.extend(p.change.add_known);
         out.change.flags.extend(p.change.flags);
         out.change.tags.extend(p.change.tags);
         out.ops.extend(p.ops);
@@ -290,6 +291,22 @@ pub enum ServerOp {
         flag: String,
         on: bool,
     },
+    /// [`ServerOp::Move`] for many messages of one folder (up to [`MANY`]; see `batch_moves`).
+    MoveMany {
+        folder: String,
+        #[serde(rename = "uids", alias = "at")]
+        at: Vec<Remote>,
+        target: String,
+    },
+    /// Gmail: [`ServerOp::Labels`] for many messages of one folder (up to [`MANY`]; archiving
+    /// many from the Inbox).
+    LabelsMany {
+        folder: String,
+        #[serde(rename = "uids", alias = "at")]
+        at: Vec<Remote>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
     /// \Deleted + UID EXPUNGE (permanent).
     Expunge {
         folder: String,
@@ -314,6 +331,14 @@ pub enum ServerOp {
     /// Store a message (base64 of the raw message) in `folder`, marked read: a copy of mail we
     /// sent, on servers that don't file it themselves.
     Append { folder: String, raw: String },
+    /// Store a message of this account in `folder` of another, `account_id` (#107): the whole
+    /// message kept as `body` (`transfer_bodies`), with its flags (an IMAP flag list) and its
+    /// date (Unix seconds, as its internal date). Sent first, over a connection of that account
+    /// (`sync::run_transfer`): the commands after it, removing the message here, only go once
+    /// it's there. One tried before (an APPEND that may have got there without being recorded,
+    /// as when the app quit meanwhile) is looked for first, by its `message_id` (no brackets)
+    /// and its size (`MailSession::add_whole`).
+    Transfer { account_id: i64, folder: String, body: i64, flags: String, date: i64, message_id: Option<String> },
     /// Microsoft Graph, on an account whose tags and snooze go there (`crate::graph`): a tag,
     /// as the category `category` (name, colour), or else one of the app's markers, on every
     /// copy of the message with this Message-ID.
@@ -330,6 +355,10 @@ impl ServerOp {
         match self {
             ServerOp::Labels { folder, at, add, remove } => format!("labels on {at} in {folder:?} (add {add:?}, remove {remove:?})"),
             ServerOp::Move { folder, at, target } => format!("move {at} from {folder:?} to {target:?}"),
+            ServerOp::MoveMany { folder, at, target } => format!("move {} messages from {folder:?} to {target:?}", at.len()),
+            ServerOp::LabelsMany { folder, at, add, remove } => {
+                format!("labels on {} messages in {folder:?} (add {add:?}, remove {remove:?})", at.len())
+            }
             ServerOp::Flags { folder, at, flag, on } => format!("{} {flag} on {at} in {folder:?}", if *on { "set" } else { "clear" }),
             ServerOp::FlagsMany { folder, at, flag, on } => {
                 format!("{} {flag} on {} messages in {folder:?}", if *on { "set" } else { "clear" }, at.len())
@@ -339,6 +368,7 @@ impl ServerOp {
             ServerOp::Find { folder, gm_msgid, then } => format!("find X-GM-MSGID {gm_msgid} in {folder:?}, then {}", then.describe()),
             ServerOp::FindByMessageId { then, .. } => format!("find by Message-ID, then {}", then.describe()),
             ServerOp::Append { folder, raw } => format!("append {} bytes (base64) to {folder:?}", raw.len()),
+            ServerOp::Transfer { account_id, folder, body, .. } => format!("transfer message {body} to account {account_id}'s {folder:?}"),
             ServerOp::Graph { keyword, on, .. } => format!("Graph: {} {keyword}", if *on { "set" } else { "clear" }),
             ServerOp::GraphReport { junk, .. } => format!("Graph: report as {}", if *junk { "junk" } else { "not junk" }),
         }
@@ -352,9 +382,12 @@ impl ServerOp {
             ServerOp::Find { .. }
             | ServerOp::FindByMessageId { .. }
             | ServerOp::Append { .. }
+            | ServerOp::Transfer { .. }
             | ServerOp::Graph { .. }
             | ServerOp::GraphReport { .. }
             | ServerOp::FlagsMany { .. }
+            | ServerOp::MoveMany { .. }
+            | ServerOp::LabelsMany { .. }
             | ServerOp::ExpungeMany { .. } => {}
         }
         op
@@ -367,9 +400,12 @@ impl ServerOp {
             ServerOp::Find { .. }
             | ServerOp::FindByMessageId { .. }
             | ServerOp::Append { .. }
+            | ServerOp::Transfer { .. }
             | ServerOp::Graph { .. }
             | ServerOp::GraphReport { .. }
             | ServerOp::FlagsMany { .. }
+            | ServerOp::MoveMany { .. }
+            | ServerOp::LabelsMany { .. }
             | ServerOp::ExpungeMany { .. } => None,
         }
     }
@@ -381,10 +417,13 @@ impl ServerOp {
             | ServerOp::Move { folder, .. }
             | ServerOp::Flags { folder, .. }
             | ServerOp::FlagsMany { folder, .. }
+            | ServerOp::MoveMany { folder, .. }
+            | ServerOp::LabelsMany { folder, .. }
             | ServerOp::Expunge { folder, .. }
             | ServerOp::ExpungeMany { folder, .. }
             | ServerOp::Find { folder, .. }
-            | ServerOp::Append { folder, .. } => folder,
+            | ServerOp::Append { folder, .. }
+            | ServerOp::Transfer { folder, .. } => folder,
             ServerOp::FindByMessageId { then, .. } => then.folder(),
             ServerOp::Graph { .. } | ServerOp::GraphReport { .. } => "",
         }
@@ -478,7 +517,9 @@ pub fn plan(
         Action::Unsnooze => plan_unsnooze(store, account_id, gmail, message_ids, context),
         Action::Wake => plan_wake(store, account_id, gmail, message_ids, context),
         Action::Archive | Action::Trash | Action::Spam | Action::Move { .. } => {
-            plan_leaving(store, account_id, gmail, action, message_ids, context)
+            let mut p = plan_leaving(store, account_id, gmail, action, message_ids, context)?;
+            p.ops = batch_moves(batch_flags(p.ops));
+            Ok(p)
         }
         _ => {
             let mut p = plan_basic(store, account_id, gmail, action, message_ids, context)?;
@@ -541,6 +582,68 @@ pub fn batch_flags(ops: Vec<ServerOp>) -> Vec<ServerOp> {
         .collect()
 }
 
+/// The most messages one batched move or label change is for: each is a queued command of its
+/// own, so a dropped connection goes on from the next one, and a refusal puts back only its
+/// messages.
+pub const MANY: usize = 500;
+
+/// Many messages leaving a folder (archived, deleted, moved) as one command per [`MANY`]
+/// messages, not one each: 10,000 archived is 20 commands. The moves and label changes of
+/// messages whose address is known are grouped by folder and destination, after the action's
+/// other commands (a message's flags are changed before it leaves); the rest keep their place.
+/// One message alone stays a plain command.
+pub fn batch_moves(ops: Vec<ServerOp>) -> Vec<ServerOp> {
+    let mut out: Vec<ServerOp> = Vec::new();
+    let mut moves: Vec<ServerOp> = Vec::new();
+    for op in ops {
+        match op {
+            ServerOp::Move { folder, at, target } if at.is_known() => {
+                match moves.iter_mut().find(|o| matches!(o, ServerOp::MoveMany { folder: f, target: t, .. } if *f == folder && *t == target)) {
+                    Some(ServerOp::MoveMany { at: many, .. }) => many.push(at),
+                    _ => moves.push(ServerOp::MoveMany { folder, at: vec![at], target }),
+                }
+            }
+            ServerOp::Labels { folder, at, add, remove } if at.is_known() => {
+                let same = |o: &&mut ServerOp| matches!(o, ServerOp::LabelsMany { folder: f, add: a, remove: r, .. } if *f == folder && *a == add && *r == remove);
+                match moves.iter_mut().find(same) {
+                    Some(ServerOp::LabelsMany { at: many, .. }) => many.push(at),
+                    _ => moves.push(ServerOp::LabelsMany { folder, at: vec![at], add, remove }),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    for group in moves {
+        match group {
+            ServerOp::MoveMany { folder, mut at, target } => {
+                at.sort_unstable();
+                at.dedup();
+                if let [one] = &at[..] {
+                    out.push(ServerOp::Move { folder, at: one.clone(), target });
+                } else {
+                    out.extend(at.chunks(MANY).map(|part| ServerOp::MoveMany { folder: folder.clone(), at: part.to_vec(), target: target.clone() }));
+                }
+            }
+            ServerOp::LabelsMany { folder, mut at, add, remove } => {
+                at.sort_unstable();
+                at.dedup();
+                if let [one] = &at[..] {
+                    out.push(ServerOp::Labels { folder, at: one.clone(), add, remove });
+                } else {
+                    out.extend(at.chunks(MANY).map(|part| ServerOp::LabelsMany {
+                        folder: folder.clone(),
+                        at: part.to_vec(),
+                        add: add.clone(),
+                        remove: remove.clone(),
+                    }));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// [`plan`] for one action, without the snooze bookkeeping.
 fn plan_basic(
     store: &Store,
@@ -580,6 +683,17 @@ fn plan_basic(
         // Gmail: All Mail's copy (see `ServerOp::Find`) with its UID, or found by X-GM-MSGID when
         // sent if that UID isn't known yet (new mail synced through the Inbox first).
         let all_mail_copy = all_mail.and_then(|a| copies.iter().find(|c| c.0 == a.id)).map(|c| (c.0, c.1.clone(), c.2.clone()));
+        // Gmail: in All Mail on the server (its copy there has a UID), it isn't in Trash or
+        // Spam there. A copy waiting in either (put there here, and the move never made) is left
+        // over: it doesn't count, or the message would be looked for in Trash and never found,
+        // and deleting it again would do nothing as it's "already there".
+        let left_over = |f: &i64| {
+            gmail
+                && all_mail_copy.as_ref().is_some_and(|c| c.2.is_known())
+                && by_id.get(f).is_some_and(|f| matches!(f.role, Some(FolderRole::Trash | FolderRole::Junk)))
+                && !copies.iter().any(|c| c.0 == *f && c.2.is_known())
+        };
+        let in_folders: Vec<i64> = in_folders.iter().copied().filter(|f| !left_over(f)).collect();
         // (Messages in Trash/Spam aren't in All Mail: those use their copy there, a real folder.)
         let bin = in_folders
             .iter()
@@ -634,6 +748,10 @@ fn plan_basic(
             }
             let (source, folder, at) =
                 primary.clone().ok_or_else(|| anyhow!("This message isn't on the server yet; try again after it syncs."))?;
+            // Graph's id goes with the message (an IMAP UID doesn't).
+            if let Remote::Id(kept) = &at {
+                change.add_known.push((target.id, id, kept.clone()));
+            }
             ops.push(wrap(ServerOp::Move { folder, at, target: target.raw_name.clone() }));
             if gmail {
                 // In Gmail a message lives in one of Inbox/labels/All Mail, Trash or Spam.
@@ -743,6 +861,9 @@ fn plan_basic(
                 // Revealed messages that aren't in Spam are left alone.
                 if let Some((folder, at)) = copy_in(context) {
                     spam_signals(store, account_id, gmail, id, false, Some((folder.clone(), at.clone())), &mut change, &mut ops, &wrap)?;
+                    if let Remote::Id(kept) = &at {
+                        change.add_known.push((inbox.id, id, kept.clone()));
+                    }
                     ops.push(wrap(ServerOp::Move { folder, at, target: inbox.raw_name.clone() }));
                     change.remove.push((context, id));
                     change.add.push((inbox.id, id));
@@ -1385,6 +1506,31 @@ mod tests {
     }
 
     #[test]
+    fn mail_moved_through_graph_keeps_its_id_so_moving_it_back_needs_no_lookup() {
+        let env = Env::new(
+            "kept",
+            Provider::Outlook,
+            &[lf("AAMk-inbox", Some(FolderRole::Inbox)), lf("AAMk-archive", Some(FolderRole::Archive)), lf("AAMk-trash", Some(FolderRole::Trash))],
+        );
+        let none = HashMap::new();
+        let by_id = |rid: &str, mid: &str| HeaderRecord { uid: 0, remote_id: Some(rid.into()), ..rec(1, None, None, mid, 0) };
+        env.store.upsert_headers(env.acct, env.id("AAMk-archive"), &[by_id("AAMk-1", "a@x"), by_id("AAMk-2", "b@x")], &none).unwrap();
+        let ids = env.store.message_ids_for_remote_ids(env.id("AAMk-archive"), &["AAMk-1", "AAMk-2"]).unwrap();
+        let both = vec![Remote::Id("AAMk-1".into()), Remote::Id("AAMk-2".into())];
+
+        let p = plan(&env.store, env.acct, false, Action::Trash, &ids, env.id("AAMk-archive")).unwrap();
+        assert_eq!(p.ops, vec![ServerOp::MoveMany { folder: "AAMk-archive".into(), at: both.clone(), target: "AAMk-trash".into() }]);
+        env.store.apply_local(&p.change).unwrap();
+        // Back out of Trash before Trash has synced: by the same ids, together, not each looked up.
+        let p = plan(&env.store, env.acct, false, Action::Move { target_folder_id: env.id("AAMk-archive") }, &ids, env.id("AAMk-trash")).unwrap();
+        assert_eq!(p.ops, vec![ServerOp::MoveMany { folder: "AAMk-trash".into(), at: both, target: "AAMk-archive".into() }]);
+        // When Trash syncs, its copies are the ones already there, not new ones.
+        env.store.upsert_headers(env.acct, env.id("AAMk-trash"), &[by_id("AAMk-1", "a@x"), by_id("AAMk-2", "b@x")], &none).unwrap();
+        assert_eq!(env.store.message_ids_for_remote_ids(env.id("AAMk-trash"), &["AAMk-1", "AAMk-2"]).unwrap(), ids);
+        assert_eq!(env.folder_names(ids[0]), ["AAMk-trash"]);
+    }
+
+    #[test]
     fn imap_moves_the_copy_in_view_and_flags_every_copy() {
         let env = Env::new(
             "imap",
@@ -1420,6 +1566,69 @@ mod tests {
         none_archive.store.upsert_headers(none_archive.acct, none_archive.id("INBOX"), &[rec(1, None, None, "c@x", 0)], &none).unwrap();
         let m = none_archive.store.message_ids_for_uids(none_archive.id("INBOX"), &[1]).unwrap()[0];
         assert!(plan(&none_archive.store, none_archive.acct, false, Action::Archive, &[m], none_archive.id("INBOX")).is_err());
+    }
+
+    #[test]
+    fn many_messages_leave_in_one_command_per_500() {
+        let env = Env::new("many", Provider::Imap, &[lf("INBOX", Some(FolderRole::Inbox)), lf("Archive", Some(FolderRole::Archive)), lf("Junk", Some(FolderRole::Junk))]);
+        let none = HashMap::new();
+        let recs: Vec<HeaderRecord> = (1..=1200).map(|u| rec(u, None, None, &format!("m{u}@x"), 0)).collect();
+        env.store.upsert_headers(env.acct, env.id("INBOX"), &recs, &none).unwrap();
+        let ids = env.store.message_ids_for_uids(env.id("INBOX"), &(1..=1200).collect::<Vec<u32>>()).unwrap();
+
+        let p = plan(&env.store, env.acct, false, Action::Archive, &ids, env.id("INBOX")).unwrap();
+        let sizes: Vec<(usize, &str)> = p
+            .ops
+            .iter()
+            .map(|o| match o {
+                ServerOp::MoveMany { folder, at, target } if folder == "INBOX" => (at.len(), target.as_str()),
+                other => panic!("not a batched move: {other:?}"),
+            })
+            .collect();
+        assert_eq!(sizes, [(500, "Archive"), (500, "Archive"), (200, "Archive")]);
+        let mut all: Vec<Remote> = p.ops.iter().flat_map(|o| if let ServerOp::MoveMany { at, .. } = o { at.clone() } else { vec![] }).collect();
+        all.dedup();
+        assert_eq!(all, (1..=1200).map(Remote::Uid).collect::<Vec<_>>());
+
+        // One alone stays a plain move, as before.
+        let p = plan(&env.store, env.acct, false, Action::Archive, &ids[..1], env.id("INBOX")).unwrap();
+        assert_eq!(p.ops, vec![ServerOp::Move { folder: "INBOX".into(), at: 1.into(), target: "Archive".into() }]);
+
+        // Spam: every message's keywords before any of them leaves.
+        env.store.set_keywords_supported(env.acct, true).unwrap();
+        let p = plan(&env.store, env.acct, false, Action::Spam, &ids[..3], env.id("INBOX")).unwrap();
+        let three: Vec<Remote> = vec![1.into(), 2.into(), 3.into()];
+        assert_eq!(
+            p.ops,
+            vec![
+                ServerOp::FlagsMany { folder: "INBOX".into(), at: three.clone(), flag: "$junk".into(), on: true },
+                ServerOp::FlagsMany { folder: "INBOX".into(), at: three.clone(), flag: "$notjunk".into(), on: false },
+                ServerOp::MoveMany { folder: "INBOX".into(), at: three, target: "Junk".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn gmail_archives_many_in_one_label_change() {
+        let (env, msg) = gmail_env();
+        let labels = crate::sync::gmail_label_map(&env.store.folders(env.acct).unwrap());
+        let all_mail = env.id("[Gmail]/All Mail");
+        let (inbox, mut ids) = (env.id("INBOX"), vec![msg]);
+        for (uid, all_uid) in [(20, 901), (21, 902)] {
+            let r = rec(all_uid, Some(all_uid as u64), Some(&["\\Inbox"]), &format!("g{uid}@x"), 0);
+            env.store.upsert_headers(env.acct, all_mail, &[r.clone()], &labels).unwrap();
+            env.store.upsert_headers(env.acct, inbox, &[HeaderRecord { uid, ..r }], &labels).unwrap();
+            ids.push(env.store.message_ids_for_uids(inbox, &[uid]).unwrap()[0]);
+        }
+        let p = plan(&env.store, env.acct, true, Action::Archive, &ids, inbox).unwrap();
+        assert_eq!(
+            p.ops,
+            vec![
+                // The first is in Work too, so its labels are its own.
+                ServerOp::Labels { folder: "[Gmail]/All Mail".into(), at: 900.into(), add: vec![], remove: vec!["\\Inbox".into(), "Work".into()] },
+                ServerOp::LabelsMany { folder: "[Gmail]/All Mail".into(), at: vec![901.into(), 902.into()], add: vec![], remove: vec!["\\Inbox".into()] },
+            ]
+        );
     }
 
     #[test]
@@ -1745,6 +1954,37 @@ mod tests {
         assert!(p.ops[0].is_lookup(), "queued behind the delete");
         env.store.apply_local(&p.change).unwrap();
         assert_eq!(env.folder_names(msg), vec!["[Gmail]/All Mail"]);
+    }
+
+    #[test]
+    fn gmail_delete_that_never_reached_the_server_can_be_made_again() {
+        // Deleted here, but the move never happened on the server (or another client undid it):
+        // sync brings back its Inbox and All Mail copies with their UIDs, next to the Trash copy
+        // still waiting. That copy doesn't count: deleting again moves it, rather than doing
+        // nothing as if it were already there, and the full sweep drops it.
+        let (env, msg) = gmail_env();
+        let p = plan(&env.store, env.acct, true, Action::Trash, &[msg], env.id("INBOX")).unwrap();
+        env.store.apply_local(&p.change).unwrap();
+        assert_eq!(env.folder_names(msg), vec!["[Gmail]/Trash"]);
+        let folders = env.store.folders(env.acct).unwrap();
+        let labels = crate::sync::gmail_label_map(&folders);
+        let r = rec(900, Some(1), Some(&["\\Inbox", "Work", "\\Sent"]), "a@x", 0);
+        env.store.upsert_headers(env.acct, env.id("[Gmail]/All Mail"), &[r.clone()], &labels).unwrap();
+        env.store.upsert_headers(env.acct, env.id("INBOX"), &[HeaderRecord { uid: 5, ..r }], &labels).unwrap();
+        assert!(env.folder_names(msg).contains(&"[Gmail]/Trash".to_string()));
+        assert!(env.folder_names(msg).contains(&"INBOX".to_string()));
+
+        let p = plan(&env.store, env.acct, true, Action::Trash, &[msg], env.id("INBOX")).unwrap();
+        assert_eq!(p.ops, vec![ServerOp::Move { folder: "[Gmail]/All Mail".into(), at: 900.into(), target: "[Gmail]/Trash".into() }]);
+
+        assert_eq!(env.store.drop_resolved_stand_ins(None).unwrap(), vec![env.id("[Gmail]/Trash")]);
+        assert!(!env.folder_names(msg).contains(&"[Gmail]/Trash".to_string()));
+        assert!(env.folder_names(msg).contains(&"INBOX".to_string()));
+        // Deleted and not yet synced back: the Trash copy is the only one, and stays.
+        let p = plan(&env.store, env.acct, true, Action::Trash, &[msg], env.id("INBOX")).unwrap();
+        env.store.apply_local(&p.change).unwrap();
+        assert!(env.store.drop_resolved_stand_ins(None).unwrap().is_empty());
+        assert_eq!(env.folder_names(msg), vec!["[Gmail]/Trash"]);
     }
 
     #[test]

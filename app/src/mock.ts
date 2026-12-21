@@ -884,6 +884,9 @@ export function createMockBackend(): Backend {
   const meta = new Map<number, Meta>();
   const downloaded = new Set<number>();
   const pendingDownloads = new Set<number>();
+  /** Chat edits (#149) whose body isn't stored yet: what each edits, known (as the core knows
+   *  it, from the body's `Chat-Edit`) once it is. */
+  const editsOnceStored = new Map<number, number>();
   const statuses = new Map<number, SyncStatus>();
 
   let nextFolderId = 1;
@@ -1065,6 +1068,10 @@ export function createMockBackend(): Backend {
   const chatMarks = new Set<number>(JSON.parse(localStorage.getItem('mock.chatMarks') ?? '[]') as number[]);
   const saveChatMarks = () => localStorage.setItem('mock.chatMarks', JSON.stringify([...chatMarks]));
   const live = (m: MessageSummary) => !['trash', 'junk'].includes(folders.get(m.folderId)?.role ?? '');
+  /** As the core's NOT_DRAFT: a chat's order, newest message and mark leave drafts out (#164). */
+  const notDraft = (m: MessageSummary) => m.draftId == null && folders.get(m.folderId)?.role !== 'drafts';
+  /** Something said (as the core's NOT_DRAFT and NOT_EDIT): not a draft, nor a chat edit (#149). */
+  const said = (m: MessageSummary) => notDraft(m) && m.edits == null;
   const isChatThread = (tid: number) => threadMembers(tid).some((m) => chatMarks.has(m.id) && live(m));
   /** Tests: how long a body takes to read (the real app's can take most of a second). */
   let bodyDelay = 6;
@@ -1104,6 +1111,8 @@ export function createMockBackend(): Backend {
       reaction?: [string, number];
       /** The message it answers (its place in the list), when not the one just before it. */
       re?: number;
+      /** A chat edit (#149) of the message at this place in the list (which it answers). */
+      edit?: number;
     };
     const place = (subject: string, msgs: Msg[]) => {
       let tid: number | null = null;
@@ -1113,7 +1122,11 @@ export function createMockBackend(): Backend {
         const mine = x.from.addr === me.addr;
         const folder = mine ? sent : folders.get(inboxId)!;
         // What it answers: the message its reaction is to, the one named, else the one before.
-        const answers = x.reaction ? placed[x.reaction[1]] : x.re != null ? placed[x.re] : (prev ?? undefined);
+        const answers = x.reaction ? placed[x.reaction[1]] : x.edit != null ? placed[x.edit] : x.re != null ? placed[x.re] : (prev ?? undefined);
+        // As the core: an edit counts from the address the message came from (the first one
+        // edited, for an edit of an edit).
+        const edited = x.edit != null ? byId.get(placed[x.edit]!) : undefined;
+        const edits = edited && edited.fromAddr === x.from.addr ? (edited.edits ?? edited.id) : null;
         const m: MessageSummary = {
           id: nextMsgId++,
           folderId: folder.id,
@@ -1135,6 +1148,7 @@ export function createMockBackend(): Backend {
           to: x.to,
           ...(x.reaction ? { reaction: x.reaction[0] } : {}),
           repliesTo: answers ?? null,
+          ...(edits != null ? { edits } : {}),
         };
         placed.push(m.id);
         meta.set(m.id, { kind: 'person', seed: m.id, accountId, attachments: x.attachments ?? [], cc: false, threadId: m.id });
@@ -1230,6 +1244,7 @@ export function createMockBackend(): Backend {
     const m1 = 'Anyone up for the ridge trail on Sunday? Weather looks perfect.';
     // Jane's second, two minutes after her first: a run of two, one block.
     const m2 = 'Oh, and can we start early? I need to be back by 2.';
+    const m2e = 'Oh, and can we start early? I need to be back by 3.';
     const m3 = 'Count me in too.\n\n7:30 at the trailhead? I’ll bring the map.';
     const m4 = '7:30 it is. I’ll bring snacks.';
     // Jim's last has a picture in it (an inline image, as the message carries it).
@@ -1243,8 +1258,11 @@ export function createMockBackend(): Backend {
     place(h, [
       { from: jane, to: [me, jim], ago: 5.5 * 3600 + 120, text: m1, snippet: m1 },
       { from: jane, to: [me, jim], ago: 5.5 * 3600, text: `${m2}\n\n${plain(jane, 5.5 * 3600 + 120, m1)}`, snippet: m2 },
+      // A minute later she corrects it (#149): an edit, as Delta Chat's spec has one (a quote of
+      // what it corrects, then ✏️ and the new text); her bubble shows it, marked "edited".
+      { from: jane, to: [me, jim], ago: 5.5 * 3600 - 60, text: `> ${m2}\n\n\u270F\uFE0F ${m2e}`, snippet: `${m2} ✏️ ${m2e}`, edit: 1 },
       // Its plain part as one made from HTML often is: a line break where each paragraph ended.
-      { from: me, to: [jane, jim], ago: 5 * 3600, html: html(m3) + gmail(jane, 5.5 * 3600, html(m2)), text: `${m3.replace('\n\n', '\n')}\n\n${plain(jane, 5.5 * 3600, m2)}`, snippet: m3.replace('\n\n', ' ') },
+      { from: me, to: [jane, jim], ago: 5 * 3600, html: html(m3) + gmail(jane, 5.5 * 3600, html(m2)), text: `${m3.replace('\n\n', '\n')}\n\n${plain(jane, 5.5 * 3600, m2)}`, snippet: m3.replace('\n\n', ' '), re: 1 },
       { from: jim, to: [me, jane], ago: 4.5 * 3600, html: `${html(m4)}<p><img src="${trail}" width="320" height="160" alt="The trail"></p>` + gmail(me, 5 * 3600, html(m3)), text: `${m4}\n\n${plain(me, 5 * 3600, m3)}`, snippet: m4 },
     ]);
 
@@ -1421,9 +1439,10 @@ export function createMockBackend(): Backend {
     newestInFolder: MessageSummary,
     scope: ConversationScope,
     includeTrash: boolean,
+    keep: (m: MessageSummary) => boolean = () => true,
   ): ThreadSummary {
     const first = threadMembers(tid)[0];
-    const all = selectMembers(tid, folderId, scope, includeTrash);
+    const all = selectMembers(tid, folderId, scope, includeTrash).filter(keep);
     // Each person once, by address (as the core: one address can come with several names).
     const participants: string[] = [];
     const seenAddrs = new Set<string>();
@@ -1487,6 +1506,8 @@ export function createMockBackend(): Backend {
       const list = folderMsgs.get(c.folder.id) ?? [];
       const i = list.indexOf(c.m);
       if (i >= 0) list.splice(i, 1);
+      const inThread = threads.get(threadOf(c.m));
+      if (inThread?.includes(c.m)) inThread.splice(inThread.indexOf(c.m), 1);
       byId.delete(c.m.id);
       draftCopies.delete(did);
       recount(c.folder);
@@ -1525,6 +1546,13 @@ export function createMockBackend(): Backend {
           draftId: did,
         };
         meta.set(m.id, { kind: 'person', seed: m.id, accountId: acc.id, attachments: [], cc: false, threadId: m.id });
+        // As the core: a reply's draft is in its original's conversation, as its copy in Sent is.
+        const original = req.replyingTo != null ? byId.get(req.replyingTo) : undefined;
+        if (original) {
+          const tid = threadOf(original);
+          if (!threads.has(tid)) threads.set(tid, [original]);
+          addToThread(tid, m);
+        }
         downloaded.add(m.id);
         byId.set(m.id, m);
         folderMsgs.get(folder.id)?.unshift(m);
@@ -1774,6 +1802,7 @@ export function createMockBackend(): Backend {
       __stopBusySync: () => void;
       __newInboxMail: () => string;
       __chatArrival: (subject: string, text: string) => number | null;
+      __chatEditNotStored: (subject: string) => number | null;
       __chatListReads: () => number;
       __countsChecked: () => void;
       __bodiesRead: () => number[];
@@ -1874,6 +1903,18 @@ export function createMockBackend(): Backend {
     };
     // New mail in the first account's Inbox; the newest one's subject.
     w.__chatArrival = (subject, text) => chatArrival?.(subject, text) ?? null;
+    // The edit in the chat with this subject, its body not stored yet (as a chat opened before
+    // a sync read it): what it edits isn't known until it is. Its id.
+    w.__chatEditNotStored = (subject) => {
+      const m = [...threads.values()].find((l) => l[0]?.subject === subject)?.find((x) => x.edits != null);
+      if (!m) return null;
+      editsOnceStored.set(m.id, m.edits!);
+      delete m.edits;
+      downloaded.delete(m.id);
+      m.hasBody = false;
+      m.snippet = null;
+      return m.id;
+    };
     w.__chatListReads = () => chatListReads;
     // A sync pass that found nothing new: "folders changed" for each account, as it says for its
     // counts every time.
@@ -2214,6 +2255,22 @@ export function createMockBackend(): Backend {
   const dropsTags = typeof location !== 'undefined' && new URLSearchParams(location.search).has('dropstags');
   let nextOpId = 1;
   const pendingOps = new Map<number, { rollback: () => void; timer: ReturnType<typeof setTimeout> }>();
+  /** Moved or copied to another account (#107): copies of these in `target`, as its sync finds them. */
+  function arriveIn(target: Folder, ms: MessageSummary[]) {
+    const list = folderMsgs.get(target.id) ?? [];
+    for (const m of ms) {
+      const c: MessageSummary = { ...m, id: nextMsgId++, folderId: target.id };
+      const was = meta.get(m.id);
+      if (was) meta.set(c.id, { ...was, accountId: target.accountId, threadId: c.id });
+      byId.set(c.id, c);
+      list.push(c);
+    }
+    list.sort((a, b) => b.date - a.date);
+    folderMsgs.set(target.id, list);
+    recount(target);
+    emit('messages-changed', { folderIds: [target.id] });
+    emit('folders-changed', { accountId: target.accountId });
+  }
 
   function roleFolder(accountId: number, ...roles: FolderRole[]) {
     for (const r of roles) {
@@ -2494,6 +2551,9 @@ export function createMockBackend(): Backend {
       if (imported) importSettings(JSON.parse(imported) as string[]);
       // Muted in another page (Settings' window) too: kept where every page sees it.
       const muted = mutedAccounts();
+      // `mock.mailGraph`: addresses of accounts whose mail goes through Microsoft Graph (#107).
+      const graphMail = JSON.parse(localStorage.getItem('mock.mailGraph') ?? '[]') as string[];
+      for (const a of accounts) a.mailGraph = graphMail.includes(a.email);
       return accounts.map((a) => ({ ...a, muted: muted.includes(a.id) }));
     },
     async add_account(a: AddAccountArgs) {
@@ -2877,7 +2937,7 @@ export function createMockBackend(): Backend {
       }
       const rows = [...tids]
         .map((tid) => {
-          const shown = threadMembers(tid).filter(live);
+          const shown = threadMembers(tid).filter(live).filter(said);
           const newest = shown[shown.length - 1];
           const at = shown.find((m) => folders.get(m.folderId)?.role === 'inbox') ?? newest;
           return newest && at ? { tid, newest, folderId: at.folderId } : null;
@@ -2886,7 +2946,7 @@ export function createMockBackend(): Backend {
         .sort((a, b) => b.newest.date - a.newest.date || b.tid - a.tid);
       return {
         total: rows.length,
-        threads: rows.slice(offset, offset + limit).map((r) => ({ ...threadSummary(r.tid, r.folderId, r.newest, 'all', false), date: r.newest.date })),
+        threads: rows.slice(offset, offset + limit).map((r) => ({ ...threadSummary(r.tid, r.folderId, r.newest, 'all', false, said), date: r.newest.date })),
       };
     },
     async set_chat({ threadId, on }) {
@@ -2894,7 +2954,7 @@ export function createMockBackend(): Backend {
       const members = threadMembers(threadId);
       if (on) {
         if (isChatThread(threadId)) return;
-        const newest = members.filter(live).pop();
+        const newest = members.filter(live).filter(said).pop();
         if (!newest) throw 'This conversation has no message outside Trash and Spam to show as a chat.';
         chatMarks.add(newest.id);
       } else members.forEach((m) => chatMarks.delete(m.id));
@@ -2918,6 +2978,11 @@ export function createMockBackend(): Backend {
             pendingDownloads.delete(id);
             downloaded.add(id);
             m.hasBody = true;
+            const edits = editsOnceStored.get(id);
+            if (edits != null) {
+              editsOnceStored.delete(id);
+              m.edits = edits;
+            }
             emit('message-ready', { id });
             // As the core does once a body is stored, what shows it looks again: for a reply (a
             // chat's reaction is one, known only from its body), not every message, so the
@@ -3343,6 +3408,52 @@ export function createMockBackend(): Backend {
       if (chats.length) saveChatMarks();
       return r;
     },
+    async move_to_account({ messageIds, folderId, targetFolderId }) {
+      // Each message downloaded whole first, as the core does: it takes a moment.
+      await sleep(40);
+      const ctx = folders.get(folderId);
+      const target = folders.get(targetFolderId);
+      if (!ctx || !target || !target.selectable) throw "The folder it's moved to isn't there any more.";
+      if (target.accountId === ctx.accountId) return applyAction({ kind: 'move', targetFolderId }, messageIds, folderId);
+      const to = accounts.find((a) => a.id === target.accountId)!;
+      const from = accounts.find((a) => a.id === ctx.accountId)!;
+      if (from.mailGraph) throw `Mail can't be moved out of ${from.email} to another account yet: its mail goes through Microsoft Graph.`;
+      if (to.mailGraph) throw `Mail can't be moved to ${to.email} yet: its mail goes through Microsoft Graph, which only takes drafts.`;
+      const ms = messageIds.map((id) => byId.get(id)).filter((m): m is MessageSummary => !!m);
+      if (ms.some((m) => meta.get(m.id)?.accountId !== ctx.accountId)) throw 'Move to another account takes the mail of one account at a time.';
+      // Out of here at once (to Trash; for good from Trash and Spam), and only after the undo
+      // window there: a copy in the other account's folder, as its sync finds it.
+      const r = await applyAction({ kind: ctx.role === 'trash' || ctx.role === 'junk' ? 'deleteForever' : 'trash' }, messageIds, folderId);
+      const op = r.opId != null ? pendingOps.get(r.opId) : undefined;
+      if (!op) return r;
+      clearTimeout(op.timer);
+      op.timer = setTimeout(() => {
+        pendingOps.delete(r.opId!);
+        arriveIn(target, ms);
+      }, 5000);
+      return r;
+    },
+    async copy_to_account({ messageIds, folderId, targetFolderId }) {
+      await sleep(40);
+      const ctx = folders.get(folderId);
+      const target = folders.get(targetFolderId);
+      if (!ctx || !target || !target.selectable) throw "The folder it's copied to isn't there any more.";
+      if (target.accountId === ctx.accountId) throw 'Copy to… is for another account’s folders.';
+      const to = accounts.find((a) => a.id === target.accountId)!;
+      const from = accounts.find((a) => a.id === ctx.accountId)!;
+      if (from.mailGraph) throw `Mail can't be copied out of ${from.email} to another account yet: its mail goes through Microsoft Graph.`;
+      if (to.mailGraph) throw `Mail can't be copied to ${to.email} yet: its mail goes through Microsoft Graph, which only takes drafts.`;
+      const ms = messageIds.map((id) => byId.get(id)).filter((m): m is MessageSummary => !!m);
+      if (ms.some((m) => meta.get(m.id)?.accountId !== ctx.accountId)) throw 'Copy to another account takes the mail of one account at a time.';
+      // Nothing changes here; after the undo window, a copy in the other account's folder.
+      const opId = nextOpId++;
+      const timer = setTimeout(() => {
+        pendingOps.delete(opId);
+        arriveIn(target, ms);
+      }, 5000);
+      pendingOps.set(opId, { rollback: () => {}, timer });
+      return { opId, undoable: true };
+    },
     async undo_action({ opId }) {
       // As slow as the real core's (a transaction behind IPC): what the UI does meanwhile shows.
       await sleep(60);
@@ -3656,15 +3767,18 @@ export function createMockBackend(): Backend {
       await sleep(3);
     },
     async send_message({ request }) {
-      await sleep(20);
+      // `mock.sendDelay` (ms) and `mock.sendError`: a slow core, and a message it won't take.
+      await sleep(Number(localStorage.getItem('mock.sendDelay')) || 20);
+      const refused = localStorage.getItem('mock.sendError');
+      if (refused) throw refused;
       if (request.to.length + request.cc.length + request.bcc.length === 0) throw 'Add at least one recipient.';
       // Unique across preview pages (a compose popup sends, the main page may undo).
       const id = Date.now() * 10 + (++sendSeq % 10);
       const delay = Math.min(request.delaySecs ?? 10, 60) * 1000;
       const sendAt = Date.now() + delay;
       try {
-        const q = JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}') as Record<number, { draft: unknown; sendAt: number; reaction?: string | null }>;
-        q[id] = { draft: request.draft, sendAt, reaction: request.reaction ?? null };
+        const q = JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}') as Record<number, { draft: unknown; sendAt: number; reaction?: string | null; edit?: boolean; html?: string }>;
+        q[id] = { draft: request.draft, sendAt, reaction: request.reaction ?? null, ...(request.edit ? { edit: true, html: request.html } : {}) };
         localStorage.setItem('mock.outgoing', JSON.stringify(q));
       } catch {
         /* storage unavailable */
@@ -3704,6 +3818,10 @@ export function createMockBackend(): Backend {
           // (As the core reads it from the body it sent.)
           ...(request.reaction && request.replyingTo != null ? { reaction: request.reaction } : {}),
           repliesTo: request.replyingTo ?? null,
+          // An edit of the user's own (#149): of the message first edited.
+          ...(request.edit && request.replyingTo != null && byId.get(request.replyingTo)?.fromAddr === acc.email
+            ? { edits: byId.get(request.replyingTo)!.edits ?? request.replyingTo }
+            : {}),
         };
         const c = copy;
         if (request.replyingTo != null) repliesTo.set(c.id, request.replyingTo);
@@ -3770,6 +3888,9 @@ export function createMockBackend(): Backend {
     },
     async save_draft({ id, request }) {
       await sleep(5);
+      // `mock.draftSaveError`: a draft the core won't save.
+      const refused = localStorage.getItem('mock.draftSaveError');
+      if (refused) throw refused;
       const all = loadMockDrafts();
       const did = id ?? Math.max(0, ...Object.keys(all).map(Number)) + 1;
       all[did] = request;
@@ -3779,7 +3900,8 @@ export function createMockBackend(): Backend {
       return did;
     },
     async open_draft({ id }) {
-      await sleep(3);
+      // `mock.draftDelay` (ms): a slow answer, as from a busy core.
+      await sleep(Number(localStorage.getItem('mock.draftDelay')) || 3);
       const d = loadMockDrafts()[id];
       if (!d) throw 'That draft no longer exists.';
       return d.draft;

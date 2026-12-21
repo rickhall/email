@@ -5,12 +5,12 @@ import { smartDate } from '../lib/format';
 import { commandFor, hint, label } from '../lib/shortcuts';
 import { ArchiveIcon, CloseIcon, ForwardIcon, MoveIcon, ReadIcon, TrashIcon } from './Icons';
 import { platform } from '../lib/platform';
-import { advancePastRemoved, registerSenderSelectAll, runShortcut, UNDO_WINDOW_MS } from '../lib/actions';
+import { advancePastRemoved, applyIn, moveTargetName, registerSenderSelectAll, runShortcut, UNDO_WINDOW_MS } from '../lib/actions';
 import { forwardAsAttachments } from '../lib/compose';
 import { hideToast, showToast } from './Toast';
 import { cardFor, loadCards } from '../lib/addressBook';
 import { openContacts } from './ContactsView';
-import { confirmDialog, MovePicker } from './Actions';
+import { confirmDialog, confirmMoveOut, MovePicker } from './Actions';
 import { t } from '../locales';
 
 // The sender pane (eM Client's contact sidebar, for mail): everything from the sender of the
@@ -251,7 +251,7 @@ export function SenderPane() {
       // All at once: each can be undone only for a while after it's made (UNDO_WINDOW_MS), so
       // the first mustn't wait on the others.
       const started = Date.now();
-      const results = await Promise.all([...byFolder].map(([folderId, ids]) => api.applyAction(action, ids, folderId)));
+      const results = await Promise.all([...byFolder].map(([folderId, ids]) => applyIn(action, ids, folderId)));
       settled();
       for (const res of results) {
         if (res.opId != null) {
@@ -407,7 +407,10 @@ export function SenderPane() {
               }}
               onPick={(dest) => {
                 setMovePicker(null);
-                void act({ kind: 'move', targetFolderId: dest.id }, { folder: dest.displayName });
+                const from = page()!.accountId;
+                void confirmMoveOut(from, dest).then((yes) => {
+                  if (yes) void act({ kind: 'move', targetFolderId: dest.id }, { folder: moveTargetName(dest.id, from) });
+                });
               }}
             />
           )}

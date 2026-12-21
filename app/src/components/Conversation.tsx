@@ -699,6 +699,13 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
       return role !== 'trash' && role !== 'junk' && !isDraftMessage(m);
     }),
   );
+  /** Its drafts written here, newest first: the chat's own box is one (#164). */
+  const chatDraftIds = createMemo(() =>
+    state.all
+      .filter((m) => m.draftId != null)
+      .sort((a, b) => b.date - a.date)
+      .map((m) => m.draftId!),
+  );
   /** It reads like one: the switch suggests it. */
   const chatSuggested = createMemo(() => state.loaded && !chat() && chatLike(chatMessages().map((m) => m.fromAddr)));
   /** The header (collapsed card or expanded card's head) of message `id`, to give the focus. */
@@ -806,7 +813,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
         </div>
       </header>
       <Show when={chat() && state.loaded} fallback={cards()}>
-        <ChatView threadId={thread.id} messages={chatMessages()} me={me()} here={thread.folderId} actions={cardTarget} onSent={() => void refresh()} ref={props.ref} />
+        <ChatView threadId={thread.id} messages={chatMessages()} me={me()} here={thread.folderId} actions={cardTarget} onSent={() => void refresh()} draftIds={chatDraftIds()} ref={props.ref} />
       </Show>
     </div>
   );

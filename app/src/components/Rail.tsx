@@ -16,6 +16,7 @@ import { tagInfo } from '../lib/tags';
 import { SavedSearchIcon } from './SaveSearch';
 import { badgeFor, isAccountCollapsed, isInboxPath, roleFolders, SyncFooter, toggleAccount } from './Sidebar';
 import { msgDrag } from '../lib/messageDrag';
+import { unreadBeyond, unreadMark } from './UnreadBeyond';
 import { t } from '../locales';
 
 const compact = (n: number) => (n > 99 ? '99+' : String(n));
@@ -36,6 +37,7 @@ function RailFolder(props: { f: Folder; acct?: string }) {
       classList={{ selected: selectedFolderId() === props.f.id && !openSavedSearchId(), 'drop-target': msgDrag()?.targetId === props.f.id }}
       data-folder-id={props.f.id}
       data-account-id={props.f.accountId}
+      {...(props.f.role === 'inbox' || isInboxPath(props.f) ? unreadMark(props.f.accountId, n()) : {})}
       title={tip()}
       aria-label={tip()}
       aria-current={selectedFolderId() === props.f.id ? 'page' : undefined}
@@ -106,6 +108,8 @@ function RailAccount(props: { account: Account }) {
         title={tip()}
         aria-label={t(collapsed() ? 'rail.showFoldersLabel' : 'rail.hideFoldersLabel', { account: accountName(props.account) })}
         aria-expanded={!collapsed()}
+        data-account-id={props.account.id}
+        {...(collapsed() ? unreadMark(props.account.id, inboxUnread()) : {})}
         onClick={() => toggleAccount(props.account.id)}
       >
         <span
@@ -197,6 +201,8 @@ function RailChats() {
 export function Rail() {
   const mail = () => mainView() === 'mail';
   const contacts = () => mainView() === 'contacts';
+  let scrollEl: HTMLDivElement | undefined;
+  const beyond = unreadBeyond({ scroller: () => scrollEl, compact: true });
   return (
     <nav class="rail" aria-label={contacts() ? t('sidebar.contacts') : mainView() === 'chats' ? t('chat.chats') : t('sidebar.mailboxes')}>
       <div class="rail-top" data-tauri-drag-region={DRAG}>
@@ -225,7 +231,8 @@ export function Rail() {
           <PeopleIcon size={17} />
         </button>
       </div>
-      <div class="rail-scroll">
+      <div class="rail-scroll" ref={scrollEl}>
+        {beyond.top}
         <Show
           when={mail()}
           fallback={
@@ -273,6 +280,7 @@ export function Rail() {
           </Show>
           <For each={accounts() ?? []}>{(a) => <RailAccount account={a} />}</For>
         </Show>
+        {beyond.bottom}
       </div>
       <SyncFooter compact />
     </nav>

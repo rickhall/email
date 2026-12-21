@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { Modal } from './Modal';
 import { hint, label, menuKey } from '../lib/shortcuts';
 import { Portal } from 'solid-js/web';
@@ -7,8 +7,8 @@ import { fmtNum } from '../lib/format';
 import { definedTags, TagMenu } from './Tags';
 import { SnoozeMenu } from './Snooze';
 import { showToast } from './Toast';
-import { clearHeaderHandler, runAction, setHeaderHandler, type BarCommand } from '../lib/actions';
-import { foldersByAccount, folderById, keywordsOk } from '../state';
+import { clearHeaderHandler, runAction, runCopy, setHeaderHandler, type BarCommand } from '../lib/actions';
+import { accountName, accounts, foldersByAccount, folderById, keywordsOk } from '../state';
 import { graphMissing, offerGraph } from './GraphOffer';
 import { ArchiveIcon, ClockIcon, DeleteForeverIcon, ForwardIcon, InboxIcon, JunkIcon, MoreIcon, MoveIcon, ReadIcon, ReplyAllIcon, ReplyIcon, RoleIcon, StarFilledIcon, StarIcon, TagIcon, TrashIcon, UnreadIcon } from './Icons';
 import { forwardAsAttachments, startReply } from '../lib/compose';
@@ -68,6 +68,14 @@ export function useDismiss(el: () => HTMLElement | undefined, anchor: HTMLElemen
 // ------------------------------------------------------------- confirm dialog
 
 const [confirmReq, setConfirmReq] = createSignal<{ text: string; ok: string; cancel: string; resolve: (v: boolean) => void } | null>(null);
+/** Moving to another account's folder (#107) out of a Gmail account: there it leaves every
+ *  label, to Trash, as Gmail's own Delete does, so that's asked first. True: go ahead. */
+export async function confirmMoveOut(fromAccountId: number, dest: Folder): Promise<boolean> {
+  const from = accounts()?.find((a) => a.id === fromAccountId);
+  if (!from || dest.accountId === fromAccountId || from.provider !== 'gmail') return true;
+  return confirmDialog(t('actions.picker.gmailOut', { account: accountName(from) }), t('actions.picker.moveOut'));
+}
+
 export function confirmDialog(text: string, ok: string, cancel = t('common.cancel')): Promise<boolean> {
   return new Promise((resolve) => setConfirmReq({ text, ok, cancel, resolve }));
 }
@@ -219,6 +227,8 @@ export function MovePicker(props: {
   /** the messages being moved: the folders their senders' other mail is in come first */
   messageIds?: number[];
   anchor: HTMLElement;
+  /** Copy to… (#107): only the other accounts' folders */
+  copy?: boolean;
   onPick: (f: Folder) => void;
   onClose: (refocus: boolean) => void;
 }) {
@@ -241,16 +251,36 @@ export function MovePicker(props: {
     return m;
   });
   const fromSender = (f: Folder) => (NOT_SUGGESTED.has(f.role ?? '') || isInbox(f) ? 0 : (suggested().get(f.id) ?? 0));
+  /** The other accounts (#107), in the sidebar's order: not those whose mail goes through
+   *  Microsoft Graph, which takes only drafts. */
+  const others = createMemo(() => {
+    const all = accounts() ?? [];
+    // None out of an account whose mail goes through Graph either.
+    if (all.find((a) => a.id === props.accountId)?.mailGraph) return [];
+    return all.filter((a) => a.id !== props.accountId && !a.mailGraph);
+  });
   const all = createMemo(() => {
-    const targets = moveTargets(props.accountId, props.excludeFolderId);
+    const targets = props.copy ? [] : moveTargets(props.accountId, props.excludeFolderId);
     const n = (f: Folder) => (NOT_SUGGESTED.has(f.role ?? '') || isInbox(f) ? 0 : (suggested().get(f.id) ?? 0));
     const top = targets.filter((f) => n(f) > 0).sort((a, b) => n(b) - n(a));
-    return [...top, ...targets.filter((f) => n(f) === 0)];
+    // Then each other account's folders, after its name.
+    return [...top, ...targets.filter((f) => n(f) === 0), ...others().flatMap((a) => moveTargets(a.id, null))];
   });
+  const otherName = (f: Folder) => {
+    const a = f.accountId !== props.accountId ? others().find((x) => x.id === f.accountId) : undefined;
+    return a ? accountName(a) : null;
+  };
   const shown = createMemo(() => {
     const needle = q().trim().toLowerCase();
-    return needle ? all().filter((f) => folderLabel(f).toLowerCase().includes(needle)) : all();
+    if (!needle) return all();
+    // Another account's folders also by its name.
+    return all().filter((f) => folderLabel(f).toLowerCase().includes(needle) || (otherName(f) ?? '').toLowerCase().includes(needle));
   });
+  /** Where another account's folders start (its name above the first). */
+  const startsAccount = (i: number) => {
+    const f = shown()[i]!;
+    return f.accountId !== props.accountId && (i === 0 || shown()[i - 1]!.accountId !== f.accountId);
+  };
   createEffect(() => {
     shown();
     setActive(0);
@@ -271,7 +301,7 @@ export function MovePicker(props: {
         class="move-picker"
         classList={{ up: pos().up }}
         role="dialog"
-        aria-label={t('actions.picker.label')}
+        aria-label={props.copy ? t('actions.picker.copyLabel') : t('actions.picker.label')}
         style={{ left: `${pos().left}px`, top: `${pos().top}px`, width: `${PICK_W}px`, 'max-height': `${PICK_H}px` }}
         onKeyDown={(e) => {
           e.stopPropagation();
@@ -294,7 +324,7 @@ export function MovePicker(props: {
           ref={input}
           class="mp-filter"
           type="text"
-          placeholder={t('actions.move')}
+          placeholder={props.copy ? t('actions.copy') : t('actions.move')}
           aria-label={t('actions.picker.filter')}
           spellcheck={false}
           autocomplete="off"
@@ -304,25 +334,33 @@ export function MovePicker(props: {
         <div class="mp-list" role="listbox" aria-label={t('actions.picker.folders')}>
           <For each={shown()} fallback={<div class="mp-empty">{t('actions.picker.noMatch')}</div>}>
             {(f, i) => (
-              <div
-                class="mp-row"
-                classList={{ active: active() === i() }}
-                role="option"
-                aria-selected={active() === i()}
-                title={f.path.join(' / ')}
-                onMouseMove={() => setActive(i())}
-                onClick={() => props.onPick(f)}
-              >
-                <span class="mp-icon">
-                  <RoleIcon role={f.role ?? (isInbox(f) ? 'inbox' : null)} size={14} />
-                </span>
-                <span class="mp-name">{folderLabel(f)}</span>
-                <Show when={fromSender(f) > 0}>
-                  <span class="mp-count" title={t('actions.picker.fromSender', { count: fromSender(f) })}>
-                    {fmtNum(fromSender(f))}
-                  </span>
+              <>
+                <Show when={startsAccount(i())}>
+                  <div class="mp-account" role="presentation">
+                    {otherName(f)}
+                  </div>
                 </Show>
-              </div>
+                <div
+                  class="mp-row"
+                  classList={{ active: active() === i() }}
+                  role="option"
+                  aria-selected={active() === i()}
+                  aria-label={otherName(f) ? `${folderLabel(f)}, ${otherName(f)}` : undefined}
+                  title={otherName(f) ? `${otherName(f)}: ${f.path.join(' / ')}` : f.path.join(' / ')}
+                  onMouseMove={() => setActive(i())}
+                  onClick={() => props.onPick(f)}
+                >
+                  <span class="mp-icon">
+                    <RoleIcon role={f.role ?? (isInbox(f) ? 'inbox' : null)} size={14} />
+                  </span>
+                  <span class="mp-name">{folderLabel(f)}</span>
+                  <Show when={fromSender(f) > 0}>
+                    <span class="mp-count" title={t('actions.picker.fromSender', { count: fromSender(f) })}>
+                      {fmtNum(fromSender(f))}
+                    </span>
+                  </Show>
+                </div>
+              </>
             )}
           </For>
         </div>
@@ -410,7 +448,18 @@ function useActions(target: () => ActionTarget | null) {
   const canSnooze = () => keywordsReachable() && !deletedOrSpam();
   const snoozeOff = () => (deletedOrSpam() ? t('actions.noSnoozeDeleted') : t('actions.noKeywords'));
   const [picker, setPicker] = createSignal<HTMLElement | null>(null);
+  /** The picker is Copy to…'s (#107), not Move to…'s. */
+  const [copying, setCopying] = createSignal(false);
   const [snoozeMenu, setSnoozeMenu] = createSignal<HTMLElement | null>(null);
+  /** Copy to… is offered: there's another account to copy to (not one whose mail goes through
+   *  Microsoft Graph). */
+  const canCopy = () => {
+    const f = folderById(target()?.folderId ?? -1);
+    const all = accounts() ?? [];
+    // Nor out of an account whose mail goes through Graph.
+    if (!f || all.find((a) => a.id === f.accountId)?.mailGraph) return false;
+    return all.some((a) => a.id !== f.accountId && !a.mailGraph);
+  };
 
   async function command(c: BarCommand, anchor?: HTMLElement) {
     const x = target();
@@ -443,12 +492,14 @@ function useActions(target: () => ActionTarget | null) {
         if (x.starId == null) return;
         return runAction({ kind: x.starred ? 'unflag' : 'flag' }, { ids: [x.starId], folderId: x.folderId, advance: false });
       case 'move':
+      case 'copy':
         if (new Set(foldersOf(x).map((f) => folderById(f)?.accountId)).size > 1) {
-          showToast({ kind: 'error', text: t('actions.severalAccounts') });
+          showToast({ kind: 'error', text: c === 'copy' ? t('actions.copySeveralAccounts') : t('actions.severalAccounts') });
           return;
         }
-        // The trigger toggles: a second press closes it.
-        if (anchor) setPicker(picker() ? null : anchor);
+        // The trigger toggles: a second press closes it (one of the other kind takes its place).
+        if (anchor) setPicker(picker() && copying() === (c === 'copy') ? null : anchor);
+        setCopying(c === 'copy');
         return;
       case 'tag-menu':
         if (!canKeywords()) return noKeywords();
@@ -544,9 +595,16 @@ function useActions(target: () => ActionTarget | null) {
       />
     );
   };
+  /** Which messages the picker is for: it's made again only when these change, not when one
+   *  of them does (read as its body comes, starred), which would empty what's typed. */
+  const pickingFor = createMemo(() => {
+    const x = target();
+    return x ? `${x.folderId}:${(x.removeIds ?? x.ids).join(',')}` : '';
+  });
   const pickerEl = () => {
     const a = picker();
-    const x = target();
+    pickingFor();
+    const x = untrack(target);
     const f = x ? folderById(x.folderId) : undefined;
     if (!a || !x || !f) return null;
     return (
@@ -555,13 +613,20 @@ function useActions(target: () => ActionTarget | null) {
         accountId={f.accountId}
         excludeFolderId={x.spread && x.spread.length > 1 ? null : x.folderId}
         anchor={a}
+        copy={copying()}
         onClose={(refocus) => {
           setPicker(null);
           if (refocus) a.focus();
         }}
         onPick={(dest) => {
           setPicker(null);
-          void runAction({ kind: 'move', targetFolderId: dest.id }, { ids: x.removeIds ?? x.ids, folderId: x.folderId, advance: x.advance, items: x.items, spread: x.spread });
+          // As the messages are now (the same ones: see `pickingFor`).
+          const y = target() ?? x;
+          // Nothing leaves here: no question, and the rows stay.
+          if (copying()) return void runCopy(dest.id, { ids: y.removeIds ?? y.ids, folderId: y.folderId, spread: y.spread });
+          void confirmMoveOut(f.accountId, dest).then((yes) => {
+            if (yes) void runAction({ kind: 'move', targetFolderId: dest.id }, { ids: y.removeIds ?? y.ids, folderId: y.folderId, advance: y.advance, items: y.items, spread: y.spread });
+          });
         }}
       />
     );
@@ -573,7 +638,7 @@ function useActions(target: () => ActionTarget | null) {
     setTagMenu(null);
     setSnoozeMenu(null);
   };
-  return { command, inTrash, inSpam, canKeywords, keywordsReachable, missingGraph, canSnooze, snoozeOff, pickerEl, tagMenuEl, snoozeMenuEl, toggleTag, closePickers };
+  return { command, inTrash, inSpam, canKeywords, keywordsReachable, missingGraph, canSnooze, canCopy, snoozeOff, pickerEl, tagMenuEl, snoozeMenuEl, toggleTag, closePickers };
 }
 
 function Btn(props: {
@@ -753,6 +818,7 @@ export function CardActions(props: { target: ActionTarget }) {
             inSpam={a.inSpam()}
             canKeywords={a.keywordsReachable()}
             canSnooze={a.canSnooze()}
+            canCopy={a.canCopy()}
             onClose={(refocus) => {
               setMenu(null);
               if (refocus) moreBtn.focus();
@@ -778,6 +844,7 @@ function CardMenu(props: {
   inSpam: boolean;
   canKeywords: boolean;
   canSnooze: boolean;
+  canCopy: boolean;
   onClose: (refocus: boolean) => void;
   onCommand: (c: BarCommand) => void;
 }) {
@@ -796,14 +863,16 @@ function CardMenu(props: {
     ['forward', () => t('actions.forward')],
     ['forwardAttachment', () => t('actions.forwardAttachment')],
     ['move', () => t('actions.move')],
+    ['copy', () => t('actions.copy')],
     ['tag-menu', () => t('actions.tagMenu')],
     ['snooze', () => t('actions.snoozeMenu')],
     ['spam', () => (props.inSpam ? t('actions.notSpam') : t('actions.spam'))],
     ['unread', () => (props.target.anyUnread ? t('actions.markRead') : t('actions.markUnread'))],
     ['star', () => (props.target.starred ? t('actions.unstar') : t('actions.star'))],
   ];
-  // Tags only where the server keeps them; snooze also not for deleted mail or spam.
-  const items = all.filter(([c]) => (c === 'snooze' ? props.canSnooze : c !== 'tag-menu' || props.canKeywords));
+  // Tags only where the server keeps them; snooze also not for deleted mail or spam; Copy to…
+  // only with another account to copy to.
+  const items = all.filter(([c]) => (c === 'snooze' ? props.canSnooze : c === 'copy' ? props.canCopy : c !== 'tag-menu' || props.canKeywords));
   return (
     <Portal>
       <div
@@ -886,6 +955,7 @@ export function useRowMenu() {
       it(t('actions.archive'), 'archive', { separatorBefore: true }),
       it(a.inTrash() ? t('actions.deleteForever') : t('actions.delete'), 'delete'),
       it(t('actions.move'), 'move'),
+      ...(a.canCopy() ? [it(t('actions.copy'), 'copy', { key: undefined })] : []),
       it(a.inSpam() ? t('actions.notSpam') : t('actions.spam'), 'spam'),
       it(x.anyUnread ? t('actions.markRead') : t('actions.markUnread'), 'unread', { separatorBefore: true }),
       it(x.starred ? t('actions.unstar') : t('actions.star'), 'star'),

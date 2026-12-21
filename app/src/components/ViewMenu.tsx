@@ -21,6 +21,19 @@ import {
   searchActive,
 } from '../state';
 
+/** Group by conversation on or off from its shortcut (⌘/Ctrl+T, the macOS menu's too): said in a
+ *  toast with Undo, as it changes the whole list (and chats show as single messages) and is easy
+ *  to press by mistake, as a new tab in another app. The View menu's checkbox says it itself. */
+export function toggleThreadedByKey(): void {
+  const was = threadedPref();
+  setThreaded(!was);
+  showToast({
+    kind: 'ok',
+    text: was ? t('messageList.groupedOff') : t('messageList.groupedOn'),
+    action: { label: t('common.undo'), run: () => setThreaded(was) },
+  });
+}
+
 const SORTS: { id: ListSort; label: string; title: string }[] = [
   { id: 'received', label: t('viewMenu.sorts.received.label'), title: t('viewMenu.sorts.received.title') },
   { id: 'from', label: t('viewMenu.sorts.from.label'), title: t('viewMenu.sorts.from.title') },
@@ -35,6 +48,7 @@ import { openSettings } from './Settings';
 import { foldAllGroups } from '../lib/groupFolding';
 import { platform } from '../lib/platform';
 import { t } from '../locales';
+import { showToast } from './Toast';
 
 /** Collapse / expand all groups from a group's arrow. */
 const ALT_CLICK = t('viewMenu.altClick', { alt: platform === 'macos' ? '⌥' : 'Alt' });

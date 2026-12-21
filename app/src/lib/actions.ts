@@ -1,6 +1,8 @@
 import { createSignal } from 'solid-js';
-import { api, errorMessage, events, type Action, type ActionKind, type MessageSummary, type ThreadSummary } from '../api';
+import { api, errorMessage, events, type Action, type ActionKind, type ActionResult, type MessageSummary, type ThreadSummary } from '../api';
 import {
+  accountName,
+  accounts,
   folderById,
   noteReadChange,
   patchSelectedSummary,
@@ -151,11 +153,31 @@ export interface RunOpts {
   spread?: [number, number[]][];
 }
 
+/** `action` on messages viewed in `folderId`; a move to another account's folder goes there
+ *  whole first (#107, `moveToAccount`). */
+export function applyIn(action: Action, ids: number[], folderId: number): Promise<ActionResult> {
+  if (action.kind === 'move') {
+    const from = folderById(folderId)?.accountId;
+    const to = folderById(action.targetFolderId)?.accountId;
+    if (from != null && to != null && from !== to) return api.moveToAccount(ids, folderId, action.targetFolderId);
+  }
+  return api.applyAction(action, ids, folderId);
+}
+
+/** A folder moved to, as the toast names it: with its account's name when that's not
+ *  `fromAccountId` (#107). */
+export function moveTargetName(folderId: number, fromAccountId: number | undefined): string | undefined {
+  const f = folderById(folderId);
+  if (!f) return undefined;
+  const a = f.accountId !== fromAccountId ? accounts()?.find((x) => x.id === f.accountId) : undefined;
+  return a ? `${f.displayName} (${accountName(a)})` : f.displayName;
+}
+
 /** The action applied: in `o.folderId`, or with `o.spread` in each folder its messages are in
  *  (all at once: each can be undone only for a while after it's made). */
 async function applyAll(action: Action, o: RunOpts): Promise<{ opIds: number[]; changed: boolean; undoable: boolean }> {
   if (!o.spread) {
-    const r = await api.applyAction(action, o.ids, o.folderId);
+    const r = await applyIn(action, o.ids, o.folderId);
     return { opIds: r.opId != null ? [r.opId] : [], changed: r.opId != null, undoable: r.undoable };
   }
   const want = new Set(o.ids);
@@ -163,7 +185,7 @@ async function applyAll(action: Action, o: RunOpts): Promise<{ opIds: number[]; 
     .map(([f, ids]) => [f, ids.filter((id) => want.has(id))] as const)
     // (Moving: those already in the folder stay as they are.)
     .filter(([f, ids]) => ids.length > 0 && !(action.kind === 'move' && action.targetFolderId === f));
-  const rs = await Promise.all(groups.map(([f, ids]) => api.applyAction(action, ids, f)));
+  const rs = await Promise.all(groups.map(([f, ids]) => applyIn(action, ids, f)));
   const made = rs.filter((r) => r.opId != null);
   return { opIds: made.map((r) => r.opId!), changed: made.length > 0, undoable: made.length > 0 && made.every((r) => r.undoable) };
 }
@@ -229,7 +251,7 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
       return;
     }
     if (res.undoable) {
-      const target = action.kind === 'move' ? folderById(action.targetFolderId)?.displayName : undefined;
+      const target = action.kind === 'move' ? moveTargetName(action.targetFolderId, folderById(o.folderId)?.accountId) : undefined;
       const entry: UndoEntry = { opIds: res.opIds, prev, next, removed, nav, toastId: 0, items: many ? o.items : undefined };
       entry.toastId = showToast({
         kind: 'ok',
@@ -245,6 +267,34 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
     showToast({ kind: 'error', text: errorMessage(e) });
   } finally {
     settle();
+    setRunning((n) => n - 1);
+  }
+}
+
+/** Copy to a folder of another account (#107): nothing changes here (the rows stay where they
+ *  are), and the toast offers Undo while it waits. With `o.spread`, from each folder its
+ *  messages are in. */
+export async function runCopy(targetFolderId: number, o: Pick<RunOpts, 'ids' | 'folderId' | 'spread'>): Promise<void> {
+  if (o.ids.length === 0) return;
+  const want = new Set(o.ids);
+  const groups: [number, number[]][] = o.spread ? o.spread.map(([f, ids]) => [f, ids.filter((id) => want.has(id))]) : [[o.folderId, o.ids]];
+  setRunning((n) => n + 1);
+  try {
+    const rs = await Promise.all(groups.filter(([, ids]) => ids.length).map(([f, ids]) => api.copyToAccount(ids, f, targetFolderId)));
+    const opIds = rs.flatMap((r) => (r.opId != null ? [r.opId] : []));
+    if (!opIds.length) return;
+    const entry: UndoEntry = { opIds, prev: null, next: null, removed: null, nav: undefined, toastId: 0 };
+    const folder = moveTargetName(targetFolderId, folderById(o.folderId)?.accountId) ?? t('actions.done.folder');
+    entry.toastId = showToast({
+      kind: 'ok',
+      text: t('actions.done.copied', { count: o.ids.length, folder }),
+      action: { label: t('common.undo'), run: () => void undo(entry) },
+      ms: UNDO_WINDOW_MS,
+    });
+    lastUndo = entry;
+  } catch (e) {
+    showToast({ kind: 'error', text: errorMessage(e) });
+  } finally {
     setRunning((n) => n - 1);
   }
 }
@@ -346,6 +396,7 @@ export type BarCommand =
   | 'archive'
   | 'delete'
   | 'move'
+  | 'copy'
   | 'spam'
   | 'unread'
   | 'star'

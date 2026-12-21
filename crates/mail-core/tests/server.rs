@@ -180,6 +180,11 @@ async fn app(s: &Servers, user: &str) -> App {
 
 /// `app`, downloading bodies in the background or only when a message is opened.
 async fn app_with(s: &Servers, user: &str, download_bodies: bool) -> App {
+    app_polling(s, user, download_bodies, Duration::from_secs(600)).await
+}
+
+/// `app_with`, asking the Inbox every `inbox_poll` where the server has no IDLE.
+async fn app_polling(s: &Servers, user: &str, download_bodies: bool, inbox_poll: Duration) -> App {
     let dir = std::env::temp_dir().join(format!("mail-server-test-{}", user.split('@').next().unwrap()));
     let _ = std::fs::remove_dir_all(&dir);
     // Small header chunks, so a modest mailbox already takes several; one body worker; the
@@ -188,7 +193,7 @@ async fn app_with(s: &Servers, user: &str, download_bodies: bool) -> App {
         &dir,
         Secrets::memory(),
         Arc::new(mail_core::sync::chunked::ChunkedNewestFirst::new(40)),
-        SyncOptions { body_workers: 1, download_bodies, refresh_interval: Duration::from_secs(600) },
+        SyncOptions { body_workers: 1, download_bodies, refresh_interval: Duration::from_secs(600), inbox_poll },
     )
     .expect("opening the store");
     let account = core
@@ -457,6 +462,297 @@ async fn a_move_the_server_made_but_refused_is_done_not_put_back() {
     assert_eq!(a.subjects(FolderRole::Trash), ["Delete me"]);
 }
 
+/// A second account in the same app, on the test server.
+async fn add_user(a: &App, s: &Servers, user: &str) -> Account {
+    let account = a
+        .core
+        .add_account(NewAccount {
+            email: user.into(),
+            password: PASSWORD.into(),
+            display_name: None,
+            imap_host: Some(s.imap.0.clone()),
+            imap_port: Some(s.imap.1),
+            smtp_host: None,
+            smtp_port: None,
+        })
+        .await
+        .expect("adding the second account");
+    until("its folder list", 20, || a.core.folders(account.id).map(|f| f.iter().any(|f| f.role == Some(FolderRole::Inbox))).unwrap_or(false)).await;
+    account
+}
+
+/// Moved to another account (#107): there whole, with its flags and date, and then out of its
+/// own account's Inbox (to its Trash). A different message there with the same Message-ID (a
+/// mailing list's copy, with its footer) doesn't count as it: it's still added.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_moved_to_another_account_arrives_whole_then_leaves_its_own() {
+    let Some(s) = servers() else { return };
+    let (user, archive) = (new_user("xfer-from"), new_user("xfer-to"));
+    let mut other = other_client(&s, &user).await;
+    let mut there = other_client(&s, &archive).await;
+    let keep = raw_message("Jane Doe <jane@example.test>", &user, "Keep me", 3);
+    append(&mut other, "INBOX", &keep, Some("(\\Seen \\Flagged)")).await;
+    let have = raw_message("Jane Doe <jane@example.test>", &user, "Have it", 4);
+    append(&mut other, "INBOX", &have, None).await;
+    append(&mut there, "INBOX", &format!("{have}-- \r\nThe list's footer\r\n"), None).await;
+    // Even one of the same size: only a transfer tried before looks.
+    let twin = raw_message("Jane Doe <jane@example.test>", &user, "Twin", 5);
+    append(&mut other, "INBOX", &twin, None).await;
+    append(&mut there, "INBOX", &twin.replace("Body of", "Text of"), None).await;
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    let b = add_user(&a, &s, &archive).await;
+    until("the messages", 30, || a.messages(FolderRole::Inbox).len() == 3).await;
+    let target = a.core.folders(b.id).unwrap().into_iter().find(|f| f.role == Some(FolderRole::Inbox)).unwrap();
+    let ids: Vec<i64> = a.messages(FolderRole::Inbox).iter().map(|m| m.id).collect();
+    a.core.move_to_account(&ids, a.folder(FolderRole::Inbox).id, target.id).await.expect("moving");
+    assert!(a.messages(FolderRole::Inbox).is_empty(), "gone from here at once");
+    let end = Instant::now() + Duration::from_secs(30);
+    while !on_server(&mut other, "INBOX", "Keep me").await.is_empty() || on_server(&mut other, "Trash", "Keep me").await.is_empty() {
+        assert!(Instant::now() < end, "never left its own account's Inbox for its Trash");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let uids = on_server(&mut there, "INBOX", "Keep me").await;
+    assert_eq!(uids.len(), 1, "added to the other account");
+    let fetched: Vec<_> = there.session.uid_fetch(uids[0].to_string(), "(BODY.PEEK[] INTERNALDATE)").await.unwrap().try_collect().await.unwrap();
+    assert_eq!(fetched[0].body().map(|b| String::from_utf8_lossy(b).into_owned()).as_deref(), Some(keep.as_str()), "whole");
+    assert_eq!(fetched[0].internal_date().map(|d| d.timestamp()), Some(1_767_520_800), "its own date (4 Jan 2026 10:00)");
+    let flags = flags_on_server(&mut there, "INBOX", uids[0]).await;
+    assert!(flags.iter().any(|f| f.contains("Seen")) && flags.iter().any(|f| f.contains("Flagged")), "{flags:?}");
+    assert_eq!(on_server(&mut there, "INBOX", "Have it").await.len(), 2, "added beside the list's copy");
+    assert_eq!(on_server(&mut there, "INBOX", "Twin").await.len(), 2, "added beside the other one of its size");
+    assert!(on_server(&mut other, "INBOX", "Have it").await.is_empty());
+    // The other account shows it, synced after it went there.
+    until("the other account's Inbox", 30, || {
+        a.core.list_messages(target.id, 0, 100).map(|p| p.messages.iter().any(|m| m.subject == "Keep me")).unwrap_or(false)
+    })
+    .await;
+}
+
+/// A transfer tried before (#107: its APPEND may have got there without that being recorded)
+/// looks first, and isn't added again when the same message is there: the same Message-ID and
+/// size. One with that Message-ID and another size is a different message: still added. One not
+/// tried before doesn't look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_tried_before_adds_no_second_copy_of_the_same_message() {
+    let Some(s) = servers() else { return };
+    let user = new_user("xfer-again");
+    let mut there = other_client(&s, &user).await;
+    let m = raw_message("Jane Doe <jane@example.test>", &user, "Again", 6);
+    append(&mut there, "INBOX", &m, None).await;
+    let id = Some("6.Again@example.test");
+    there.add_whole("INBOX", m.as_bytes(), "()", 0, id).await.expect("adding");
+    assert_eq!(on_server(&mut there, "INBOX", "Again").await.len(), 1, "there already");
+    let footer = format!("{m}-- \r\nThe list's footer\r\n");
+    there.add_whole("INBOX", footer.as_bytes(), "()", 0, id).await.expect("adding");
+    assert_eq!(on_server(&mut there, "INBOX", "Again").await.len(), 2, "another size: another message");
+    there.add_whole("INBOX", m.as_bytes(), "()", 0, None).await.expect("adding");
+    assert_eq!(on_server(&mut there, "INBOX", "Again").await.len(), 3, "not tried before: added");
+}
+
+/// The other account refused it (its folder was deleted meanwhile): nothing taken out here,
+/// and the user is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_other_account_refuses_stays_where_it_was() {
+    let Some(s) = servers() else { return };
+    let (user, archive) = (new_user("xfer-no-from"), new_user("xfer-no-to"));
+    let mut other = other_client(&s, &user).await;
+    let mut there = other_client(&s, &archive).await;
+    there.session.create("Old mail").await.expect("CREATE");
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "Stay", 2), None).await;
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    let b = add_user(&a, &s, &archive).await;
+    until("the message", 30, || a.messages(FolderRole::Inbox).len() == 1).await;
+    let target = a.core.folders(b.id).unwrap().into_iter().find(|f| f.raw_name == "Old mail").expect("the folder listed");
+    there.session.delete("Old mail").await.expect("DELETE");
+    let mut events = a.core.subscribe();
+    let id = a.messages(FolderRole::Inbox)[0].id;
+    a.core.move_to_account(&[id], a.folder(FolderRole::Inbox).id, target.id).await.expect("moving");
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(CoreEvent::ActionFailed { message, .. }) = events.try_recv() {
+            assert!(message.contains("undone"), "{message}");
+            break;
+        }
+        assert!(Instant::now() < end, "never told");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    until("put back", 10, || a.subjects(FolderRole::Inbox) == ["Stay"]).await;
+    assert_eq!(on_server(&mut other, "INBOX", "Stay").await.len(), 1, "still there on the server");
+    assert!(on_server(&mut other, "Trash", "Stay").await.is_empty());
+}
+
+/// The account it was going to was removed before the move went: undone at once (not tried
+/// again for minutes as if that account hadn't started yet), the message back where it was;
+/// a copy, said as one that didn't go through.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_to_an_account_removed_meanwhile_is_undone_at_once() {
+    let Some(s) = servers() else { return };
+    let (user, archive) = (new_user("xfer-gone-from"), new_user("xfer-gone-to"));
+    let mut other = other_client(&s, &user).await;
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "Kept", 2), None).await;
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    let b = add_user(&a, &s, &archive).await;
+    until("the message", 30, || a.messages(FolderRole::Inbox).len() == 1).await;
+    let target = a.core.folders(b.id).unwrap().into_iter().find(|f| f.role == Some(FolderRole::Inbox)).unwrap();
+    let mut events = a.core.subscribe();
+    let id = a.messages(FolderRole::Inbox)[0].id;
+    a.core.move_to_account(&[id], a.folder(FolderRole::Inbox).id, target.id).await.expect("moving");
+    a.core.remove_account(b.id).expect("removing");
+    let told = |events: &mut tokio::sync::broadcast::Receiver<CoreEvent>| {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut events = events.resubscribe();
+        async move {
+            loop {
+                if let Ok(CoreEvent::ActionFailed { message, .. }) = events.try_recv() {
+                    return message;
+                }
+                assert!(Instant::now() < end, "not refused at once");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    assert_eq!(told(&mut events).await, "The server didn't accept the change, so it was undone: The account it was going to has been removed.");
+    until("put back", 10, || a.subjects(FolderRole::Inbox) == ["Kept"]).await;
+    assert_eq!(on_server(&mut other, "INBOX", "Kept").await.len(), 1, "still there on the server");
+    // A copy: said as one that didn't go through.
+    let c = add_user(&a, &s, &new_user("xfer-gone-copy")).await;
+    let target = a.core.folders(c.id).unwrap().into_iter().find(|f| f.role == Some(FolderRole::Inbox)).unwrap();
+    let mut events = a.core.subscribe();
+    a.core.copy_to_account(&[id], a.folder(FolderRole::Inbox).id, target.id).await.expect("copying");
+    a.core.remove_account(c.id).expect("removing");
+    assert_eq!(told(&mut events).await, "The copy didn't go through, so nothing was added: The account it was going to has been removed.");
+    assert_eq!(a.subjects(FolderRole::Inbox), ["Kept"]);
+}
+
+/// Copied to another account (#107): there whole, and still in its own account's Inbox on the
+/// server, not in its Trash.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_copied_to_another_account_stays_in_its_own() {
+    let Some(s) = servers() else { return };
+    let (user, archive) = (new_user("copy-from"), new_user("copy-to"));
+    let mut other = other_client(&s, &user).await;
+    let mut there = other_client(&s, &archive).await;
+    let keep = raw_message("Jane Doe <jane@example.test>", &user, "Both", 5);
+    append(&mut other, "INBOX", &keep, Some("(\\Seen)")).await;
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    let b = add_user(&a, &s, &archive).await;
+    until("the message", 30, || a.messages(FolderRole::Inbox).len() == 1).await;
+    let target = a.core.folders(b.id).unwrap().into_iter().find(|f| f.role == Some(FolderRole::Inbox)).unwrap();
+    let id = a.messages(FolderRole::Inbox)[0].id;
+    a.core.copy_to_account(&[id], a.folder(FolderRole::Inbox).id, target.id).await.expect("copying");
+    let end = Instant::now() + Duration::from_secs(30);
+    while on_server(&mut there, "INBOX", "Both").await.is_empty() {
+        assert!(Instant::now() < end, "never got to the other account");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let uid = on_server(&mut there, "INBOX", "Both").await[0];
+    let fetched: Vec<_> = there.session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await.unwrap().try_collect().await.unwrap();
+    assert_eq!(fetched[0].body().map(|b| String::from_utf8_lossy(b).into_owned()).as_deref(), Some(keep.as_str()), "whole");
+    // The queue's done with it: the original stays.
+    until("the other account's Inbox", 30, || a.core.list_messages(target.id, 0, 100).map(|p| p.messages.iter().any(|m| m.subject == "Both")).unwrap_or(false)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(on_server(&mut other, "INBOX", "Both").await.len(), 1, "still in its own Inbox");
+    assert!(on_server(&mut other, "Trash", "Both").await.is_empty(), "not in its Trash");
+    assert_eq!(a.subjects(FolderRole::Inbox), ["Both"]);
+}
+
+/// A copy the other account refuses (its folder deleted meanwhile, #107): said as a copy that
+/// didn't go through, not as a change undone; the message stays where it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_the_other_account_refuses_says_nothing_was_added() {
+    let Some(s) = servers() else { return };
+    let (user, archive) = (new_user("copy-no-from"), new_user("copy-no-to"));
+    let mut other = other_client(&s, &user).await;
+    let mut there = other_client(&s, &archive).await;
+    there.session.create("Old mail").await.expect("CREATE");
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "Kept", 2), None).await;
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    let b = add_user(&a, &s, &archive).await;
+    until("the message", 30, || a.messages(FolderRole::Inbox).len() == 1).await;
+    let target = a.core.folders(b.id).unwrap().into_iter().find(|f| f.raw_name == "Old mail").expect("the folder listed");
+    there.session.delete("Old mail").await.expect("DELETE");
+    let mut events = a.core.subscribe();
+    let id = a.messages(FolderRole::Inbox)[0].id;
+    a.core.copy_to_account(&[id], a.folder(FolderRole::Inbox).id, target.id).await.expect("copying");
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(CoreEvent::ActionFailed { message, .. }) = events.try_recv() {
+            assert!(message.starts_with("The copy didn't go through, so nothing was added"), "{message}");
+            break;
+        }
+        assert!(Instant::now() < end, "never told");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(a.subjects(FolderRole::Inbox), ["Kept"]);
+    assert_eq!(on_server(&mut other, "INBOX", "Kept").await.len(), 1, "still there on the server");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_messages_deleted_at_once_all_reach_the_server() {
+    let Some(s) = servers() else { return };
+    let user = new_user("move-many");
+    let mut other = other_client(&s, &user).await;
+    for n in 1..=3 {
+        append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, &format!("Many {n}"), n), None).await;
+    }
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    until("the messages", 30, || a.messages(FolderRole::Inbox).len() == 3).await;
+    let ids: Vec<i64> = a.messages(FolderRole::Inbox).iter().map(|m| m.id).collect();
+    a.core.apply_action(Action::Trash, &ids, a.folder(FolderRole::Inbox).id).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let mut there = 0;
+        for n in 1..=3 {
+            there += usize::from(!on_server(&mut other, "Trash", &format!("Many {n}")).await.is_empty());
+        }
+        if there == 3 {
+            break;
+        }
+        assert!(Instant::now() < end, "not every message reached the Trash on the server");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    until("the Trash synced", 30, || a.messages(FolderRole::Trash).len() == 3).await;
+    assert!(a.messages(FolderRole::Inbox).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_of_many_the_server_made_but_refused_is_done_not_put_back() {
+    let Some(mut s) = servers() else { return };
+    let user = new_user("move-many-no");
+    let mut other = other_client(&s, &user).await;
+    for n in 1..=2 {
+        append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, &format!("Gone {n}"), n), None).await;
+    }
+    let relay = DroppingRelay::start(s.imap.clone()).await;
+    relay.refuse_moves();
+    s.imap = (s.imap.0.clone(), relay.port);
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    until("the messages", 30, || a.messages(FolderRole::Inbox).len() == 2).await;
+    let ids: Vec<i64> = a.messages(FolderRole::Inbox).iter().map(|m| m.id).collect();
+    let mut events = a.core.subscribe();
+    a.core.apply_action(Action::Trash, &ids, a.folder(FolderRole::Inbox).id).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while on_server(&mut other, "Trash", "Gone 1").await.is_empty() || on_server(&mut other, "Trash", "Gone 2").await.is_empty() {
+        assert!(Instant::now() < end, "the move never reached the server");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        assert!(a.messages(FolderRole::Inbox).is_empty(), "put back in the Inbox");
+        while let Ok(e) = events.try_recv() {
+            assert!(!matches!(e, CoreEvent::ActionFailed { .. }), "said to have failed: {e:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_made_after_the_connection_went_quiet_goes_on_a_new_one() {
     let Some(mut s) = servers() else { return };
@@ -722,6 +1018,7 @@ async fn sent_mail_goes_out_and_into_sent_once() {
             attachments: vec![],
             replying_to: None,
             reaction: None,
+            edit: false,
             forwarding: None,
             forward_attachments: vec![],
             forward_messages: vec![],
@@ -781,6 +1078,7 @@ async fn a_server_draft_opened_here_and_changed_goes_to_trash() {
         attachments: vec![],
         replying_to: None,
         reaction: None,
+        edit: false,
         forwarding: None,
         forward_attachments: vec![],
         forward_messages: vec![],
@@ -843,6 +1141,7 @@ async fn deleting_a_draft_that_replaced_a_server_draft_leaves_that_in_trash() {
         attachments: vec![],
         replying_to: None,
         reaction: None,
+        edit: false,
         forwarding: None,
         forward_attachments: vec![],
         forward_messages: vec![],
@@ -1213,6 +1512,26 @@ async fn reading_a_large_folder_keeps_only_what_it_needs() {
     let (mb, headers) = memory_peak(c.fetch_headers_seq("1:5000")).await;
     assert_eq!(headers.unwrap().len(), 5_000);
     assert!(mb < 8.0, "{mb:.1} MB at once for the headers");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_idle_new_mail_in_the_inbox_comes_by_its_own_poll_between_passes() {
+    let Some(mut s) = servers() else { return };
+    let user = new_user("no-idle");
+    let mut other = other_client(&s, &user).await;
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "Before", 1), None).await;
+    // A server that can't tell of new mail (as Microsoft Graph can't): no IDLE.
+    let relay = DroppingRelay::start(s.imap.clone()).await;
+    relay.rewrite(" IDLE", "");
+    s.imap = (s.imap.0.clone(), relay.port);
+    let a = app_polling(&s, &user, true, Duration::from_secs(2)).await;
+    folders_listed(&a).await;
+    until("the first message", 30, || a.subjects(FolderRole::Inbox) == ["Before"]).await;
+    // Past the first pass (its count check would find it).
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    // The next pass is ten minutes away: the Inbox's own poll brings it.
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "After", 2), None).await;
+    until("new mail by the Inbox's poll", 15, || a.subjects(FolderRole::Inbox).first().map(String::as_str) == Some("After")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
