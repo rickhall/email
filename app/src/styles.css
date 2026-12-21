@@ -9599,8 +9599,9 @@ body.dragging-message iframe {
   margin: 8px 0 0;
 }
 
-/* Settings › Keyboard and trackpad: its two tabs over the page (which keeps its own scroll and foot) */
-.st-input {
+/* Settings › Keyboard and trackpad: its two tabs over the page (which keeps its own scroll and
+   foot). Not `.st-input`: that's Settings' text fields. */
+.st-input-page {
   flex: 1;
   align-self: stretch;
   width: 100%;

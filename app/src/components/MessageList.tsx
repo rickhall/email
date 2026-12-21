@@ -1381,9 +1381,10 @@ export function MessageList(props: {
   // an icon, and what it does is decided when they let go: it acts if it has been taken far
   // enough, or its speed would have taken it that far (as in Mail and Outlook). What each way does is Settings › Keyboard and trackpad.
 
-  /** The row being swiped (the one the gesture began on), the gesture, the row's width, and
-   *  whether its action is under way (the row is on its way off). */
-  let swiping: { el: HTMLElement; i: number; g: Swipe; width: number; busy?: boolean } | null = null;
+  /** The row being swiped (the one the gesture began on: its element, and the message or
+   *  conversation it showed then), the gesture, the row's width, and whether its action is
+   *  under way (the row is on its way off). */
+  let swiping: { el: HTMLElement; id: number; g: Swipe; width: number; busy?: boolean } | null = null;
   let swipeTimer: ReturnType<typeof setTimeout> | undefined;
   /** The bar behind the swiped row: which row, which way, and what it says. */
   const [swipeBar, setSwipeBar] = createSignal<{ id: number; side: 'left' | 'right'; kind: SwipeAction; icon: SwipeIcon; label: string } | null>(null);
@@ -1465,7 +1466,9 @@ export function MessageList(props: {
   function swipeCommit(w: NonNullable<typeof swiping>, side: 'left' | 'right', action: SwipeAction, id: number) {
     w.g = { ...w.g, done: true };
     w.busy = true;
-    if (action !== 'trash' && action !== 'archive') {
+    // Search results keep a message deleted or archived (`runAction`), so there it slides back
+    // as for the actions that keep the row, rather than fly off and come back.
+    if ((action !== 'trash' && action !== 'archive') || search) {
       swipeRelease(w);
       void swipeAct(id, action);
       return;
@@ -1485,6 +1488,10 @@ export function MessageList(props: {
         // anything is painted), not when the core has answered, or the list would show a row
         // out of place meanwhile.
         const letGo = () => {
+          // Only once the row has gone: its element shows another message, or none. A sender's
+          // picture loading or a page of rows arriving changes the list too, and letting go
+          // then would drop the rows below back down and up again.
+          if (w.el.isConnected && w.el.dataset.id === String(id) && model.indexOfId(id) >= 0) return;
           seen.disconnect();
           held.forEach((a) => a.cancel());
           swipeClear(w);
@@ -1526,11 +1533,19 @@ export function MessageList(props: {
   let liftSeen = false;
   let liftNative = false;
   const lifting = () => liftSeen || liftNative;
+  /** The message or conversation the swipe began on, if its row still shows it: mail arriving
+   *  above (while a swipe is held, up to 4 s on a Mac) moves the rows, and the swipe is then
+   *  dropped rather than acting on whatever is in that place now. */
+  function swipedItem(w: NonNullable<typeof swiping>): Item | undefined {
+    if (w.el.dataset.id !== String(w.id)) return undefined;
+    const i = model.indexOfId(w.id);
+    return i >= 0 ? model.row(i) : undefined;
+  }
   /** They let go: what the swipe does, or the row slides back. */
   function swipeDecide(w: NonNullable<typeof swiping>) {
     const side = swipeSide(w.g);
     const action = side ? actionFor(side) : 'none';
-    const it = model.row(w.i);
+    const it = swipedItem(w);
     if (w.g.done || !side || action === 'none' || !it || !swipeActsOnLift(w.g, w.width)) {
       w.g = { ...w.g, done: true };
       if (!w.busy) swipeRelease(w);
@@ -1541,19 +1556,21 @@ export function MessageList(props: {
   function onLift() {
     const w = swiping;
     if (!w || w.g.axis !== 'x' || w.g.done || w.busy) return;
-    // (The last events may still be on their way to the page.)
-    setTimeout(() => {
-      if (swiping === w && !w.g.done && !w.busy) swipeDecide(w);
-    }, 60);
+    // Decided from where it was when they lifted: what comes after is the momentum, which would
+    // count the flick twice (in how far, and in how fast), so a swipe stopped short could act.
+    swipeDecide(w);
   }
-  /** The row under the pointer, if any: where a gesture begins. */
-  function swipeRowAt(e: WheelEvent): { el: HTMLElement; i: number } | null {
+  /** The row under the pointer, if any, and what it shows: where a gesture begins. */
+  function swipeRowAt(e: WheelEvent): { el: HTMLElement; id: number } | null {
     const el = e.target instanceof Element ? (e.target.closest('.row') as HTMLElement | null) : null;
-    const i = el ? Number(el.id.slice(el.id.lastIndexOf('-') + 1)) : -1;
-    return el && i >= 0 ? { el, i } : null;
+    const id = el?.dataset.id ? Number(el.dataset.id) : NaN;
+    return el && Number.isFinite(id) ? { el, id } : null;
   }
   function onWheel(e: WheelEvent) {
     if (!swipeOn() || e.ctrlKey || e.defaultPrevented || mainView() !== 'mail' || !!search !== searchActive()) return;
+    // A mouse's wheel isn't a swipe: Shift+wheel and a tilt wheel scroll sideways too, and a
+    // wheel that goes by lines or pages (`deltaMode` 1 or 2) is a mouse's; touchpads send pixels.
+    if (e.shiftKey || e.deltaMode !== 0) return;
     if (document.querySelector('.modal-backdrop')) return;
     // A gesture begins on the row under the pointer, and stays on it; one that begins over no
     // row (a group's header, the empty list) isn't a swipe.
@@ -1591,8 +1608,14 @@ export function MessageList(props: {
     if (w.g.done) return;
     const side = swipeSide(w.g);
     const action = side ? actionFor(side) : 'none';
-    const it = model.row(w.i);
-    if (!side || action === 'none' || !it) return;
+    const it = swipedItem(w);
+    if (!it) {
+      // Its row shows another message now: the swipe is over, the row back in its place.
+      w.g = { ...w.g, done: true };
+      swipeRelease(w);
+      return;
+    }
+    if (!side || action === 'none') return;
     if (w.el.dataset.swipe !== side || w.el.dataset.swipeKind !== action) {
       const says = swipeSays(action, it);
       w.el.dataset.swipe = side;

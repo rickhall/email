@@ -206,9 +206,12 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
   const inSearch = searchActive();
   // The list holds back pages read before the core has the change.
   const settle = removing && (many ? !inSearch : o.advance && !inSearch) ? (nav?.hold() ?? (() => {})) : () => {};
+  // The rows picked before (with `keepOpen` they stay picked, but for those this takes away),
+  // picked again if it fails or changes nothing.
+  const pickedBefore = [...picked()];
   if (many) {
     if (!inSearch) nav?.removeMany(o.items!, o.keepOpen);
-    setPicked(o.keepOpen ? [...picked()].filter((id) => !o.items!.includes(id)) : []);
+    setPicked(o.keepOpen ? pickedBefore.filter((id) => !o.items!.includes(id)) : []);
   } else if (removing && o.advance) {
     // Own action: open the next older item right away (the "left this folder → blank pane"
     // rule is for changes made elsewhere).
@@ -220,7 +223,7 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
   const putBack = () => {
     if (many) {
       nav?.refresh();
-      setPicked(o.items!);
+      setPicked(o.keepOpen ? pickedBefore : o.items!);
       return;
     }
     if (!prev) return;

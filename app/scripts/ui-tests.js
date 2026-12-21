@@ -9515,6 +9515,31 @@ describe('answering inline', () => {
 
 
 describe('swiping a row sideways', () => {
+  /** The app with swiping on: it's on by default only on a Mac (see the test of that). */
+  async function openOn(o = {}) {
+    const app = await open(o);
+    await app.page.evaluate(() => localStorage.setItem('ui.swipeOn', 'true'));
+    await app.page.reload();
+    await app.page.waitForSelector('.folder-layer .row');
+    await app.page.waitForTimeout(300);
+    return app;
+  }
+
+  test('on by default on a Mac only, where the fingers lifting is known; elsewhere Settings turns it on', async () => {
+    for (const [platform, on] of [['macos', true], ['linux', false], ['windows', false]]) {
+      const { page, errors, close } = await open({ threaded: false, platform });
+      try {
+        const { row, id } = await aRow(page);
+        await swipe(page, row, 400);
+        await page.waitForTimeout(400);
+        assert.equal(await page.locator(`.folder-layer .row[data-id="${id}"]`).count(), on ? 0 : 1, `${platform}: ${on ? 'swiped away' : 'not swiped'}`);
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    }
+  });
+
   /** Two fingers (a trackpad) or one on a Magic Mouse: a run of horizontal wheel events over the
    *  row, as many pixels as `total` (a negative number is the other way). */
   async function swipe(page, row, total, { dy = 0, gap = 16, n = 8 } = {}) {
@@ -9536,7 +9561,7 @@ describe('swiping a row sideways', () => {
     const mode = threaded ? 'conversations' : 'messages';
 
     test(`left deletes the row swiped, and the open message stays open (${mode})`, async () => {
-      const { page, errors, close } = await open({ threaded });
+      const { page, errors, close } = await openOn({ threaded });
       try {
         await page.locator('.folder-layer .row').first().click();
         const open_ = (await selected(page).textContent()).trim();
@@ -9555,7 +9580,7 @@ describe('swiping a row sideways', () => {
     });
 
     test(`right marks read or unread, and back again (${mode})`, async () => {
-      const { page, errors, close } = await open({ threaded });
+      const { page, errors, close } = await openOn({ threaded });
       try {
         await page.locator('.folder-layer .row').first().click();
         const { row, id } = await aRow(page);
@@ -9575,7 +9600,7 @@ describe('swiping a row sideways', () => {
   }
 
   test('a swipe that falls short, or goes up and down, does nothing; the row slides back', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       const { row, id } = await aRow(page);
       // Not half way across the row.
@@ -9595,7 +9620,7 @@ describe('swiping a row sideways', () => {
   });
 
   test('a deleted row leaves and the rows below slide up over its place, none jumping', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       await page.locator('.folder-layer .row').first().click();
       const { row, id } = await aRow(page);
@@ -9646,7 +9671,7 @@ describe('swiping a row sideways', () => {
   });
 
   test('the row follows the swipe over a strip that names the action', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       const { row, id } = await aRow(page);
       const box = await row.boundingBox();
@@ -9674,7 +9699,7 @@ describe('swiping a row sideways', () => {
   const field = (page, label) => page.locator('.st-field', { has: page.locator('.st-field-label', { hasText: new RegExp(`^${label}$`) }) });
 
   test('Settings › Keyboard and trackpad › Trackpad chooses what each way does', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       await trackpadTab(page);
       assert.equal(await page.evaluate(() => localStorage.getItem('ui.swipeLeft')), null, 'delete and read to begin with');
@@ -9701,7 +9726,7 @@ describe('swiping a row sideways', () => {
   });
 
   test('the keyboard shortcuts are still the first tab', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       await page.keyboard.press('ControlOrMeta+,');
       await page.locator('.st-nav-item', { hasText: 'Keyboard and trackpad' }).click();
@@ -9716,7 +9741,7 @@ describe('swiping a row sideways', () => {
   });
 
   test('swiping can be turned off altogether', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       await trackpadTab(page);
       await page.getByLabel('Swipe a message in the list to act on it').uncheck();
@@ -9734,8 +9759,115 @@ describe('swiping a row sideways', () => {
     }
   });
 
+  test('a mouse doesn’t swipe: Shift+wheel, or a wheel that goes by lines', async () => {
+    const { page, errors, close } = await openOn({ threaded: false });
+    try {
+      const { row, id } = await aRow(page);
+      await page.keyboard.down('Shift');
+      await swipe(page, row, 400);
+      await page.keyboard.up('Shift');
+      await row.evaluate(async (el) => {
+        for (let i = 0; i < 8; i++) {
+          el.dispatchEvent(new WheelEvent('wheel', { deltaX: 3, deltaMode: 1, bubbles: true, cancelable: true }));
+          await new Promise((r) => setTimeout(r, 16));
+        }
+      });
+      await page.waitForTimeout(400);
+      assert.equal(await page.locator(`.folder-layer .row[data-id="${id}"]`).count(), 1);
+      assert.equal(await row.evaluate((el) => el.hasAttribute('data-swipe')), false, 'the row doesn’t move');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('the rows below a swiped-away row stay where they rose to while the list changes in other ways', async () => {
+    const { page, errors, close } = await openOn({ threaded: false, init: () => localStorage.setItem('mock.selectionDelay', '1500') });
+    try {
+      const { row, id } = await aRow(page);
+      const below = await page.locator('.folder-layer .row').nth(4).getAttribute('data-id');
+      await swipe(page, row, 400);
+      // Slid off, the gap closed, the core not done yet: something else changes in the list.
+      await page.waitForTimeout(700);
+      const held = () => page.evaluate((b) => document.querySelector(`.folder-layer .row[data-id="${b}"]`)?.getAnimations().length ?? 0, below);
+      assert.ok((await held()) > 0, 'the row below is held where it rose to');
+      await page.evaluate(() => {
+        const list = document.querySelector('.folder-layer .row').parentElement;
+        list.appendChild(document.createElement('span')).remove();
+      });
+      await page.waitForTimeout(50);
+      assert.ok((await held()) > 0, 'still held');
+      await page.locator(`.folder-layer .row[data-id="${id}"]`).waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('in search results, a row swiped to delete slides back (results keep it), not off and back', async () => {
+    const { page, errors, close } = await openOn({ threaded: false });
+    try {
+      await page.fill('.search-field input', 'the');
+      await page.waitForSelector('.search-layer .row');
+      await page.waitForTimeout(300);
+      const row = page.locator('.search-layer .row').nth(1);
+      await page.evaluate(() => {
+        window.__left = false;
+        new MutationObserver(() => {
+          if (document.querySelector('.search-layer .row[data-leaving]')) window.__left = true;
+        }).observe(document.querySelector('.search-layer'), { subtree: true, attributes: true, attributeFilter: ['data-leaving'] });
+      });
+      // Just past half way, the last step filling the bar (more after it, across a pause, would
+      // be a swipe of its own on the row then under the pointer).
+      await swipe(page, row, (await row.boundingBox()).width * 0.55);
+      await page.waitForFunction(() => document.querySelector('.toast'));
+      await page.waitForTimeout(600);
+      // (Then the results are read again: in Trash it's no longer among them, as for any delete.)
+      assert.equal(await page.evaluate(() => window.__left), false, 'it never flew off');
+      assert.equal(await page.locator('.search-layer .row[data-swipe]').count(), 0, 'no row left swiped');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a swipe that changes nothing (Archive in All Mail) leaves the rows picked as they were', async () => {
+    const { page, errors, close } = await openOn({ threaded: false, init: () => localStorage.setItem('ui.swipeLeft', JSON.stringify('archive')) });
+    try {
+      await page.getByText('All Mail', { exact: true }).first().click();
+      await page.waitForSelector('.folder-layer .row');
+      const rows = page.locator('.folder-layer .row');
+      await rows.nth(0).click();
+      await rows.nth(1).click({ modifiers: ['ControlOrMeta'] });
+      const picked = () => page.locator('.folder-layer .row[aria-selected="true"]').evaluateAll((els) => els.map((e) => e.dataset.id).sort());
+      const before = await picked();
+      assert.equal(before.length, 2);
+      const { row, id } = await aRow(page, 4);
+      await swipe(page, row, 400);
+      await page.waitForTimeout(900);
+      assert.equal(await page.locator(`.folder-layer .row[data-id="${id}"]`).count(), 1, 'still here: archived already');
+      assert.deepEqual(await picked(), before, 'the same two picked');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('the Trackpad page leaves the rest of Settings’ text fields as they are', async () => {
+    const { page, errors, close } = await openOn({ threaded: false });
+    try {
+      await trackpadTab(page);
+      await page.locator('.st-nav-acct').first().click();
+      const nickname = page.locator('input.st-input[type="text"]').first();
+      assert.equal(await nickname.evaluate((el) => getComputedStyle(el).width), '210px');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('a swipe acts when the bar is full, half way across the row, and one that stops short does nothing', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       await trackpadTab(page);
       assert.equal(await page.locator('.st-range').count(), 0, 'no setting for it: it is as the apps people know do');
@@ -9758,7 +9890,7 @@ describe('swiping a row sideways', () => {
   // (Reverse the direction, on there to begin with).
   for (const platform of ['macos', 'windows', 'linux']) {
     test(`swiping works as on ${platform}: left is what the platform's wheel says, turned round where it differs`, async () => {
-      const { page, errors, close } = await open({ threaded: false, platform });
+      const { page, errors, close } = await openOn({ threaded: false, platform });
       try {
         await page.locator('.folder-layer .row').first().click();
         const { row, id } = await aRow(page);
@@ -9775,7 +9907,7 @@ describe('swiping a row sideways', () => {
   }
 
   test('Reverse the direction turns swipes round', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       await trackpadTab(page);
       await page.getByLabel('Reverse the direction of swipes').check();
@@ -9795,7 +9927,7 @@ describe('swiping a row sideways', () => {
   });
 
   test('the rows below one swiped away glide up to its place, not jump', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       const { row, id } = await aRow(page);
       const width = (await row.boundingBox()).width;
@@ -9814,7 +9946,7 @@ describe('swiping a row sideways', () => {
   });
 
   test('a swipe can be backed out of: going back before the bar is full does nothing', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       const { row, id } = await aRow(page);
       const width = (await row.boundingBox()).width;
@@ -9831,7 +9963,7 @@ describe('swiping a row sideways', () => {
   });
 
   test('a swipe left alone short of the bar full slides back, and does nothing', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       const { row, id } = await aRow(page);
       const width = (await row.boundingBox()).width;
@@ -9847,7 +9979,7 @@ describe('swiping a row sideways', () => {
   });
 
   test('stopping part way, fingers still down, and carrying on is the same swipe', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       const { row, id } = await aRow(page);
       const width = (await row.boundingBox()).width;
@@ -9873,7 +10005,7 @@ describe('swiping a row sideways', () => {
     const here = (page, id) => page.locator(`.folder-layer .row[data-id="${id}"]`);
 
     test('a swipe taken across acts when the fingers lift, not before', async () => {
-      const { page, errors, close } = await open({ threaded: false });
+      const { page, errors, close } = await openOn({ threaded: false });
       try {
         await liftMode(page);
         const { row, id } = await aRow(page);
@@ -9892,7 +10024,7 @@ describe('swiping a row sideways', () => {
     });
 
     test('lifted short of it, nothing happens and the row slides back; going back first does the same', async () => {
-      const { page, errors, close } = await open({ threaded: false });
+      const { page, errors, close } = await openOn({ threaded: false });
       try {
         await liftMode(page);
         const { row, id } = await aRow(page);
@@ -9913,7 +10045,7 @@ describe('swiping a row sideways', () => {
     });
 
     test('a quick flick acts after a short way; the same way dragged slowly does not', async () => {
-      const { page, errors, close } = await open({ threaded: false });
+      const { page, errors, close } = await openOn({ threaded: false });
       try {
         await liftMode(page);
         const { row, id } = await aRow(page);
@@ -9935,10 +10067,60 @@ describe('swiping a row sideways', () => {
         await close();
       }
     });
+
+    test('the momentum after the fingers lift doesn’t count: a swipe stopped short stays short', async () => {
+      const { page, errors, close } = await openOn({ threaded: false });
+      try {
+        await liftMode(page);
+        const { row, id } = await aRow(page);
+        const width = (await row.boundingBox()).width;
+        await swipe(page, row, width * 0.35, { n: 6, gap: 60 });
+        // Lifted, and right after it the momentum's quick steps, as a Mac sends them.
+        await row.evaluate(async (el, step) => {
+          window.dispatchEvent(new Event('mock-scroll-lift'));
+          await new Promise((r) => setTimeout(r, 10));
+          for (let i = 0; i < 5; i++) {
+            el.dispatchEvent(new WheelEvent('wheel', { deltaX: step, bubbles: true, cancelable: true }));
+            await new Promise((r) => setTimeout(r, 8));
+          }
+        }, width * 0.06);
+        await page.waitForTimeout(600);
+        assert.equal(await here(page, id).count(), 1, 'not deleted');
+        assert.equal(await page.locator('.toast').count(), 0);
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    });
+
+    test('rows moving under a swipe held still (mail above going or coming) drop it: lifting acts on nothing', async () => {
+      const { page, errors, close } = await openOn({ threaded: false });
+      try {
+        await liftMode(page);
+        const rows = page.locator('.folder-layer .row');
+        await rows.first().click();
+        const ids = await rows.evaluateAll((els) => els.slice(0, 8).map((el) => el.getAttribute('data-id')));
+        const { row, id } = await aRow(page);
+        const width = (await row.boundingBox()).width;
+        await swipe(page, row, width * 0.7, { n: 8, gap: 20 });
+        await page.waitForFunction((i) => document.querySelector(`.folder-layer .row[data-id="${i}"]`)?.hasAttribute('data-swipe-armed'), id);
+        // The open message, at the top, deleted from the keyboard (# in the default keys): the
+        // rows below move up one.
+        await page.keyboard.press('#');
+        await here(page, ids[0]).waitFor({ state: 'detached' });
+        await lift(page);
+        await page.waitForTimeout(600);
+        for (const other of ids.slice(1)) assert.equal(await here(page, other).count(), 1, `${other} is still there`);
+        assert.equal(await page.locator('.folder-layer .row[data-swipe]').count(), 0, 'and no row is left swiped');
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    });
   });
 
   test('a swipe right after another, while the first one’s momentum goes on, is a new swipe', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    const { page, errors, close } = await openOn({ threaded: false });
     try {
       const { row } = await aRow(page);
       const ids = async () => page.locator('.folder-layer .row').evaluateAll((els) => els.slice(0, 8).map((e) => e.dataset.id));

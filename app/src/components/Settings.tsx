@@ -268,7 +268,7 @@ function InputSection() {
     bar.querySelector<HTMLElement>(`[data-tab="${next.id}"]`)?.focus();
   };
   return (
-    <div class="st-input">
+    <div class="st-input-page">
       <div class="st-tabs st-input-tabs" role="tablist" aria-label={t('settings.input.tabsLabel')} ref={bar} onKeyDown={onTabKey}>
         <For each={tabs}>
           {(x) => (

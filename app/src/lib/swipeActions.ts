@@ -1,4 +1,4 @@
-import { localSetting, onUnlessOff } from './settings';
+import { localSetting } from './settings';
 import { platform } from './platform';
 import { SWIPE_ACTIONS, type SwipeAction } from './swipe';
 
@@ -8,7 +8,10 @@ import { SWIPE_ACTIONS, type SwipeAction } from './swipe';
 
 const valid = (fallback: SwipeAction) => (raw: unknown): SwipeAction => ((SWIPE_ACTIONS as unknown[]).includes(raw) ? (raw as SwipeAction) : fallback);
 
-export const [swipeOn, setSwipeOn] = localSetting<boolean>('ui.swipeOn', onUnlessOff);
+/** On by default only on a Mac, where the system says when the fingers lift and a swipe acts
+ *  then. Elsewhere a swipe acts the moment its bar is full, which is easy to do by accident;
+ *  Settings turns it on. */
+export const [swipeOn, setSwipeOn] = localSetting<boolean>('ui.swipeOn', (raw) => (typeof raw === 'boolean' ? raw : platform === 'macos'));
 export const [swipeLeft, setSwipeLeft] = localSetting<SwipeAction>('ui.swipeLeft', valid('trash'));
 export const [swipeRight, setSwipeRight] = localSetting<SwipeAction>('ui.swipeRight', valid('read'));
 
