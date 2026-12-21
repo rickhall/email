@@ -12,7 +12,7 @@ interface Account {
   keywords: boolean | null;  // server keeps keywords of our own (tags, snooze); null until its first sync. Outlook: false
   markLetter: string | null; // its marker's letter as the user set it; null: automatic
   graph: boolean;            // Microsoft: tags and snooze through Microsoft Graph (enable_graph)
-  mailGraph?: boolean;       // its mail itself goes through Microsoft Graph (no IMAP): no moves into or out of it to another account
+  mailGraph: boolean;        // Microsoft: its mail through Microsoft Graph, not IMAP (set_mail_graph): no moves into or out of it to another account
   sharedOf: number | null;   // a shared mailbox of that Microsoft account, opened with its sign-in (add_shared_mailbox); null: an account of its own
   markColor: string | null;  // its marker's colour, a palette name (src/lib/accountMarks.ts); null: automatic
 }
@@ -195,6 +195,7 @@ interface SyncStatus {
 | `default_mail_status` | – | `{ supported, isDefault }` — whether Email opens `mailto:` links here (Linux: xdg-mime; macOS: Launch Services) |
 | `make_default_mail` | – | `void` — makes it so (macOS may ask the user to confirm) |
 | `enable_graph` | `{ accountId }` | `void` — Microsoft accounts: tags (as Outlook categories) and snooze through Microsoft Graph; a browser sign-in asking for it, checked; rejects when refused (e.g. a work account needing an administrator's consent) |
+| `set_mail_graph` | `{ accountId, on }` | `void` — a Microsoft account's mail through Microsoft Graph (`on`) or IMAP, its shared mailboxes' with it; Graph's sign-in first if it isn't allowed yet or there are shared mailboxes to move (it then asks for shared mail too); its folders are listed again, its messages kept; one shared mailbox Graph won't open stays on IMAP and the rejection names it (the rest moved); called again with `on` while the account is on Graph, moves shared mailboxes left on IMAP; rejects while changes are still on their way |
 | `disable_graph` | `{ accountId }` | `void` — back to no tags or snooze on that account (the categories stay in Outlook) |
 | `add_shared_mailbox` | `{ accountId, address }` | `Account` — opens `address` (a mailbox the account can open; Microsoft has no list of them) with that account's sign-in (checked over IMAP) and adds it as an account (`sharedOf`); rejects if Exchange refuses (needs Full Access). Mail is sent signed in as the parent account, From the shared address (needs the Send As permission; a copy is filed in the shared mailbox's Sent). `remove_account` takes it off again; removing the parent removes its shared mailboxes |
 | `forget_address` | `{ addr }` | `void` — leaves the address out of `suggest_addresses` from now on |

@@ -41,8 +41,11 @@ const PLATFORMS = {
 };
 
 /** The app in a new page. `platform` ('linux', 'windows', 'macos'): run as on that system,
- *  whatever this computer is (else as this one), for a test of one system's chrome. */
-async function open({ threaded, query = '', init, platform }) {
+ *  whatever this computer is (else as this one), for a test of one system's chrome.
+ *  `graphQuestion`: the mock's Microsoft account on IMAP is asked, a few seconds after start,
+ *  whether to get its mail through Microsoft Graph, as the app does once; else it's taken as
+ *  asked, so the question can't come over a slow test's steps. */
+async function open({ threaded, query = '', init, platform, graphQuestion = false }) {
   const as = platform ? PLATFORMS[platform] : null;
   const context = await browser.newContext({
     viewport: { width: 1400, height: 850 },
@@ -57,6 +60,11 @@ async function open({ threaded, query = '', init, platform }) {
     }, as);
   }
   await context.clock.setFixedTime(NOW);
+  if (!graphQuestion) {
+    await context.addInitScript(() => {
+      if (!localStorage.getItem('graph.switchOffered')) localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+    });
+  }
   if (init) await context.addInitScript(init);
   await context.addInitScript((t) => localStorage.setItem('ui.threaded', JSON.stringify(t)), threaded);
   // The app's window refuses blob: pictures (its CSP allows data:); a browser tab wouldn't, so
@@ -3132,7 +3140,10 @@ describe('shared mailboxes', () => {
     const { page, errors, close } = await open({
       threaded: false,
       query: '&shared',
-      init: () => localStorage.setItem('graph.offered', JSON.stringify(['john@example.net'])),
+      init: () => {
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+      },
     });
     try {
       await page.keyboard.press('ControlOrMeta+,');
@@ -3185,6 +3196,74 @@ describe('shared mailboxes', () => {
       await page.locator('.toast', { hasText: 'Removed' }).waitFor();
       await page.locator('.compact-dialog').getByRole('button', { name: 'Not now' }).click();
       for (const who of ['john@example.net', 'team@example.net', 'sales@example.net']) assert.equal(await nav(who).count(), 0, `${who} gone`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('mail through Microsoft Graph', () => {
+  test('a Microsoft account’s Connection tab switches its mail to Microsoft Graph and back, after saying what it takes', async () => {
+    const { page, errors, close } = await open({
+      threaded: false,
+      query: '&shared',
+      init: () => {
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+      },
+    });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      const card = await accountCard(page, 'john@example.net', 'Connection');
+      const way = card.locator('.st-field', { has: page.locator('.st-field-label', { hasText: 'Mail through' }) });
+      await way.locator('.st-mail-way', { hasText: 'IMAP' }).waitFor();
+      await card.locator('.st-field', { hasText: 'Incoming (IMAP)' }).waitFor();
+      // Canceled: nothing changes.
+      await way.getByRole('button', { name: 'Use Microsoft Graph instead…' }).click();
+      const confirm = page.locator('.modal.confirm');
+      await confirm.getByText(/Get john@example\.net’s mail through Microsoft Graph\? Each folder is scanned again.*mail already downloaded stays/).waitFor();
+      await confirm.getByRole('button', { name: 'Cancel' }).click();
+      await confirm.waitFor({ state: 'detached' });
+      assert.equal(await way.locator('.st-mail-way').textContent(), 'IMAP');
+      // Switched: Graph's sign-in first (tags and snooze weren't on), then it says so.
+      await way.getByRole('button', { name: 'Use Microsoft Graph instead…' }).click();
+      await confirm.getByRole('button', { name: 'Switch' }).click();
+      await page.locator('.st-acct-msg', { hasText: 'Switched: john@example.net’s folders are being scanned again.' }).waitFor({ timeout: 4000 });
+      assert.equal(await way.locator('.st-mail-way').textContent(), 'Microsoft Graph');
+      assert.equal(await card.locator('.st-field', { hasText: 'Incoming (IMAP)' }).count(), 0, 'no IMAP server to name');
+      await card.locator('.st-tab', { hasText: 'Services' }).click();
+      await card.getByText('On, as Outlook categories').waitFor();
+      // And back.
+      await card.locator('.st-tab', { hasText: 'Connection' }).click();
+      await way.getByRole('button', { name: 'Use IMAP instead…' }).click();
+      await confirm.getByText(/Tags and snooze still go through Microsoft Graph/).waitFor();
+      await confirm.getByRole('button', { name: 'Switch' }).click();
+      await way.locator('.st-mail-way', { hasText: 'IMAP' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('shared mailboxes through Microsoft Graph', () => {
+  test('a work account’s shared mailboxes switch with it, the confirmation naming them', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&shared' });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      const card = await accountCard(page, 'john@example.net', 'Connection');
+      const way = card.locator('.st-field', { has: page.locator('.st-field-label', { hasText: 'Mail through' }) });
+      await way.getByRole('button', { name: 'Use Microsoft Graph instead…' }).click();
+      const confirm = page.locator('.modal.confirm');
+      await confirm.getByText(/Its shared mailboxes go too \(team@example\.net\)\. If opening them isn’t allowed yet, Microsoft’s sign-in page asks for that\./).waitFor();
+      await confirm.getByRole('button', { name: 'Switch' }).click();
+      await page.locator('.st-acct-msg', { hasText: 'Switched: john@example.net’s folders are being scanned again.' }).waitFor({ timeout: 4000 });
+      assert.equal(await card.locator('.st-field-label', { hasText: 'Shared mailboxes' }).count(), 0, 'no setting of their own');
+      await way.getByRole('button', { name: 'Use IMAP instead…' }).click();
+      await confirm.getByText(/Its shared mailboxes go too \(team@example\.net\)\.$/).waitFor();
+      await confirm.getByRole('button', { name: 'Switch' }).click();
+      await way.locator('.st-mail-way', { hasText: 'IMAP' }).waitFor();
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -3904,7 +3983,16 @@ describe('accounts', () => {
   });
 
   test('a Microsoft account can turn on tags and snooze', async () => {
-    const { page, errors, close } = await open({ threaded: false });
+    // (Added where its organization didn't allow Microsoft Graph: its mail over IMAP. The mock's
+    // own Microsoft account already asked about Graph, or its question could come over this.)
+    const { page, errors, close } = await open({
+      threaded: false,
+      query: '&nograph',
+      init: () => {
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+      },
+    });
     try {
       // From Settings › Accounts (the sidebar has no + any more).
       assert.equal(await page.locator('.sidebar [aria-label="Add account"]').count(), 0);
@@ -3943,20 +4031,67 @@ describe('accounts', () => {
     }
   });
 
-  test('a Microsoft account without tags and snooze on this computer is offered them once', async () => {
-    const { page, errors, close } = await open({ threaded: false, query: '&shared' });
+  test('a Microsoft account added gets its mail through Microsoft Graph, tags and snooze with it: nothing to offer', async () => {
+    const { page, errors, close } = await open({ threaded: false });
     try {
-      // A while after start: john@example.net (Microsoft), not team@ (shared: it's john's).
+      await page.keyboard.press('Control+,');
+      await page.locator('.settings .st-nav-item', { hasText: 'Accounts' }).click().catch(() => {});
+      await page.getByRole('button', { name: '+ Add account' }).click();
+      await page.fill('input[placeholder="you@example.com"]', 'jane@outlook.com');
+      await page.getByRole('button', { name: 'Continue with Microsoft' }).click();
+      await page.waitForSelector('.sidebar .account-name:has-text("jane@outlook.com")', { timeout: 15000 });
+      await page.waitForTimeout(1500);
+      assert.equal(await page.locator('.graph-offer').count(), 0, 'tags and snooze not offered: they come with Graph');
+      await page.keyboard.press('Control+,');
+      const card = await accountCard(page, 'jane@outlook.com', 'Connection');
+      await card.locator('.st-mail-way', { hasText: 'Microsoft Graph' }).waitFor();
+      await card.locator('.st-tab', { hasText: 'Services' }).click();
+      await card.getByText('On, as Outlook categories').waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a Microsoft account whose mail is on IMAP is asked once to get it through Microsoft Graph, its shared mailboxes with it', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&shared', graphQuestion: true });
+    try {
+      // A while after start: john@example.net (Microsoft, on IMAP), not team@ (shared: it's john's).
       const offer = page.locator('.graph-offer');
-      await offer.getByText('Keep tags and snooze for john@example.net?').waitFor({ timeout: 10000 });
-      await offer.getByText(/any set on another computer don’t show here/).waitFor();
-      await offer.getByRole('button', { name: 'Not now' }).click();
+      await offer.getByText('Get john@example.net’s mail through Microsoft Graph?').waitFor({ timeout: 10000 });
+      await offer.getByText('Its shared mailboxes go too (team@example.net).').waitFor();
+      await offer.getByText(/Nothing is downloaded again/).waitFor();
+      // Tags and snooze come with it: not asked for apart.
+      assert.equal(await offer.getByText(/Keep tags and snooze/).count(), 0);
+      await offer.getByRole('button', { name: 'Switch' }).click();
       await offer.waitFor({ state: 'detached' });
-      // Once: not again after a restart.
+      await page.locator('.toast', { hasText: 'john@example.net' }).waitFor();
+      await page.keyboard.press('Control+,');
+      const card = await accountCard(page, 'john@example.net', 'Connection');
+      await card.locator('.st-mail-way', { hasText: 'Microsoft Graph' }).waitFor();
+      await page.keyboard.press('Escape');
+      // Once: not again, nor tags and snooze, after a restart.
       await page.reload();
       await page.waitForSelector('.folder-layer .row');
       await page.waitForTimeout(4500);
-      assert.equal(await offer.count(), 0, 'not offered again');
+      assert.equal(await offer.count(), 0, 'not asked again');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Not now to Microsoft Graph for a Microsoft account’s mail: not asked again, nor offered tags and snooze apart', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&shared', graphQuestion: true });
+    try {
+      const offer = page.locator('.graph-offer');
+      await offer.getByText('Get john@example.net’s mail through Microsoft Graph?').waitFor({ timeout: 10000 });
+      await offer.getByRole('button', { name: 'Not now' }).click();
+      await offer.waitFor({ state: 'detached' });
+      await page.reload();
+      await page.waitForSelector('.folder-layer .row');
+      await page.waitForTimeout(4500);
+      assert.equal(await offer.count(), 0, 'not asked again');
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -6509,11 +6644,11 @@ describe('attachments', () => {
       const name = (await first.locator('.att-chip-name').textContent()).trim();
       assert.match(name, /\.[a-z0-9]+$/i, 'a file name');
       assert.match(await first.locator('.att-chip-size').textContent(), /\d/);
-      // Right-click: one file's actions, then all of them.
+      // Right-click: this file's actions only (all of them: Save all, after the chips).
       await first.click({ button: 'right' });
       const items = (await page.locator('.ctx-menu .vm-item').allTextContents()).map((t) => t.trim());
-      assert.deepEqual(items, ['Open', 'Save to Downloads', 'Save As…', `Open All ${n}`, `Save All ${n} to Downloads`]);
-      assert.equal(await page.locator('.ctx-menu .vm-sep').count(), 1, 'a line between the two groups');
+      assert.deepEqual(items, ['Open', 'Save to Downloads', 'Save As…']);
+      assert.equal(await page.locator('.reader .att-save-all').count(), 1);
       await page.locator('.ctx-menu .vm-item', { hasText: 'Save As…' }).click();
       await page.locator('.toast', { hasText: `Saved ${name}` }).waitFor();
       await first.click({ button: 'right' });
@@ -6529,56 +6664,100 @@ describe('attachments', () => {
 });
 
 describe('attachments, one', () => {
-  test('a chip shows a save on hover, over its size: one of several saved without its menu, and nothing moves', async () => {
+  /** A message with `want` attachment chips (`more`: at least that many). */
+  async function withChips(page, want, more = false) {
+    await page.locator('button[aria-label="View options"]').first().click();
+    await page.locator('.vm-item', { hasText: 'With attachments only' }).click();
+    await page.keyboard.press('Escape');
+    const rows = page.locator('.folder-layer .row');
+    await rows.first().waitFor();
+    const chips = page.locator('.reader .att-chip:not(.att-more)');
+    for (let k = 0; k < 20; k++) {
+      await rows.nth(k).click();
+      await page.waitForTimeout(300);
+      const n = await chips.count();
+      if (more ? n >= want : n === want) break;
+    }
+    const n = await chips.count();
+    assert.ok(more ? n >= want : n === want, `a message with ${more ? 'at least ' : ''}${want} attachments`);
+    return chips;
+  }
+
+  test('a chip is split: the chip opens it, its ▾ (always there) has the menu, saving first', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {
-      await page.locator('button[aria-label="View options"]').first().click();
-      await page.locator('.vm-item', { hasText: 'With attachments only' }).click();
-      await page.keyboard.press('Escape');
-      const rows = page.locator('.folder-layer .row');
-      await rows.first().waitFor();
-      for (let k = 0; k < 15; k++) {
-        await rows.nth(k).click();
-        await page.waitForTimeout(300);
-        if ((await page.locator('.reader .att-chip:not(.att-more)').count()) > 1) break;
-      }
-      const chip = page.locator('.reader .att-chip:not(.att-more)').nth(1);
+      const chips = await withChips(page, 2, true);
+      const chip = chips.nth(1);
       const name = (await chip.locator('.att-chip-name').textContent()).trim();
-      const save = chip.locator('.att-chip-save');
-      assert.equal(await save.isVisible(), false, 'not until pointed at');
+      const caret = page.locator('.reader .att-chip-menu').nth(1);
+      assert.equal(await caret.isVisible(), true, 'not only on hover');
+      assert.equal(await caret.getAttribute('aria-label'), `Save or open ${name}`);
+      // Pointed at, nothing moves.
       const before = await chip.boundingBox();
       await chip.hover();
-      await save.waitFor({ state: 'visible' });
-      assert.deepEqual(await chip.boundingBox(), before, 'the chip keeps its size');
-      assert.equal(await save.getAttribute('title'), `Save ${name} to Downloads`);
-      await save.click();
+      assert.deepEqual(await chip.boundingBox(), before);
+      await caret.click();
+      const menu = page.locator('.ctx-menu');
+      await menu.waitFor();
+      const items = (await menu.locator('[role="menuitem"]').allTextContents()).map((x) => x.trim());
+      assert.deepEqual(items.slice(0, 3), ['Save to Downloads', 'Save As…', 'Open'], 'saving first');
+      // The ▾ is a toggle: clicked again, its menu closes (and doesn't come back).
+      await caret.click();
+      await page.waitForTimeout(150);
+      assert.equal(await menu.count(), 0, 'a second click closes it');
+      // The other chip's ▾ still opens its own menu, and so does this one's, again.
+      await page.locator('.reader .att-chip-menu').nth(0).click();
+      await menu.waitFor();
+      await caret.click();
+      await menu.waitFor();
+      assert.equal(await caret.evaluate((el) => el.classList.contains('menu-target')), true, 'its own menu now');
+      await menu.locator('[role="menuitem"]', { hasText: 'Save to Downloads' }).click();
       await page.locator('.toast', { hasText: `Saved ${name} to Downloads` }).waitFor();
+      // A right-click on the chip still has Open first.
+      await chip.click({ button: 'right' });
+      await menu.waitFor();
+      assert.equal((await menu.locator('[role="menuitem"]').first().textContent()).trim(), 'Open');
+      await page.keyboard.press('Escape');
       assert.deepEqual(errors, []);
     } finally {
       await close();
     }
   });
 
-
-  test('one attachment has Save where several have Save all: saving it isn’t only in its right-click menu', async () => {
+  test('chips share a row before one wraps: two long names side by side, cut a little sooner', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {
-      await page.locator('button[aria-label="View options"]').first().click();
-      await page.locator('.vm-item', { hasText: 'With attachments only' }).click();
-      await page.keyboard.press('Escape');
-      const rows = page.locator('.folder-layer .row');
-      await rows.first().waitFor();
-      for (let k = 0; k < 20; k++) {
-        await rows.nth(k).click();
-        await page.waitForTimeout(300);
-        if ((await page.locator('.reader .att-chip:not(.att-more)').count()) === 1) break;
-      }
-      assert.equal(await page.locator('.reader .att-chip:not(.att-more)').count(), 1, 'a message with one attachment');
+      await withChips(page, 2);
+      const row = page.locator('.reader .att-chips').first();
+      // Long names, in a reader where both at full width wouldn't fit on one row.
+      await page.evaluate(() => {
+        document.querySelectorAll('.reader .att-chip-name').forEach((el, i) => (el.textContent = `Design review request: final layout for approval, version ${i + 1}.pdf`));
+        document.querySelector('.reader .att-chips').style.width = '560px';
+      });
+      await page.waitForTimeout(100);
+      // (Save all is shorter than a chip: compared by their middles.)
+      const mids = await row.locator('.att-split, .att-save-all').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return Math.round(r.top + r.height / 2); }));
+      assert.ok(Math.max(...mids) - Math.min(...mids) <= 1, `one row: ${mids}`);
+      const cut = await row.locator('.att-chip-name').evaluateAll((els) => els.map((e) => e.scrollWidth > e.clientWidth));
+      assert.deepEqual(cut, [true, true], 'their names cut');
+      // A short name stays short.
+      await page.evaluate(() => (document.querySelector('.reader .att-chip-name').textContent = 'a.pdf'));
+      await page.waitForTimeout(100);
+      assert.ok((await row.locator('.att-split').first().boundingBox()).width < 180, 'not stretched');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('one attachment has no Save button (its ▾ saves it); several have Save all', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await withChips(page, 1);
       const name = (await page.locator('.reader .att-chip-name').textContent()).trim();
-      const save = page.locator('.reader .att-save-all');
-      assert.equal((await save.textContent()).trim(), 'Save');
-      assert.equal(await save.getAttribute('title'), `Save ${name} to Downloads`);
-      await save.click();
+      assert.equal(await page.locator('.reader .att-save-all').count(), 0, 'no Save or Save all');
+      await page.locator('.reader .att-chip-menu').click();
+      await page.locator('.ctx-menu [role="menuitem"]', { hasText: 'Save to Downloads' }).click();
       await page.locator('.toast', { hasText: `Saved ${name} to Downloads` }).waitFor();
       assert.deepEqual(errors, []);
     } finally {
@@ -7047,7 +7226,9 @@ describe('contact groups', () => {
 
 describe('group by conversation from its shortcut', () => {
   test('⌘/Ctrl+T says so in a toast, with Undo: easy to press by mistake, as a new tab elsewhere', async () => {
-    const { page, errors, close } = await open({ threaded: true });
+    // As on Linux, whatever the tests run on: on a Mac the menu bar takes ⌘T (`MENU_COMBOS`) and
+    // calls the same `toggleThreadedByKey`.
+    const { page, errors, close } = await open({ threaded: true, platform: 'linux' });
     try {
       const grouped = () => page.evaluate(() => JSON.parse(localStorage.getItem('ui.threaded') ?? 'true'));
       await page.locator('.folder-layer .row').first().click();
@@ -7341,7 +7522,7 @@ describe('language', () => {
       assert.equal((await page.locator('.reader .band-attach').textContent()).trim(), `${n} vedhæftede filer`);
       await page.locator('.reader .att-chip:not(.att-more)').first().click({ button: 'right' });
       const items = (await page.locator('.ctx-menu .vm-item').allTextContents()).map((t) => t.trim());
-      assert.deepEqual(items, ['Åbn', 'Gem i Overførsler', 'Gem som…', `Åbn alle ${n}`, `Gem alle ${n} i Overførsler`]);
+      assert.deepEqual(items, ['Åbn', 'Gem i Overførsler', 'Gem som…']);
       await page.keyboard.press('Escape');
       // Find in the message.
       await page.keyboard.press('ControlOrMeta+f');
@@ -7479,7 +7660,10 @@ describe('notifications of each account', () => {
     const { page, errors, close } = await open({
       threaded: false,
       query: '&shared',
-      init: () => localStorage.setItem('graph.offered', JSON.stringify(['john@example.net'])),
+      init: () => {
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+      },
     });
     try {
       const acct = (email) => page.locator('.sidebar .account').filter({ has: page.locator('.account-name', { hasText: email }) });
@@ -8208,7 +8392,7 @@ describe("a row's menu", () => {
       const y = list.y + list.height - 20;
       await page.mouse.click(list.x + 60, y, { button: 'right' });
       // Measured once it has opened (it scales up from its corner as it does).
-      await page.locator('.ctx-menu').evaluate((m) => Promise.all(m.getAnimations({ subtree: true }).map((a) => a.finished)));
+      await page.locator('.ctx-menu').evaluate((m) => Promise.all(m.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))));
       const box = await page.locator('.ctx-menu').boundingBox();
       assert.ok(Math.abs(box.y + box.height - y) < 2, `the menu ends at the pointer: ${box.y + box.height} vs ${y}`);
       assert.deepEqual(errors, []);
@@ -11174,7 +11358,7 @@ describe('a conversation as a chat', () => {
       const y = last.y + last.height / 2;
       await page.mouse.click(last.x + 20, y, { button: 'right' });
       // (Once its opening animation is over.)
-      await page.locator('.ctx-menu').evaluate((m) => Promise.all(m.getAnimations({ subtree: true }).map((a) => a.finished)));
+      await page.locator('.ctx-menu').evaluate((m) => Promise.all(m.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))));
       const box = await page.locator('.ctx-menu').boundingBox();
       assert.ok(Math.abs(box.y + box.height - y) < 2, `the menu ends at the pointer: ${box.y + box.height} vs ${y}`);
       await page.keyboard.press('Escape');
@@ -11782,6 +11966,77 @@ describe('a conversation as a chat', () => {
       assert.equal(await page.evaluate(() => window.__editRow), false);
       assert.equal(await page.locator('.chat-row', { hasText: '✏' }).count(), 0);
       assert.equal(await page.locator('.chat-row', { hasText: 'can we start early' }).count(), 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('chat formatting (#173): *bold*, _italic_, ~strikethrough~ and `code`, typed or with ⌘B, ⌘I and ⌘⇧X, go as HTML and show in the bubble, alike before and after its copy is in; Edit gives back the marks', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat', init: () => localStorage.setItem('send.undoSeconds', '0') });
+    try {
+      // Formatting from another program (<b>, <i>, <s>, <code>) shows too.
+      await openChat(page, 'Hike on Sunday?');
+      assert.deepEqual(await page.locator('.chat-row:not(.mine) .chat-text strong').allInnerTexts(), ['snacks']);
+      await openChat(page, 'Seed library');
+      const box = page.locator('.chat-box textarea');
+      await box.click();
+      // A word selected: in marks, and out again; the selection stays on it.
+      await page.keyboard.type('Plain loud');
+      for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowLeft');
+      for (const [key, want] of [['ControlOrMeta+b', 'Plain *loud*'], ['ControlOrMeta+b', 'Plain loud'], ['ControlOrMeta+i', 'Plain _loud_'], ['ControlOrMeta+i', 'Plain loud'], ['ControlOrMeta+Shift+x', 'Plain ~loud~']]) {
+        await page.keyboard.press(key);
+        assert.equal(await box.inputValue(), want, key);
+        assert.equal(await box.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)), 'loud', key);
+      }
+      // Its own undo takes it back.
+      await page.keyboard.press('ControlOrMeta+z');
+      assert.equal(await box.inputValue(), 'Plain loud');
+
+      // Long enough to wrap: its lines don't move when its copy takes the stand-in's place.
+      const line = '*Bold* first, then _some words_ and ~a plan~ and `x*y*z`, with snake_case and 2*3*4 as they are, and more words after them so the line wraps over a few lines in the bubble *done*';
+      await box.fill(line);
+      const sent = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.html));
+      const before = (await sent()).length;
+      // (Without the bubble's growing in, `chat-in`: measured while it does, it's a little smaller.)
+      await page.addStyleTag({ content: '.chat-row { animation: none !important; }' });
+      await page.keyboard.press('Enter');
+      const pending = page.locator('.chat-row.pending .chat-text');
+      await pending.locator('strong').first().waitFor();
+      const at = await pending.boundingBox();
+      await page.locator('.chat-row.pending').waitFor({ state: 'detached' });
+      const mine = page.locator('.chat-row.mine').last();
+      const text = mine.locator('.chat-text');
+      assert.deepEqual(await text.boundingBox(), at);
+      await page.waitForFunction((n) => Object.keys(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).length > n, before);
+      assert.match((await sent()).at(-1), /^<p><b>Bold<\/b> first, then <i>some words<\/i> and <s>a plan<\/s> and <code>x\*y\*z<\/code>, with snake_case and 2\*3\*4 as they are, .* <b>done<\/b><\/p>/);
+      assert.deepEqual(await text.locator('strong').allInnerTexts(), ['Bold', 'done']);
+      assert.deepEqual(await text.locator('em').allInnerTexts(), ['some words']);
+      assert.deepEqual(await text.locator('s').allInnerTexts(), ['a plan']);
+      assert.deepEqual(await text.locator('code.chat-code').allInnerTexts(), ['x*y*z']);
+      assert.match(await text.innerText(), /^Bold first, .* with snake_case and 2\*3\*4 as they are, /);
+
+      // Reply on it (its button): what it answers shows over the box as plain text.
+      await mine.locator('.chat-bubble').hover();
+      await mine.locator('.chat-acts [aria-label="Reply"]').click();
+      const answer = await page.locator('.chat-answering .chat-answer-text').innerText();
+      assert.match(answer, /^Bold first, then some words and a plan and x\*y\*z,/);
+      assert.doesNotMatch(answer, /[\uE000-\uE003]/);
+      await box.press('Escape');
+
+      // Edit: the marks back, as typed; the earlier version, a click away, formatted too.
+      await mine.locator('.chat-bubble').click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: /^Edit$/ }).click();
+      await page.locator('.chat-editing').waitFor();
+      assert.equal(await box.inputValue(), line);
+      await box.fill(line.replace('*done*', '*finished*'));
+      await box.press('Enter');
+      await mine.locator('.chat-edited-mark').waitFor();
+      assert.deepEqual(await text.locator('strong').allInnerTexts(), ['Bold', 'finished']);
+      await mine.locator('.chat-edited-mark').click();
+      const versions = mine.locator('.chat-versions');
+      assert.deepEqual(await versions.locator('strong').allInnerTexts(), ['Bold', 'done']);
+      assert.doesNotMatch(await versions.innerText(), /[\uE000-\uE003]/);
       assert.deepEqual(errors, []);
     } finally {
       await close();

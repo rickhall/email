@@ -1,7 +1,7 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Attachment, type FileInfo, type MessageSummary } from '../api';
-import { PICTURE, commonTail, editText, mayBeReaction, newText, reactionEmoji, readsAsEdit, withoutSignOff, withoutTail } from '../lib/chat';
+import { PICTURE, commonTail, editText, formatHtml, formatMarks, marksFormat, mayBeReaction, newText, reactionEmoji, readsAsEdit, toggleMark, unformatted, withoutSignOff, withoutTail } from '../lib/chat';
 import { chatEnter, chatSends, GMAIL_LIMIT, QUOTE_STYLE, letGoChatDraft, reopen, saveChatDraft, sendingToast, sendReplyNow, undoSeconds, type ChatBox, type ComposeState } from '../lib/compose';
 import { MOD } from '../lib/shortcuts';
 import { onFileDropOn, pickFiles } from '../lib/windows';
@@ -25,6 +25,9 @@ import { Bubble, Unseen, type Shown, type Where } from './ChatBubble';
 
 
 type Me = { name: string; email: string } | undefined;
+
+/** The keys that format the selection in the box (#173), with ⌘ / Ctrl (X with Shift too). */
+const FORMAT_KEYS: Record<string, 'b' | 'i' | 's' | undefined> = { b: 'b', i: 'i', x: 's' };
 
 /** The emoji a reaction offers first (#131); + opens the picker for any other. */
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -667,7 +670,8 @@ export function ChatView(props: {
     const old = v[v.length - 1]!.text;
     batch(() => {
       setEditing({ id: m.id, old });
-      setDraft(text ?? old);
+      // Its formatting as the marks it was typed with (#173).
+      setDraft(text ?? formatMarks(old));
       setFiles([]);
       setPics([]);
       setAnswering(null);
@@ -909,14 +913,15 @@ export function ChatView(props: {
   createEffect(on(draft, () => queueMicrotask(grow)));
 
   // Each line a paragraph, as Enter makes one in the compose window: the reply looks the same
-  // wherever it's read (blank lines in between add nothing).
+  // wherever it's read (blank lines in between add nothing). Its marks are formatting (#173):
+  // *bold*, _italic_, ~strikethrough~ and `code`.
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const html = (text: string) =>
     text
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean)
-      .map((p) => `<p>${esc(p)}</p>`)
+      .map((p) => `<p>${formatHtml(marksFormat(p), esc)}</p>`)
       .join('');
 
   /** What a reply quotes: the bubble it answers, as shown (no pictures), not the whole message
@@ -928,10 +933,22 @@ export function ChatView(props: {
       .filter((ls) => ls.length)
       .map((ls) => {
         const q = ls.every((l) => /^\s*>/.test(l));
-        const body = ls.map((l) => esc((q ? l.replace(/^\s*>\s?/, '') : l).trim())).join('<br>');
+        const body = ls.map((l) => formatHtml((q ? l.replace(/^\s*>\s?/, '') : l).trim(), esc)).join('<br>');
         return q ? `<blockquote style="${QUOTE_STYLE}"><p>${body}</p></blockquote>` : `<p>${body}</p>`;
       })
       .join('');
+
+  /** ⌘B / Ctrl+B, ⌘I / Ctrl+I and ⌘⇧X / Ctrl+Shift+X in the box (#173): the selection in marks,
+   *  or out of them (`toggleMark`). As typing, so the box's own undo takes it back. */
+  function formatSelection(el: HTMLTextAreaElement, style: 'b' | 'i' | 's') {
+    const r = toggleMark(el.value, el.selectionStart, el.selectionEnd, style);
+    el.setSelectionRange(r.from, r.to);
+    if (!document.execCommand('insertText', false, r.insert)) {
+      el.setRangeText(r.insert, r.from, r.to);
+      setDraft(el.value);
+    }
+    el.setSelectionRange(r.start, r.end);
+  }
 
   /** The key that sends, for the send button's name: Enter, or ⌘↵ / Ctrl+Enter when Enter
    *  starts a new line. */
@@ -956,10 +973,11 @@ export function ChatView(props: {
     const text = draft().trim();
     if (!e || !canSend()) return;
     stopEdit();
-    if (text === e.old.trim()) return;
+    if (text === formatMarks(e.old).trim()) return;
     const body = `<blockquote style="${QUOTE_STYLE}">${quoteOf(e.old)}</blockquote>${html(`\u270F\uFE0F ${text}`)}`;
     const key = -++pendingSeq;
-    setEditsSent([...editsSent(), { key, on: e.id, text, known: new Set((editsOn().get(e.id) ?? []).map((x) => x.id)) }]);
+    // As its copy will show it: read from the HTML sent (its paragraphs and formatting, #173).
+    setEditsSent([...editsSent(), { key, on: e.id, text: htmlText(html(text)), known: new Set((editsOn().get(e.id) ?? []).map((x) => x.id)) }]);
     const dropSent = () => setEditsSent(editsSent().filter((x) => x.key !== key));
     // Taken back, or not sent: the edit is back in the box (unless something else is in it now).
     const putBack = () => {
@@ -1247,7 +1265,7 @@ export function ChatView(props: {
         {(a) => (
           <div class="chat-files chat-answering" aria-label={t('chat.answering', { name: replyTo() ? (firstName(replyTo()!) ?? '') : '' })}>
             <span class="chat-answer">
-              <span class="chat-answer-text">{a().text.replace(/\n\s*\n/g, '\n')}</span>
+              <span class="chat-answer-text">{unformatted(a().text).replace(/\n\s*\n/g, '\n')}</span>
               <button type="button" class="addr-x" aria-label={t('chat.stopAnswering')} title={t('chat.stopAnswering')} onClick={() => setAnswering(null)}>
                 <CloseIcon size={9} />
               </button>
@@ -1341,6 +1359,9 @@ export function ChatView(props: {
                   e.preventDefault();
                   undo(u);
                 }
+              } else if (FORMAT_KEYS[e.key.toLowerCase()] && (MOD === '⌘' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && e.shiftKey === (e.key.toLowerCase() === 'x')) {
+                e.preventDefault();
+                formatSelection(e.currentTarget, FORMAT_KEYS[e.key.toLowerCase()]!);
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 // First an edit stops, or the bubble being answered goes; then the box is left.

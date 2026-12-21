@@ -1033,6 +1033,16 @@ pub fn message_identity(rec: &HeaderRecord) -> Option<String> {
     rec.message_id.as_ref().filter(|m| !m.is_empty()).map(|m| format!("m:{m}:{}", rec.size))
 }
 
+/// In `settings` while an account's next folder list takes its folders over (`Store::begin_switch`).
+fn switching_key(account_id: i64) -> String {
+    format!("switching.{account_id}")
+}
+
+/// In `settings` until a folder's first listing after a switch is whole.
+fn switching_folder_key(folder_id: i64) -> String {
+    format!("switching.folder.{folder_id}")
+}
+
 /// Stored id lists are clean (see `mime::parse_msg_ids`): space-separated ids. Brackets are
 /// tolerated in case a caller passes header-style values.
 fn referenced_ids(in_reply_to: Option<&str>, refs: Option<&str>) -> Vec<String> {
@@ -1045,6 +1055,31 @@ fn referenced_ids(in_reply_to: Option<&str>, refs: Option<&str>) -> Vec<String> 
         }
     }
     out
+}
+
+/// After a switch (`Store::begin_switch`), the folders as the other way names them: each listed
+/// folder not stored by its name takes over a stored one the listing doesn't name, of the same
+/// role, else of the same path (case aside).
+fn take_folders_over(tx: &rusqlite::Transaction, account_id: i64, listed: &[ListedFolder]) -> Result<()> {
+    let stored: Vec<(i64, String, Vec<String>, Option<String>)> = tx
+        .prepare("SELECT id, raw_name, path, role FROM folders WHERE account_id=?1")?
+        .query_map([account_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(), r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let names: std::collections::HashSet<&str> = listed.iter().map(|f| f.raw_name.as_str()).collect();
+    let mut free: Vec<&(i64, String, Vec<String>, Option<String>)> = stored.iter().filter(|s| !names.contains(s.1.as_str())).collect();
+    let lower = |p: &[String]| p.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
+    for f in listed.iter().filter(|f| !stored.iter().any(|s| s.1 == f.raw_name)) {
+        let by_role = f.role.and_then(|role| free.iter().position(|s| s.3.as_deref() == Some(role.as_str())));
+        let at = by_role.or_else(|| free.iter().position(|s| s.3.is_none() && lower(&s.2) == lower(&f.path)));
+        if let Some(i) = at {
+            let s = free.remove(i);
+            tracing::info!(from = s.1, to = f.raw_name, "folder taken over after a switch");
+            tx.execute("UPDATE folders SET raw_name=?2 WHERE id=?1", params![s.0, f.raw_name])?;
+        }
+    }
+    Ok(())
 }
 
 /// Put a newly inserted message into a conversation (JWZ-style, without subject matching):
@@ -1811,8 +1846,13 @@ impl Store {
         } else {
             listed.iter().any(|f| f.raw_name.eq_ignore_ascii_case("INBOX"))
         };
+        let switching = trustworthy && self.choice(&switching_key(account_id), false)?;
         let mut db = self.db();
         let tx = db.transaction()?;
+        if switching {
+            take_folders_over(&tx, account_id, listed)?;
+            tx.execute("DELETE FROM settings WHERE key=?1", [switching_key(account_id)])?;
+        }
         if trustworthy {
             tx.execute("UPDATE folders SET present=0 WHERE account_id=?1", [account_id])?;
         } else {
@@ -2088,6 +2128,17 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether the message stored as `remote_id` in `folder_id` is marked replied and forwarded
+    /// (false, false when it isn't there).
+    pub fn stored_marks(&self, folder_id: i64, remote_id: &str) -> Result<(bool, bool)> {
+        let db = self.rdb();
+        let row: Option<(i64, String)> = db
+            .prepare_cached("SELECT m.flags, m.keywords FROM entries e JOIN messages m ON m.id=e.message_id WHERE e.folder_id=?1 AND e.remote_id=?2")?
+            .query_row(params![folder_id, remote_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row.map_or((false, false), |(f, k)| (f & crate::model::flags::ANSWERED != 0, crate::tags::parse(&k).iter().any(|x| x == "$forwarded"))))
+    }
+
     // ---- messages -------------------------------------------------------------------------
 
     /// Store a batch of headers fetched from `folder_id`. With Gmail labels, also records
@@ -2138,6 +2189,10 @@ impl Store {
                  VALUES ({NEXT_MESSAGE_ID},?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
             ))?;
             let mut update_flags = tx.prepare_cached("UPDATE messages SET flags=?2, keywords=?3 WHERE id=?1")?;
+            let mut missing_refs =
+                tx.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND in_reply_to IS NULL AND refs IS NULL")?;
+            let mut fill_refs = tx.prepare_cached("UPDATE messages SET in_reply_to=?2, refs=?3 WHERE id=?1")?;
+            let mut fill_size = tx.prepare_cached("UPDATE messages SET size=?2 WHERE id=?1 AND size=0")?;
             // Our local copy of a message we sent: the server's copy takes it over (same row, so
             // no duplicate and the conversation keeps its place).
             let mut by_local = tx.prepare_cached(
@@ -2243,6 +2298,17 @@ impl Store {
                     Some(id) => {
                         update_flags.execute(params![id, rec.flags, server_keywords(&tx, id, &rec.keywords)?])?;
                         adopt.execute(params![id, rec.gm_msgid.map(|g| g as i64), identity])?;
+                        // Stored without what puts it in its conversation (Microsoft Graph's
+                        // listings before they asked for it): it joins its conversation now.
+                        if (rec.in_reply_to.is_some() || rec.refs.is_some())
+                            && missing_refs.query_row([id], |r| r.get::<_, i64>(0)).optional()?.is_some()
+                        {
+                            fill_refs.execute(params![id, rec.in_reply_to, rec.refs])?;
+                            assign_thread(&tx, account_id, id, rec.message_id.as_deref(), rec.in_reply_to.as_deref(), rec.refs.as_deref())?;
+                        }
+                        if rec.size > 0 {
+                            fill_size.execute(params![id, rec.size])?;
+                        }
                         id
                     }
                     None => {
@@ -3982,12 +4048,91 @@ impl Store {
     }
 
     /// Whether a Microsoft account's mail goes through Microsoft Graph (`on`) or IMAP. A change
-    /// starts every folder again (`addresses_changed`): the copies' addresses are the other
-    /// kind's. True if it changed.
+    /// lists every folder again (`begin_switch`): the copies' addresses are the other kind's.
+    /// True if it changed.
     pub fn set_mail_graph(&self, account_id: i64, on: bool) -> Result<bool> {
         let changed = self.db().execute("UPDATE accounts SET mail_graph=?2 WHERE id=?1 AND mail_graph IS NOT ?2", params![account_id, on])? > 0;
         if changed {
-            self.addresses_changed(account_id)?;
+            self.begin_switch(account_id)?;
+        }
+        Ok(changed)
+    }
+
+    /// An account's mail moving to the other way of reaching it (Graph or IMAP), which names
+    /// folders and messages its own way. Nothing is thrown away: every copy waits in its folder
+    /// for its address as a moved copy does (no UID, no remote id), shown meanwhile, and the
+    /// listings match it by Message-ID (`upsert_headers`), so its body, tags and conversation
+    /// stay; the next folder list takes the folders over by role, else by path
+    /// (`sync_folder_list_from`); once a folder's listing is whole, the copies it didn't bring
+    /// go (`drop_switch_leftovers`).
+    /// The account's mail was switched and its next folder list hasn't taken its folders over
+    /// yet (`begin_switch`): its folders still have the other way's names.
+    pub fn switch_pending(&self, account_id: i64) -> Result<bool> {
+        self.choice(&switching_key(account_id), false)
+    }
+
+    fn begin_switch(&self, account_id: i64) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE entries SET uid=NULL, remote_id=NULL WHERE folder_id IN (SELECT id FROM folders WHERE account_id=?1)",
+            [account_id],
+        )?;
+        tx.execute(
+            "UPDATE folders SET uidvalidity=0, highest_modseq=0, top_uid=0, low_uid=0, complete=0, delta_link=NULL WHERE account_id=?1",
+            [account_id],
+        )?;
+        let folders: Vec<i64> =
+            tx.prepare("SELECT id FROM folders WHERE account_id=?1")?.query_map([account_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        {
+            let mut set = tx.prepare("INSERT INTO settings (key, value) VALUES (?1, '1') ON CONFLICT(key) DO UPDATE SET value='1'")?;
+            set.execute([switching_key(account_id)])?;
+            for f in folders {
+                set.execute([switching_folder_key(f)])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Copies a folder's listing didn't bring after a switch (`begin_switch`): gone, once the
+    /// listing is whole and no action of the account's is on its way (whose copies would be
+    /// waiting too). Returns the folders that changed.
+    pub fn drop_switch_leftovers(&self, account_id: i64) -> Result<Vec<i64>> {
+        if self.has_pending_ops(account_id)? {
+            return Ok(Vec::new());
+        }
+        let mut changed = Vec::new();
+        for f in self.folders(account_id)? {
+            if !self.choice(&switching_folder_key(f.id), false)? || !self.folder_sync_state(f.id)?.complete {
+                continue;
+            }
+            let ids: Vec<i64> = {
+                let mut db = self.db();
+                let tx = db.transaction()?;
+                let ids: Vec<i64> = tx
+                    .prepare(
+                        "SELECT e.message_id FROM entries e INDEXED BY entries_waiting JOIN messages m ON m.id = e.message_id
+                         WHERE e.folder_id=?1 AND e.uid IS NULL AND e.remote_id IS NULL
+                           AND m.local_copy = 0 AND m.pending_send IS NULL AND m.draft_id IS NULL",
+                    )?
+                    .query_map([f.id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                {
+                    let mut del = tx.prepare_cached("DELETE FROM entries WHERE folder_id=?1 AND message_id=?2")?;
+                    for id in &ids {
+                        del.execute(params![f.id, id])?;
+                    }
+                }
+                tx.execute("DELETE FROM settings WHERE key=?1", [switching_folder_key(f.id)])?;
+                tx.commit()?;
+                ids
+            };
+            if !ids.is_empty() {
+                let dropped = self.drop_orphans(&ids)?;
+                tracing::info!(folder = f.raw_name, n = ids.len(), dropped, "copies the listing after a switch didn't bring");
+                changed.push(f.id);
+            }
         }
         Ok(changed)
     }
@@ -7270,6 +7415,61 @@ mod tests {
         assert_eq!((all.total, all.threads.len()), (2, 2));
         let first = store.list_chats(None, &[], 0, 1).unwrap();
         assert_eq!((first.total, first.threads.len()), (2, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_switch_to_graph_keeps_the_folders_messages_and_bodies() {
+        let dir = std::env::temp_dir().join(format!("mail-core-switch-to-graph-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Outlook, "outlook.office365.com", 993).unwrap();
+        let lf = |raw: &str, path: &[&str], role| ListedFolder { raw_name: raw.into(), path: path.iter().map(|p| p.to_string()).collect(), role, selectable: true };
+        store
+            .sync_folder_list_from(acct.id, &[lf("INBOX", &["INBOX"], Some(FolderRole::Inbox)), lf("Projects/Acme", &["Projects", "Acme"], None), lf("Old", &["Old"], None)], true)
+            .unwrap();
+        let folder = |raw: &str| store.folders(acct.id).unwrap().into_iter().find(|f| f.raw_name == raw).map(|f| f.id);
+        let (inbox, acme) = (folder("INBOX").unwrap(), folder("Projects/Acme").unwrap());
+        // Over IMAP: by UID, with IMAP's sizes.
+        let imap = |uid: u32, mid: &str| HeaderRecord { gm_msgid: None, gm_labels: None, message_id: Some(mid.into()), size: 1000 + uid, ..rec(uid, 0, &[]) };
+        let none = HashMap::new();
+        store.upsert_headers(acct.id, inbox, &[imap(1, "a@example.com"), imap(2, "gone@example.com")], &none).unwrap();
+        store.upsert_headers(acct.id, acme, &[imap(5, "b@example.com")], &none).unwrap();
+        // By subject: a is m1, gone@ m2, b m5 (the rows' own, kept).
+        let id_of = |folder: i64, mid: &str| {
+            let subject = match mid { "a@example.com" => "m1", "gone@example.com" => "m2", _ => "m5" };
+            store.list_messages(folder, 0, 50).unwrap().messages.into_iter().find(|m| m.subject == subject).map(|m| m.id)
+        };
+        let a = id_of(inbox, "a@example.com").unwrap();
+        store.store_body(a, b"Subject: a\r\n\r\nHello", None, false, None).unwrap();
+
+        assert!(!store.switch_pending(acct.id).unwrap());
+        assert!(store.set_mail_graph(acct.id, true).unwrap());
+        // Shown meanwhile, waiting for their new addresses; the folders still IMAP's names, so
+        // sync's other tasks wait (`switch_pending`), even past a listing that can't be trusted.
+        assert_eq!(store.list_messages(inbox, 0, 50).unwrap().messages.len(), 2);
+        assert!(store.switch_pending(acct.id).unwrap());
+        store.sync_folder_list_from(acct.id, &[], true).unwrap();
+        assert!(store.switch_pending(acct.id).unwrap(), "a list without the Inbox takes nothing over");
+        // Graph's folder list: its own names, taken over by role and by path; "Old" isn't there.
+        store
+            .sync_folder_list_from(acct.id, &[lf("AAMk-in", &["Inbox"], Some(FolderRole::Inbox)), lf("AAMk-acme", &["projects", "Acme"], None)], true)
+            .unwrap();
+        assert_eq!((folder("AAMk-in"), folder("AAMk-acme"), folder("Old")), (Some(inbox), Some(acme), None));
+        assert!(!store.switch_pending(acct.id).unwrap());
+        // Graph's listing: its ids and sizes; a is the same message, body and all.
+        let graph = |id: &str, mid: &str| HeaderRecord { uid: 0, remote_id: Some(id.into()), size: 7, ..imap(0, mid) };
+        store.upsert_headers(acct.id, inbox, &[graph("g-a", "a@example.com")], &none).unwrap();
+        assert_eq!(id_of(inbox, "a@example.com"), Some(a));
+        assert!(store.body(a).unwrap().is_some(), "not downloaded again");
+        // Not yet whole: what it didn't bring stays.
+        assert!(store.drop_switch_leftovers(acct.id).unwrap().is_empty());
+        store.set_folder_sync_state(inbox, &FolderSyncState { complete: true, ..store.folder_sync_state(inbox).unwrap() }).unwrap();
+        assert_eq!(store.drop_switch_leftovers(acct.id).unwrap(), vec![inbox]);
+        assert_eq!(store.list_messages(inbox, 0, 50).unwrap().messages.len(), 1, "gone@ went");
+        assert_eq!(store.local_remote_ids(inbox).unwrap(), ["g-a"]);
+        assert_eq!(id_of(acme, "b@example.com").is_some(), true, "a folder not yet whole keeps its copies");
+        assert!(store.drop_switch_leftovers(acct.id).unwrap().is_empty(), "once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

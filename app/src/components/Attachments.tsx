@@ -3,8 +3,8 @@ import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Attachment } from '../api';
 import { fmtSize } from '../lib/format';
 import { showToast } from './Toast';
-import { CloudIcon, DownloadIcon, FileIcon, ImageIcon } from './Icons';
-import { openContextMenu, type MenuItem } from './ContextMenu';
+import { ChevronIcon, CloudIcon, DownloadIcon, FileIcon, ImageIcon } from './Icons';
+import { contextMenuOpen, openContextMenu, type MenuItem } from './ContextMenu';
 import { parseQuery } from '../lib/query';
 import { searchActive, searchFields, searchQuery } from '../state';
 import { t } from '../locales';
@@ -114,50 +114,27 @@ async function saveAs(messageId: number, a: Attachment) {
   }
 }
 
-/** Open every attachment that can be opened; says how many couldn't (save those instead). */
-async function openAll(messageId: number, list: Attachment[]) {
-  const can = list.filter((a) => a.openable);
-  for (const a of can) await runAttachment(messageId, a, 'open');
-  const not = list.length - can.length;
-  if (not > 0) {
-    showToast({
-      kind: 'ok',
-      text: t('attachmentChips.cantOpen', { count: not }),
-    });
-  }
-}
-
-function attachmentMenu(e: MouseEvent, messageId: number, a: Attachment, list: Attachment[]) {
-  const items: MenuItem[] = [
-    {
-      label: t('attachmentChips.open'),
-      disabled: !a.openable,
-      run: () => void runAttachment(messageId, a, 'open'),
-    },
+/** An attachment's menu: right-click on its chip, or its ▾ (`saveFirst`: what the ▾ is for, as
+ *  a click on the chip opens it). Only this attachment: all of them are "Save all", after the
+ *  chips. */
+function attachmentMenu(e: MouseEvent, messageId: number, a: Attachment, saveFirst = false, about?: Element) {
+  const open: MenuItem = {
+    label: t('attachmentChips.open'),
+    disabled: !a.openable,
+    run: () => void runAttachment(messageId, a, 'open'),
+  };
+  const saves: MenuItem[] = [
     {
       label: t('attachmentChips.saveToDownloads'),
       run: () => void runAttachment(messageId, a, 'save'),
     },
     { label: t('attachmentChips.saveAs'), run: () => void saveAs(messageId, a) },
   ];
-  if (list.length > 1) {
-    items.push(
-      {
-        label: t('attachmentChips.openAll', { count: list.length }),
-        separatorBefore: true,
-        disabled: !list.some((x) => x.openable),
-        run: () => void openAll(messageId, list),
-      },
-      {
-        label: t('attachmentChips.saveAllToDownloads', { count: list.length }),
-        run: () => void saveAll(messageId, list.length),
-      },
-    );
-  }
-  openContextMenu(e, items);
+  const items: MenuItem[] = saveFirst ? [...saves, open] : [open, ...saves];
+  openContextMenu(e, items, about);
 }
 
-function Chip(props: { messageId: number; a: Attachment; list: Attachment[]; match?: boolean }) {
+function Chip(props: { messageId: number; a: Attachment; match?: boolean }) {
   const b = () => busy[key(props.messageId, props.a)];
   const tip = () =>
     [
@@ -168,17 +145,26 @@ function Chip(props: { messageId: number; a: Attachment; list: Attachment[]; mat
     ]
       .filter(Boolean)
       .join('\n');
+  /** The menu, from the keyboard or the ▾: under where it's asked from. */
+  const menuUnder = (el: Element, saveFirst: boolean, about?: Element) => {
+    const r = el.getBoundingClientRect();
+    attachmentMenu(new MouseEvent('contextmenu', { clientX: r.left, clientY: r.bottom }), props.messageId, props.a, saveFirst, about);
+  };
+  /** The ▾ is a toggle: a press while its own menu is open closes the menu (the menu's
+   *  outside-press does that), and the click that follows doesn't open it again. */
+  let wasOpen = false;
+  // Split in two: the chip opens it; the ▾ at its end, after a line, has the rest, saving
+  // first. Both are always there, so what a click does doesn't depend on hovering.
   return (
+    <span class="att-split" classList={{ 'att-match': !!props.match }}>
     <button
       class="att-chip"
       classList={{ busy: !!b(), 'att-match': !!props.match }}
       aria-disabled={!!b()}
       aria-label={t(props.a.openable ? 'attachmentChips.openNamed' : 'attachmentChips.saveNamed', { name: props.a.name, size: fmtSize(props.a.size) })}
       title={tip()}
-      onClick={(e) =>
-        void runAttachment(props.messageId, props.a, (e.target as Element).closest('.att-chip-save') ? 'save' : 'open')
-      }
-      onContextMenu={(e) => attachmentMenu(e, props.messageId, props.a, props.list)}
+      onClick={() => void runAttachment(props.messageId, props.a, 'open')}
+      onContextMenu={(e) => attachmentMenu(e, props.messageId, props.a)}
       onKeyDown={(e) => {
         if (saveKey(e) || e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -186,16 +172,7 @@ function Chip(props: { messageId: number; a: Attachment; list: Attachment[]; mat
           void runAttachment(props.messageId, props.a, saveKey(e) ? 'save' : 'open');
         } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
           e.preventDefault();
-          const r = e.currentTarget.getBoundingClientRect();
-          attachmentMenu(
-            new MouseEvent('contextmenu', {
-              clientX: r.left,
-              clientY: r.bottom,
-            }),
-            props.messageId,
-            props.a,
-            props.list,
-          );
+          menuUnder(e.currentTarget, false);
         }
       }}
     >
@@ -206,14 +183,24 @@ function Chip(props: { messageId: number; a: Attachment; list: Attachment[]; mat
         <Show when={!props.a.downloaded}>
           <CloudIcon size={11} class="icon att-cloud" />
         </Show>
-        {/* On hover, over the size (which keeps its room): a click here saves it, so saving
-            one of several isn't only in the right-click menu. (A part of the chip, not a button
-            in it; from the keyboard, ⌘/Ctrl+S or Shift+Enter.) */}
-        <span class="att-chip-save" aria-hidden="true" title={t('attachmentChips.saveOneTitle', { name: props.a.name })}>
-          <DownloadIcon size={13} />
-        </span>
       </span>
     </button>
+    <button
+      class="att-chip-menu"
+      aria-haspopup="menu"
+      aria-disabled={!!b()}
+      aria-label={t('attachmentChips.menuNamed', { name: props.a.name })}
+      title={t('attachmentChips.menuTitle')}
+      onPointerDown={(e) => (wasOpen = contextMenuOpen() && e.currentTarget.classList.contains('menu-target'))}
+      onClick={(e) => {
+        if (wasOpen) wasOpen = false;
+        else menuUnder(e.currentTarget, true, e.currentTarget);
+      }}
+      onContextMenu={(e) => attachmentMenu(e, props.messageId, props.a)}
+    >
+      <ChevronIcon size={12} />
+    </button>
+    </span>
   );
 }
 
@@ -274,7 +261,7 @@ export function AttachmentChips(props: { messageId: number; list: Attachment[] }
       aria-label={t('attachmentChips.group', { count: props.list.length })}
       onClick={(e) => e.stopPropagation()}
     >
-      <For each={props.list.slice(0, shown())}>{(a) => <Chip messageId={props.messageId} a={a} list={props.list} match={matched().has(a.index)} />}</For>
+      <For each={props.list.slice(0, shown())}>{(a) => <Chip messageId={props.messageId} a={a} match={matched().has(a.index)} />}</For>
       <Show when={folded()}>
         <button
           class="att-chip att-more"
@@ -293,28 +280,8 @@ export function AttachmentChips(props: { messageId: number; list: Attachment[] }
           {t('attachmentChips.fewer')}
         </button>
       </Show>
-      {/* Save all, or with one attachment Save: saving it isn't only in its right-click menu,
-          as a click on it opens it. */}
-      <Show
-        when={props.list.length > 1}
-        fallback={
-          <Show when={props.list[0]}>
-            {(a) => (
-              <button
-                class="link-btn att-save-all"
-                aria-disabled={!!busy[key(props.messageId, a())]}
-                title={t('attachmentChips.saveOneTitle', { name: a().name })}
-                onClick={() => void runAttachment(props.messageId, a(), 'save')}
-              >
-                <Show when={busy[key(props.messageId, a())] !== 'save'} fallback={<span class="spinner small" />}>
-                  <DownloadIcon size={12} />
-                </Show>
-                {t('attachmentChips.save')}
-              </button>
-            )}
-          </Show>
-        }
-      >
+      {/* Save all, with several: one is saved by the save icon on its chip, on hover. */}
+      <Show when={props.list.length > 1}>
         <button
           class="link-btn att-save-all"
           aria-disabled={saving()}

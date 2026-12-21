@@ -1036,6 +1036,11 @@ async fn sweep_counts(shared: &Shared, conn: &mut dyn MailSession, only: Option<
             Ok(_) => {}
             Err(e) => tracing::warn!("dropping replaced moved copies: {e:#}"),
         }
+        match shared.store.drop_switch_leftovers(shared.account.id) {
+            Ok(changed) if !changed.is_empty() => shared.emit(CoreEvent::MessagesChanged { folder_ids: changed }),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("dropping copies a switch left: {e:#}"),
+        }
     }
     if !behind.is_empty() {
         shared.dirty.lock().unwrap().extend(behind);
@@ -1076,7 +1081,8 @@ async fn run_graph_op(shared: &Shared, op: &crate::actions::ServerOp) -> Result<
 /// own changes went out: categories and markers set or removed elsewhere (Outlook, another
 /// machine) reach the messages here. Nothing while changes of ours wait to go out.
 async fn graph_task(shared: Arc<Shared>) {
-    let Some(graph) = shared.graph.clone() else { return };
+    // (A shared mailbox's mail can go through Graph; its tags and snooze don't.)
+    let Some(graph) = shared.graph.clone().filter(|_| shared.account.graph) else { return };
     let mut woke = imap::wake_watch();
     loop {
         if !shared.auth_failed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1192,7 +1198,18 @@ fn wake_snoozed(shared: &Shared) -> Result<()> {
 /// A push is handled right here (see `sync_pushed_folder`). IDLE is restarted every 25
 /// minutes, under the 29-minute limit servers enforce. The focus watcher holds a connection
 /// only while the folder on screen isn't the Inbox (which has its own watcher).
+/// Right after the account's mail is switched (IMAP to Graph or back), its stored folders keep
+/// the other way's names until the headers task's first folder list takes them over (about a
+/// second): a task that names folders to the server waits for that, rather than asking for one
+/// by a name this way doesn't know. Otherwise it goes on at once.
+async fn folders_taken_over(shared: &Shared) {
+    while shared.store.switch_pending(shared.account.id).unwrap_or(false) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 async fn idle_task(shared: Arc<Shared>, follow_focus: bool) -> Result<()> {
+    folders_taken_over(&shared).await;
     let mut focus = shared.focus.clone();
     let mut conn: Option<Box<dyn MailSession>> = None;
     // The (folder, server count, server change counter) last caught up on: a difference that a
@@ -1473,6 +1490,7 @@ impl Retry {
 /// Connected up front and kept alive, never busy with background downloads, and it fetches
 /// from the folder on screen (already selected, small) rather than Gmail's huge All Mail.
 async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
+    folders_taken_over(&shared).await;
     const KEEPALIVE: Duration = Duration::from_secs(4 * 60);
     let mut conn: Option<Box<dyn MailSession>> = None;
     let mut woke = imap::wake_watch();
@@ -1804,17 +1822,21 @@ async fn folder_job(shared: &Shared, c: &mut dyn MailSession, op: &FolderOp) -> 
 }
 
 /// Outgoing mail. Waits for each queued message's send time (the undo window), sends it over
-/// the account's SMTP server, then marks the original replied/forwarded. A refusal leaves it
+/// the account's SMTP server (through Microsoft Graph when its mail goes through Graph), then
+/// marks the original replied/forwarded. A refusal leaves it
 /// queued as failed (with its draft) and is reported; connection trouble retries with backoff.
 async fn send_task(shared: Arc<Shared>) {
+    folders_taken_over(&shared).await;
     // Built on first use; its pool keeps the signed-in connection between messages.
     let mut mailer: Option<(crate::smtp::Mailer, Option<String>)> = None;
     let mut warmed_for: Option<i64> = None;
+    // Its mail through Graph: sent through Graph too (Microsoft can turn SMTP off for a mailbox).
+    let graph = shared.graph.as_ref().filter(|_| shared.account.mail_graph).map(|g| g.for_sending());
     loop {
         let now = now_ms();
         match shared.store.claim_due_outgoing(shared.account.id, now) {
             Ok(Some(o)) => {
-                send_one(&shared, &mut mailer, o).await;
+                send_one(&shared, &mut mailer, graph.as_ref(), o).await;
                 continue;
             }
             Ok(None) => {}
@@ -1822,7 +1844,7 @@ async fn send_task(shared: Arc<Shared>) {
         }
         let due = shared.store.next_outgoing_due(shared.account.id).ok().flatten();
         // A message is in its undo window: connect and sign in now, so it leaves on time.
-        if let Some(t) = due.filter(|&t| t - now <= WARM_AHEAD_MS && warmed_for != Some(t)) {
+        if let Some(t) = due.filter(|&t| t - now <= WARM_AHEAD_MS && warmed_for != Some(t) && graph.is_none()) {
             warmed_for = Some(t);
             if let Ok(Some(m)) = mailer_for(&shared, &mut mailer).await {
                 let m = m.clone();
@@ -1868,7 +1890,12 @@ async fn mailer_for<'a>(shared: &Shared, mailer: &'a mut Option<(crate::smtp::Ma
     Ok(mailer.as_ref().map(|(m, _)| m))
 }
 
-async fn send_one(shared: &Shared, mailer: &mut Option<(crate::smtp::Mailer, Option<String>)>, o: crate::store::OutgoingRow) {
+async fn send_one(
+    shared: &Shared,
+    mailer: &mut Option<(crate::smtp::Mailer, Option<String>)>,
+    graph: Option<&crate::graph::Graph>,
+    o: crate::store::OutgoingRow,
+) {
     let account_id = shared.account.id;
     // Rows showing the local copy ("Sending…", then "Not sent" or a plain message) refresh.
     let copy = shared.store.local_copy_of(o.id).ok().flatten();
@@ -1883,22 +1910,56 @@ async fn send_one(shared: &Shared, mailer: &mut Option<(crate::smtp::Mailer, Opt
         copy_changed();
         shared.emit(CoreEvent::SendFailed { account_id, id: o.id, message });
     };
-    let m = match mailer_for(shared, mailer).await {
-        Ok(Some(m)) => m.clone(),
-        Ok(None) => return fail("No outgoing (SMTP) server is set for this account: set one in Settings › Accounts › Connection.".into()),
-        Err(e) if e.is::<crate::oauth::SignInNeeded>() => return fail(format!("{e:#}")),
-        Err(e) => {
-            // Couldn't renew the sign-in (offline?): try again later, like a failed send.
-            let backoff = 5_000i64 << o.attempts.min(6);
-            tracing::info!(id = o.id, "send waiting for a sign-in token: {}", crate::imap::readable(&e));
-            let _ = shared.store.retry_outgoing(o.id, now_ms() + backoff);
-            return;
+    let started = std::time::Instant::now();
+    // Graph's sending not allowed yet (an account that allowed Graph before it was asked for):
+    // over SMTP, and if that's refused too, this says what would let it go.
+    let mut graph_needs = None;
+    let through_graph = match graph {
+        Some(g) => match g.send_mime(&o.raw, &o.recipients).await {
+            Ok(true) => Some(Ok(())),
+            Ok(false) => {
+                tracing::info!(id = o.id, bytes = o.raw.len(), "too large for Microsoft Graph in one request: sent over SMTP");
+                None
+            }
+            Err(e) if e.is::<crate::oauth::SignInNeeded>() => {
+                tracing::info!(id = o.id, "sending through Microsoft Graph isn't allowed yet, so over SMTP: {e:#}");
+                graph_needs = Some(format!(
+                    "Sending through Microsoft Graph needs {}'s permission: use Sign in again (Settings › Accounts › Connection) and allow Email to send mail as you. ({e:#})",
+                    shared.account.email
+                ));
+                None
+            }
+            Err(e) if e.is::<crate::graph::GraphRejected>() => Some(Err(crate::smtp::SendError::Rejected(format!("{e:#}")))),
+            Err(e) => Some(Err(crate::smtp::SendError::Failed(e))),
+        },
+        None => None,
+    };
+    let via_graph = through_graph.is_some();
+    let result = match through_graph {
+        Some(result) => result,
+        None => {
+            let m = match mailer_for(shared, mailer).await {
+                Ok(Some(m)) => m.clone(),
+                Ok(None) => {
+                    return fail(graph_needs.unwrap_or_else(|| {
+                        "No outgoing (SMTP) server is set for this account: set one in Settings › Accounts › Connection.".into()
+                    }));
+                }
+                Err(e) if e.is::<crate::oauth::SignInNeeded>() => return fail(graph_needs.unwrap_or_else(|| format!("{e:#}"))),
+                Err(e) => {
+                    // Couldn't renew the sign-in (offline?): try again later, like a failed send.
+                    let backoff = 5_000i64 << o.attempts.min(6);
+                    tracing::info!(id = o.id, "send waiting for a sign-in token: {}", crate::imap::readable(&e));
+                    let _ = shared.store.retry_outgoing(o.id, now_ms() + backoff);
+                    return;
+                }
+            };
+            m.send(&o.envelope_from, &o.recipients, &o.raw).await
         }
     };
-    let started = std::time::Instant::now();
-    match m.send(&o.envelope_from, &o.recipients, &o.raw).await {
+    match result {
         Ok(()) => {
-            tracing::info!(id = o.id, ms = started.elapsed().as_millis() as u64, "message sent");
+            tracing::info!(id = o.id, ms = started.elapsed().as_millis() as u64, graph = via_graph, "message sent");
             let _ = shared.store.local_copy_sent(o.id);
             copy_changed();
             if let Err(e) = shared.store.finish_outgoing(o.id) {
@@ -1914,9 +1975,10 @@ async fn send_one(shared: &Shared, mailer: &mut Option<(crate::smtp::Mailer, Opt
             }
             if let Ok(folders) = shared.store.folders(account_id) {
                 if let Some(sent) = folders.iter().find(|f| f.role == Some(FolderRole::Sent)) {
-                    // A shared mailbox's mail goes out signed in as another account, so Exchange files
-                    // the copy in that account's Sent, not this mailbox's.
-                    if shared.account.provider == crate::model::Provider::Imap || shared.account.shared_of.is_some() {
+                    // A shared mailbox's mail goes out over SMTP signed in as another account, so
+                    // Exchange files the copy in that account's Sent, not this mailbox's (through
+                    // Graph, sent from the mailbox's own path, Outlook files it there).
+                    if shared.account.provider == crate::model::Provider::Imap || (shared.account.shared_of.is_some() && !via_graph) {
                         // Other servers don't file what's sent through SMTP: put a copy in Sent,
                         // through the outbox (kept across restarts, retried). Sent is synced once
                         // it's there, and the server's copy takes over our local one.
@@ -1937,10 +1999,14 @@ async fn send_one(shared: &Shared, mailer: &mut Option<(crate::smtp::Mailer, Opt
             let lower = message.to_ascii_lowercase();
             let user = smtp_user(shared);
             let from = &o.envelope_from;
-            if !from.eq_ignore_ascii_case(&user) && (lower.contains("5.7.60") || lower.contains("send as") || lower.contains("not have permission")) {
+            // (Graph: ErrorSendAsDenied, "…doesn't have the right to send mail on behalf of…".)
+            let send_as = ["5.7.60", "send as", "sendasdenied", "not have permission", "on behalf of"];
+            if !from.eq_ignore_ascii_case(&user) && send_as.iter().any(|k| lower.contains(k)) {
                 fail(format!(
                     "{user} isn't allowed to send as {from}: ask your administrator for the Send As permission on that address. ({message})"
                 ))
+            } else if let Some(needs) = graph_needs {
+                fail(format!("{needs} Over SMTP instead: {message}"))
             } else {
                 fail(message)
             }
@@ -2322,6 +2388,7 @@ const BODY_STALL: Duration = Duration::from_secs(60);
 const MAX_BODY_FAILURES: u32 = 3;
 
 async fn body_task(shared: Arc<Shared>) -> Result<()> {
+    folders_taken_over(&shared).await;
     // Connected only while there is work; closed as soon as the queue is empty.
     let mut conn: Option<Box<dyn MailSession>> = None;
     loop {

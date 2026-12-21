@@ -30,16 +30,20 @@ const ONBOARDING = [
   'onboarding.account.label', 'onboarding.account.title', 'onboarding.account.intro', 'onboarding.account.looks',
   'onboarding.account.notifications', 'onboarding.account.contacts', 'onboarding.account.dontAsk',
 ];
+// Mail through Microsoft Graph or IMAP (the graph-first proof of concept), new.
+const MAIL_WAY = ['label', 'graph', 'imap', 'toGraph', 'toImap', 'confirmGraph', 'confirmImap', 'switch', 'switched', 'sharedGraph', 'sharedImap'].map((k) => `settings.account.mailWay.${k}`);
+// Asked once of a Microsoft account whose mail is still on IMAP (GraphOffer.tsx).
+const SWITCH_OFFER = ['switchLabel', 'switchTitle', 'switchWhy', 'switchScan', 'switchSignIn', 'switchLater'].map((k) => `graphOffer.${k}`);
 // Group by conversation's shortcut said in a toast, new.
 const GROUPING = ['messageList.groupedOn', 'messageList.groupedOff'];
 // Save beside a single attachment, new.
-const SAVE_ONE = ['attachmentChips.save', 'attachmentChips.saveOneTitle'];
+const SAVE_ONE = ['attachmentChips.menuNamed', 'attachmentChips.menuTitle'];
 // Unread mail in accounts out of sight (UnreadBeyond.tsx), new.
 const UNREAD_BEYOND = ['unreadCount', 'unreadAbove', 'unreadBelow', 'unreadAboveIn', 'unreadBelowIn'].map((k) => `sidebar.${k}`);
 export const NOT_YET = {
-  da: [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...GROUPING, ...SAVE_ONE],
-  de: [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...GROUPING, ...SAVE_ONE],
-  'zh-CN': [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...GROUPING, ...SAVE_ONE],
+  da: [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...MAIL_WAY, ...SWITCH_OFFER, ...GROUPING, ...SAVE_ONE],
+  de: [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...MAIL_WAY, ...SWITCH_OFFER, ...GROUPING, ...SAVE_ONE],
+  'zh-CN': [...CHAT, ...HIDDEN, ...VIEWS, ...ONBOARDING, ...UNREAD_BEYOND, ...MAIL_WAY, ...SWITCH_OFFER, ...GROUPING, ...SAVE_ONE],
 };
 
 const isText = (v) => typeof v === 'string' || (typeof v === 'object' && v !== null && 'other' in v);

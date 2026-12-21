@@ -11,7 +11,7 @@
 //! Changes made here go out through the outbox (`actions::ServerOp::Graph`); changes made
 //! elsewhere come in by `snapshot`, every few minutes (see `sync::graph_task`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
@@ -81,6 +81,70 @@ impl std::error::Error for DeltaExpired {}
 const BUSY_WAIT: u64 = 20;
 /// How many times it waits.
 const BUSY_TRIES: u64 = 2;
+
+/// The most requests one `$batch` call takes (Graph's limit).
+pub const BATCH: usize = 20;
+
+/// A `$batch` call's body for requests `ids` (indexes, which are also their ids in it), each
+/// `(method, path, body)` from `request`; paths lose their `/v1.0`.
+fn batch_body(ids: &[usize], request: impl Fn(usize) -> (&'static str, String, Option<Value>)) -> Value {
+    let requests: Vec<Value> = ids
+        .iter()
+        .map(|&i| {
+            let (method, path, body) = request(i);
+            let url = path.strip_prefix("/v1.0").unwrap_or(&path).replace(' ', "%20");
+            let mut r = serde_json::json!({ "id": i.to_string(), "method": method, "url": url, "headers": { "Prefer": "IdType=\"ImmutableId\"" } });
+            if let Some(body) = body {
+                r["body"] = body;
+                r["headers"]["Content-Type"] = "application/json".into();
+            }
+            r
+        })
+        .collect();
+    serde_json::json!({ "requests": requests })
+}
+
+/// One request's answer in a batch.
+enum Answer {
+    Done(Result<Value>),
+    /// Turned away for now: wait this many seconds and send it again.
+    Busy(u64),
+}
+
+/// The answers of a `$batch` call (`v`) to requests `ids`, by index. One it doesn't answer is
+/// sent again, as a turned-away one.
+fn batch_answers(v: &Value, ids: &[usize]) -> Vec<(usize, Answer)> {
+    let responses = v["responses"].as_array().cloned().unwrap_or_default();
+    ids.iter()
+        .map(|&i| {
+            let Some(r) = responses.iter().find(|r| r["id"].as_str() == Some(i.to_string().as_str())) else {
+                return (i, Answer::Busy(1));
+            };
+            let status = r["status"].as_u64().unwrap_or(0);
+            let body = r["body"].clone();
+            let why = || body["error"]["message"].as_str().unwrap_or("").chars().take(300).collect::<String>();
+            let answer = match status {
+                200..=299 => Answer::Done(Ok(body.clone())),
+                429 | 503 | 504 => {
+                    let wait = r["headers"]
+                        .as_object()
+                        .and_then(|h| h.iter().find(|(k, _)| k.eq_ignore_ascii_case("retry-after")))
+                        .and_then(|(_, v)| v.as_str().and_then(|s| s.trim().parse().ok()).or(v.as_u64()));
+                    Answer::Busy(wait.unwrap_or(2))
+                }
+                404 => Answer::Done(Err(anyhow::Error::new(GraphRejected(format!("Microsoft Graph refused ({status}): {}", why()))).context(GraphGone))),
+                400 | 403 => Answer::Done(Err(GraphRejected(format!("Microsoft Graph refused ({status}): {}", why())).into())),
+                401 => Answer::Done(Err(crate::oauth::SignInNeeded(format!(
+                    "Microsoft Graph turned down the sign-in ({}). Sign in again, and allow Email to read the mailbox",
+                    why()
+                ))
+                .into())),
+                _ => Answer::Done(Err(anyhow!("Microsoft Graph: HTTP {status}: {}", why()))),
+            };
+            (i, answer)
+        })
+        .collect()
+}
 
 /// Seconds from a response head's `Retry-After` (Graph sends seconds, not a date).
 fn retry_after(head: &str) -> Option<u64> {
@@ -234,11 +298,27 @@ pub enum Change<'a> {
 
 pub struct Graph {
     session: Arc<Session>,
+    /// Another mailbox than the signed-in user's (a shared mailbox, by its address): its paths
+    /// are `/users/{address}/…` where the signed-in user's are `/me/…`.
+    mailbox: Option<String>,
 }
 
 impl Graph {
     pub fn new(session: Arc<Session>) -> Graph {
-        Graph { session }
+        Graph { session, mailbox: None }
+    }
+
+    /// Graph for the shared mailbox `address`, signed in as `session`'s user.
+    pub fn for_mailbox(session: Arc<Session>, address: &str) -> Graph {
+        Graph { session, mailbox: Some(address.to_string()) }
+    }
+
+    /// `path` (`/v1.0/me/…`) for this Graph's mailbox.
+    fn in_mailbox(&self, path: &str) -> String {
+        match (&self.mailbox, path.strip_prefix("/v1.0/me/")) {
+            (Some(address), Some(rest)) => format!("/v1.0/users/{}/{rest}", encode(address)),
+            _ => path.to_string(),
+        }
     }
 
     /// One request; JSON back (Null for an empty answer). See [`Graph::request`].
@@ -268,12 +348,12 @@ impl Graph {
         loop {
             let token = self.session.access_token().await?;
             let auth = format!("Bearer {token}");
-            let mut headers = vec![("Authorization", auth.as_str()), ("Prefer", "IdType=\"ImmutableId\", odata.maxpagesize=200")];
+            let mut headers = vec![("Authorization", auth.as_str()), ("Prefer", "IdType=\"ImmutableId\", odata.maxpagesize=1000")];
             if let Some((kind, _)) = body {
                 headers.push(("Content-Type", kind));
             }
             // A space ends the request line: Microsoft's front end answers 400 (in HTML).
-            let path = path.replace(' ', "%20");
+            let path = self.in_mailbox(path).replace(' ', "%20");
             let (status, head, text) =
                 crate::oauth::https_raw(HOST, method, &path, &headers, body.map_or("", |b| b.1), Some(activity)).await?;
             if (200..300).contains(&status) {
@@ -310,6 +390,64 @@ impl Graph {
                 _ => bail!("Microsoft Graph: HTTP {status}: {why}"),
             }
         }
+    }
+
+    /// Many requests (method, `/v1.0/me/…` path, JSON body) through Graph's `$batch`, [`BATCH`] a
+    /// call: each one's answer, in order, a refusal as [`Graph::request`] says it
+    /// (`GraphRejected`, `GraphGone`). Graph throttles a batch's requests one by one: those it
+    /// turns away (429, 503, 504) are sent again once it's waited as asked; when a round gets
+    /// none through, `BUSY_TRIES` times, it gives up (`GraphBusy`), and the caller tries again
+    /// later.
+    pub(crate) async fn batch(&self, requests: &[(&'static str, String, Option<Value>)], activity: &Activity) -> Result<Vec<Result<Value>>> {
+        // Nothing to ask (a delta with no messages in it): no call, and no line in the log.
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let started = std::time::Instant::now();
+        let (mut calls, mut turned_away) = (0usize, 0usize);
+        let mut out: Vec<Option<Result<Value>>> = (0..requests.len()).map(|_| None).collect();
+        for start in (0..requests.len()).step_by(BATCH) {
+            let mut left: Vec<usize> = (start..(start + BATCH).min(requests.len())).collect();
+            let mut busy = 0;
+            while !left.is_empty() {
+                let body = batch_body(&left, |i| {
+                    let (method, path, body) = &requests[i];
+                    (*method, self.in_mailbox(path), body.clone())
+                });
+                let v = self.call_tracked("POST", "/v1.0/$batch", Some(&body), activity).await?;
+                calls += 1;
+                let answers = batch_answers(&v, &left);
+                let before = left.len();
+                let mut wait = 0;
+                left.clear();
+                for (i, answer) in answers {
+                    match answer {
+                        Answer::Done(r) => out[i] = Some(r),
+                        Answer::Busy(w) => {
+                            wait = wait.max(w);
+                            left.push(i);
+                        }
+                    }
+                }
+                if left.is_empty() {
+                    break;
+                }
+                turned_away += left.len();
+                busy = if left.len() == before { busy + 1 } else { 0 };
+                if busy > BUSY_TRIES || wait > BUSY_WAIT {
+                    return Err(GraphBusy(format!("Microsoft Graph is busy: {} of a batch's requests were turned away, asked to wait {wait} s", left.len())).into());
+                }
+                tracing::info!(turned_away = left.len(), wait, "Microsoft Graph is busy with a batch; waiting");
+                activity.touch();
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                activity.touch();
+            }
+        }
+        let out: Vec<Result<Value>> =
+            out.into_iter().map(|r| r.unwrap_or_else(|| Err(anyhow!("Microsoft Graph's batch left a request unanswered")))).collect();
+        let failed = out.iter().filter(|r| r.is_err()).count();
+        tracing::info!(requests = requests.len(), calls, turned_away, failed, ms = started.elapsed().as_millis() as u64, "Microsoft Graph batch");
+        Ok(out)
     }
 
     /// GET a list, following its pages.
@@ -458,10 +596,62 @@ impl Graph {
         Ok(snap)
     }
 
+    /// The same account's Graph, for sending (`oauth::GRAPH_SEND_SCOPES`; a shared mailbox's,
+    /// `GRAPH_SHARED_SEND_SCOPES`). Sent from a shared mailbox's own path, Outlook files the copy
+    /// in its Sent Items, not the signed-in user's.
+    pub fn for_sending(&self) -> Graph {
+        let scopes = if self.mailbox.is_some() { crate::oauth::GRAPH_SHARED_SEND_SCOPES } else { crate::oauth::GRAPH_SEND_SCOPES };
+        Graph { session: Arc::new(self.session.for_scopes(scopes)), mailbox: self.mailbox.clone() }
+    }
+
+    /// Send a message as it was written (`raw`, MIME) to `recipients`: Outlook files the copy in
+    /// Sent Items. Graph takes the recipients from the message, so those it doesn't name (Bcc)
+    /// are added in a Bcc line, which Outlook leaves out of what it delivers. `Ok(false)`: too
+    /// large for Graph to take in one request (`fits_in_one_send`); nothing was sent.
+    pub async fn send_mime(&self, raw: &[u8], recipients: &[String]) -> Result<bool> {
+        use base64::Engine;
+        let raw = with_bcc(raw, recipients);
+        if !fits_in_one_send(raw.len()) {
+            return Ok(false);
+        }
+        let body = base64::engine::general_purpose::STANDARD.encode(&raw);
+        self.request("POST", "/v1.0/me/sendMail", Some(("text/plain", &body)), &Activity::default()).await?;
+        Ok(true)
+    }
+
     /// Check that Graph answers for this account (after the user allowed it).
     pub async fn check(&self) -> Result<()> {
         self.call("GET", "/v1.0/me/mailFolders/inbox?$select=id", None).await.map(|_| ()).map_err(|e| anyhow!("{e:#}"))
     }
+}
+
+/// Graph takes at most 4 MB in a request, and a message goes as base64 (a third larger).
+pub fn fits_in_one_send(raw_len: usize) -> bool {
+    raw_len.div_ceil(3) * 4 <= 4_000_000
+}
+
+/// `raw` with a Bcc line naming the `recipients` its To and Cc don't (none: `raw` as it is).
+pub fn with_bcc(raw: &[u8], recipients: &[String]) -> Vec<u8> {
+    let named: HashSet<String> = mail_parser::MessageParser::default()
+        .parse_headers(raw)
+        .map(|m| {
+            [m.to(), m.cc()]
+                .into_iter()
+                .flatten()
+                .flat_map(|a| a.iter())
+                .filter_map(|a| a.address())
+                .map(str::to_ascii_lowercase)
+                .collect()
+        })
+        .unwrap_or_default();
+    let bcc: Vec<&str> = recipients.iter().map(String::as_str).filter(|r| !named.contains(&r.to_ascii_lowercase())).collect();
+    if bcc.is_empty() {
+        return raw.to_vec();
+    }
+    // One address a line, so a long list keeps within a header line's limit.
+    let mut out = format!("Bcc: {}\r\n", bcc.join(",\r\n ")).into_bytes();
+    out.extend_from_slice(raw);
+    out
 }
 
 /// The keywords a message should have, from Graph: its categories as tags (`tag_for` maps a
@@ -481,6 +671,81 @@ pub fn keywords_from(snap: &Snapshot, message_id: &str, tag_for: &HashMap<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_asks_for_each_request_and_reads_each_answer() {
+        let reqs = [
+            ("POST", "/v1.0/users/sales%40example.com/messages/a/move".to_string(), Some(json!({ "destinationId": "arch" }))),
+            ("POST", "/v1.0/me/messages/b/permanentDelete".to_string(), None),
+        ];
+        let body = batch_body(&[3, 4], |i| reqs[i - 3].clone());
+        let r = &body["requests"];
+        assert_eq!(r[0]["id"], "3");
+        assert_eq!(r[0]["url"], "/users/sales%40example.com/messages/a/move");
+        assert_eq!(r[0]["body"]["destinationId"], "arch");
+        assert_eq!(r[0]["headers"]["Content-Type"], "application/json");
+        assert_eq!(r[0]["headers"]["Prefer"], "IdType=\"ImmutableId\"");
+        assert_eq!((r[1]["url"].as_str(), r[1].get("body")), (Some("/me/messages/b/permanentDelete"), None));
+
+        // In any order; one turned away says how long to wait; one not answered is sent again.
+        let v = json!({ "responses": [
+            { "id": "2", "status": 404, "body": { "error": { "message": "gone" } } },
+            { "id": "0", "status": 201, "body": { "id": "new" } },
+            { "id": "1", "status": 429, "headers": { "Retry-After": "7" }, "body": {} },
+            { "id": "3", "status": 403, "body": { "error": { "message": "Access is denied." } } },
+        ]});
+        let answers = batch_answers(&v, &[0, 1, 2, 3, 4]);
+        let kinds: Vec<String> = answers
+            .iter()
+            .map(|(i, a)| match a {
+                Answer::Done(Ok(v)) => format!("{i} ok {}", v["id"]),
+                Answer::Done(Err(e)) if e.is::<GraphGone>() => format!("{i} gone"),
+                Answer::Done(Err(e)) if e.is::<GraphRejected>() => format!("{i} refused: {e}"),
+                Answer::Done(Err(e)) => format!("{i} error: {e}"),
+                Answer::Busy(w) => format!("{i} busy {w}"),
+            })
+            .collect();
+        assert_eq!(kinds, ["0 ok \"new\"", "1 busy 7", "2 gone", "3 refused: Microsoft Graph refused (403): Access is denied.", "4 busy 1"]);
+    }
+
+    #[test]
+    fn a_shared_mailboxs_paths_are_its_own() {
+        struct NoTokens;
+        impl crate::oauth::TokenStore for NoTokens {
+            fn refresh_token(&self, _: &str) -> Result<String> {
+                bail!("none")
+            }
+            fn save_refresh_token(&self, _: &str, _: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+        let store: Arc<dyn crate::oauth::TokenStore> = Arc::new(NoTokens);
+        let session = Arc::new(Session::graph("john.doe@example.com", store));
+        let own = Graph::new(session.clone());
+        assert_eq!(own.in_mailbox("/v1.0/me/mailFolders/inbox"), "/v1.0/me/mailFolders/inbox");
+        let shared = Graph::for_mailbox(session, "sales+eu@example.com");
+        assert_eq!(shared.in_mailbox("/v1.0/me/mailFolders/inbox?$select=id"), "/v1.0/users/sales%2Beu%40example.com/mailFolders/inbox?$select=id");
+        // A next page's link names the mailbox already.
+        assert_eq!(shared.in_mailbox("/v1.0/users/x/mailFolders"), "/v1.0/users/x/mailFolders");
+        assert_eq!(shared.for_sending().in_mailbox("/v1.0/me/sendMail"), "/v1.0/users/sales%2Beu%40example.com/sendMail");
+    }
+
+    #[test]
+    fn recipients_the_message_doesnt_name_go_in_a_bcc_line_for_graph() {
+        let raw = b"From: John Doe <john.doe@example.com>\r\nTo: Jane Doe <jane.doe@example.com>\r\nCc: team@example.org\r\nSubject: Hi\r\n\r\nHello\r\n";
+        let all = |r: &[&str]| r.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Everyone named: the message as it is.
+        assert_eq!(with_bcc(raw, &all(&["Jane.Doe@example.com", "team@example.org"])), raw.to_vec());
+        let out = String::from_utf8(with_bcc(raw, &all(&["jane.doe@example.com", "team@example.org", "boss@example.net", "x@example.net"]))).unwrap();
+        assert!(out.starts_with("Bcc: boss@example.net,\r\n x@example.net\r\nFrom: John Doe"), "{out}");
+        assert!(out.ends_with("\r\n\r\nHello\r\n"));
+    }
+
+    #[test]
+    fn a_message_too_large_for_one_graph_request_is_told() {
+        assert!(fits_in_one_send(2_900_000));
+        assert!(!fits_in_one_send(3_100_000));
+    }
 
     #[test]
     fn thunderbird_colours_find_their_outlook_ones() {

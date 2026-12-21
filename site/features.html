@@ -39,8 +39,14 @@
     <ul>
       <li><strong>Gmail and Google Workspace:</strong> labels work as folders, and in All Mail,
         Important and Starred each message says which folder it's in.</li>
-      <li><strong>Outlook and Microsoft 365:</strong> a shared mailbox opens as an account of its
-        own, and tags show as Outlook's categories.</li>
+      <li><strong>Outlook and Microsoft 365:</strong> mail comes through Microsoft Graph, where
+        Microsoft points mail apps, so tags and snooze are the same on each computer, mail goes
+        out where Microsoft has turned sending over SMTP off, and changes made elsewhere arrive
+        without a look through every message. An account added before is asked once whether to
+        switch, which keeps the mail already here; Settings › Accounts › the account › Connection
+        switches either way. Where an organization doesn't allow Graph, the account works over
+        IMAP. A shared mailbox opens as an account of its own, and tags show as Outlook's
+        categories.</li>
       <li><strong>Any other provider</strong>, or your own mail server: Email works with any
         account you can reach over IMAP.</li>
       <li><strong>Send from your other addresses</strong>, such as an alias, each with its own
@@ -62,6 +68,11 @@
         <figcaption>An account's Send as addresses and shared mailbox</figcaption>
       </figure>
       <figure>
+        <a href="screenshots/mail-graph.png"><img src="screenshots/mail-graph.png" width="1376" height="896" loading="lazy"
+          alt="A question asked once: get a Microsoft account's mail through Microsoft Graph, its shared mailbox with it?"></a>
+        <figcaption>A Microsoft account's mail through Microsoft Graph</figcaption>
+      </figure>
+      <figure>
         <a href="screenshots/unread-beyond.png"><img src="screenshots/unread-beyond.png" width="1376" height="896" loading="lazy"
           alt="The sidebar with more accounts than fit: at its bottom edge, how many unread messages are below"></a>
         <figcaption>Unread mail in accounts below</figcaption>
@@ -76,8 +87,8 @@
       <li><strong>Conversations that stay compact:</strong> mail from other folders, such as
         Trash, is folded to a line, and your replies from Sent wait in a small tab under the
         message they answer.</li>
-      <li><strong>Attachments</strong> are chips under the sender: click to open, or the save icon
-        that shows as you point at one; Save or Save all beside them.</li>
+      <li><strong>Attachments</strong> are chips under the sender: click one to open it, or its ▾
+        to save it; Save all beside them when there are several.</li>
       <li><strong>Quoted history</strong> folds away behind “Show quoted text”.</li>
       <li><strong>Find in a message</strong> with Ctrl/⌘+F, and see its source with Ctrl/⌘+U.</li>
       <li><strong>Pictures blocked</strong> until you load them, so senders can't tell you've
@@ -115,6 +126,9 @@
       <li><strong>Edit what you wrote:</strong> the chat shows the new text in its place, marked
         "edited", with the earlier versions a click away (they're still in everyone's mail).
         Other mail programs show the edit as a short correction.</li>
+      <li><strong>Simple formatting:</strong> *bold*, _italic_, ~strikethrough~ and `code` as you
+        type them, or ⌘B, ⌘I and ⌘⇧X (Ctrl elsewhere) on what's selected. Other mail programs
+        show the formatting, and a chat shows theirs.</li>
       <li><strong>Chats in the sidebar:</strong> every chat from every account in one list. They
         stay chats on every computer, and a new message notifies like an instant message.</li>
     </ul>
@@ -148,6 +162,11 @@
         <a href="screenshots/chat-picture.png"><img src="screenshots/chat-picture.png" width="1376" height="896" loading="lazy"
           alt="A picture from a chat, clicked: shown over the dimmed window, with a close button in the corner"></a>
         <figcaption>A picture from a chat, opened</figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/chat-format.png"><img src="screenshots/chat-format.png" width="1376" height="896" loading="lazy"
+          alt="A chat with John's reply in bold, italic, strikethrough and code, and the next one being typed with its marks in the box"></a>
+        <figcaption>Formatting in a chat</figcaption>
       </figure>
     </div>
   </section>

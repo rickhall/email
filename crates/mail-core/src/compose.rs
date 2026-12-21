@@ -151,8 +151,9 @@ pub fn plain_text(html: &str) -> String {
         at = close + "</pre>".len();
     }
     out.push_str(&inline_code_marks(&html[at..], &lower[at..]));
-    let out = quotes_marked(&rules_as_dashes(&paragraphs_apart(&out)));
-    let mut text = one_blank_line(&mail_parser::decoders::html::html_to_text(&out));
+    let out = lines_started(&quotes_marked(&rules_as_dashes(&paragraphs_apart(&out))));
+    let text = mail_parser::decoders::html::html_to_text(&out).replace(LINE_START, "").replace(LINE_START.trim_end(), "");
+    let mut text = one_blank_line(&text);
     for (i, code) in blocks.iter().enumerate() {
         text = text.replace(&format!("\u{1}CODEBLOCK{i}\u{1}"), &format!("```\n{}\n```", code.trim_end_matches('\n')));
     }
@@ -169,6 +170,33 @@ fn paragraphs_apart(html: &str) -> String {
         out.push_str(&html[at..i + 4]);
         out.push_str("<br>");
         at = i + 4;
+    }
+    out.push_str(&html[at..]);
+    out
+}
+
+/// A word of our own, and a space, at the start of each line (the start, and after each line
+/// break and paragraph end), taken out of the text again. The parser drops the space after a
+/// line's first word when that word ends at a tag (`<b>Bold</b> and` became "Boldand", and a
+/// line starting with a link the same); a word ending at a space first keeps it right.
+const LINE_START: &str = "\u{3} ";
+
+fn lines_started(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len() + html.len() / 16);
+    out.push_str(LINE_START);
+    let mut at = 0;
+    while let Some(i) = lower[at..].find('<').map(|i| at + i) {
+        let rest = &lower.as_bytes()[i + 1..];
+        // `<br>`, `<br/>`, `</p>`, not `<b>` or `<pre>`
+        let ends_line = (rest.starts_with(b"br") || rest.starts_with(b"/p"))
+            && matches!(rest.get(2), Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/'));
+        let Some(end) = lower[i..].find('>').map(|e| i + e + 1) else { break };
+        out.push_str(&html[at..end]);
+        if ends_line {
+            out.push_str(LINE_START);
+        }
+        at = end;
     }
     out.push_str(&html[at..]);
     out
@@ -721,6 +749,16 @@ mod tests {
         assert_eq!(plain_text("<p>One.</p><p></p><p></p><p>Two.</p><p></p>"), "One.\n\nTwo.");
         // A code block's own blank lines are kept.
         assert_eq!(plain_text("<p>Run:</p><pre><code>a\n\n\nb</code></pre><p>Done.</p>"), "Run:\n\n```\na\n\n\nb\n```\n\nDone.");
+    }
+
+    #[test]
+    fn plain_text_keeps_the_space_after_a_formatted_first_word() {
+        // The parser alone ran a line's first word into the next when it ended at a tag.
+        assert_eq!(plain_text("<p><b>Bold</b> and <i>italic</i> words</p>"), "Bold and italic words");
+        assert_eq!(plain_text("<p>One,<br><a href=\"https://example.com\">this</a> link</p><p><s>Old</s> news</p>"), "One,\nthis link\n\nOld news");
+        assert_eq!(plain_text("<b>Jane</b> &amp; <b>John</b> Doe"), "Jane & John Doe");
+        // Leading spaces and empty lines as before.
+        assert_eq!(plain_text("<p>  Hello <b>there</b>.</p><p></p><br><p>Bye.</p>"), "Hello there.\n\nBye.");
     }
     use mail_parser::MimeHeaders;
 

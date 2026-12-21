@@ -11,7 +11,7 @@ import { messageItems, pointItems } from './BodyMenu';
 import { openContextMenu, type MenuItem } from './ContextMenu';
 import { Avatar, AttachmentChips } from './Reader';
 import { SendState } from './MessageList';
-import { BubbleText, textOf } from './ChatText';
+import { BubbleText, FormattedText, textOf } from './ChatText';
 
 // A chat's messages (#131): each as a bubble, and those that aren't one read all the same.
 
@@ -244,7 +244,9 @@ export function Bubble(props: {
                         <time class="chat-version-time" dateTime={new Date(x.date * 1000).toISOString()} title={longDate(x.date)}>
                           {timeOfDay(x.date)}
                         </time>
-                        <span class="chat-version-text">{x.text}</span>
+                        <span class="chat-version-text">
+                          <FormattedText text={x.text} />
+                        </span>
                       </div>
                     )}
                   </For>

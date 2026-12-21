@@ -32,6 +32,20 @@ const MICROSOFT_SCOPES: &str =
 pub const GRAPH_SCOPES: &str =
     "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access";
 
+/// Sending through Microsoft Graph (an account whose mail goes through it). Asked for at sign-in
+/// only for a personal account (`personal_address`), whose SMTP Microsoft can turn off and which
+/// has no administrator to approve it; a work account's organization may keep it for its
+/// administrator, and asked for with the rest it would block the whole sign-in. Its tokens are
+/// asked for apart, so where it isn't allowed (yet) mail goes over SMTP and the rest carries on.
+pub const GRAPH_SEND_SCOPES: &str = "https://graph.microsoft.com/Mail.Send offline_access";
+
+/// A shared mailbox's mail through Graph: reading it, and sending from it. Work and school
+/// accounts only (personal ones aren't offered these), and an organization may keep them for its
+/// administrator, so asked for in a sign-in of their own when an account's shared mailboxes move
+/// to Graph and they aren't allowed yet, never in the usual one.
+pub const GRAPH_SHARED_SCOPES: &str = "https://graph.microsoft.com/Mail.ReadWrite.Shared offline_access";
+pub const GRAPH_SHARED_SEND_SCOPES: &str = "https://graph.microsoft.com/Mail.Send.Shared offline_access";
+
 /// How long the browser sign-in may take before the app stops waiting.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// A refused Graph renewal is tried again after this long.
@@ -95,16 +109,46 @@ impl Default for Pkce {
 // ------------------------------------------------------------- the browser sign-in
 
 /// Microsoft's sign-in page for this attempt. `login_hint` fills in the address.
-/// `graph`: also ask for Microsoft Graph (`GRAPH_SCOPES`), consented together with the mail
-/// scopes so the one refresh token serves both.
+/// `graph`: also ask for Microsoft Graph (`GRAPH_SCOPES`, and sending through it), consented
+/// together with the mail scopes so the one refresh token serves both.
 pub fn microsoft_authorize_url(redirect: &str, state: &str, challenge: &str, login_hint: Option<&str>, graph: bool) -> String {
-    let scopes = if graph { format!("{MICROSOFT_SCOPES} {GRAPH_SCOPES}") } else { MICROSOFT_SCOPES.to_string() };
+    microsoft_authorize_url_for(redirect, state, challenge, login_hint, &microsoft_scopes(graph, false, false))
+}
+
+/// What a Microsoft sign-in asks for: the mail; `graph`, Graph too (as allowed for tags and
+/// snooze); `send`, sending through Graph (`GRAPH_SEND_SCOPES`); `shared`, shared mailboxes
+/// through Graph (`GRAPH_SHARED_SCOPES`, `GRAPH_SHARED_SEND_SCOPES`).
+pub fn microsoft_scopes(graph: bool, send: bool, shared: bool) -> String {
+    let mut scopes = MICROSOFT_SCOPES.to_string();
+    if graph || send || shared {
+        scopes += &format!(" {GRAPH_SCOPES}");
+    }
+    if send {
+        scopes += " https://graph.microsoft.com/Mail.Send";
+    }
+    if shared {
+        scopes += " https://graph.microsoft.com/Mail.ReadWrite.Shared https://graph.microsoft.com/Mail.Send.Shared";
+    }
+    scopes
+}
+
+/// An address of Microsoft's own for personal accounts (outlook.com, hotmail.co.uk, live.de,
+/// msn.com…): no organization, so nothing an administrator must approve first. A personal account
+/// on a domain of its own isn't told apart; it sends over SMTP.
+pub fn personal_address(email: &str) -> bool {
+    let domain = email.rsplit_once('@').map_or("", |(_, d)| d).to_ascii_lowercase();
+    let first = domain.split('.').next().unwrap_or("");
+    domain.contains('.') && ["outlook", "hotmail", "live", "msn", "windowslive"].contains(&first)
+}
+
+/// [`microsoft_authorize_url`] for these `scopes`.
+pub fn microsoft_authorize_url_for(redirect: &str, state: &str, challenge: &str, login_hint: Option<&str>, scopes: &str) -> String {
     let mut q = form_urlencoded::Serializer::new(String::new());
     q.append_pair("client_id", MICROSOFT_CLIENT_ID)
         .append_pair("response_type", "code")
         .append_pair("redirect_uri", redirect)
         .append_pair("response_mode", "query")
-        .append_pair("scope", &scopes)
+        .append_pair("scope", scopes)
         .append_pair("state", state)
         .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256")
@@ -567,6 +611,12 @@ impl Session {
         Self::with(email, graph_key(email), store, Issuer::Microsoft(GRAPH_SCOPES))
     }
 
+    /// A session from the same refresh token for other Microsoft `scopes` (Graph's, for
+    /// sending: `GRAPH_SEND_SCOPES`).
+    pub fn for_scopes(&self, scopes: &'static str) -> Session {
+        Self::with(&self.email, self.key.clone(), self.store.clone(), Issuer::Microsoft(scopes))
+    }
+
     fn with(email: &str, key: String, store: Arc<dyn TokenStore>, issuer: Issuer) -> Session {
         Session { email: email.to_string(), key, issuer, store, current: tokio::sync::Mutex::new(None), refused: Mutex::new(None) }
     }
@@ -666,6 +716,17 @@ mod tests {
         let p = Pkce::new();
         assert_eq!(p.verifier.len(), 64);
         assert_ne!(p.verifier, Pkce::new().verifier);
+    }
+
+    #[test]
+    fn extra_graph_permissions_are_asked_for_only_where_nobody_must_approve_them() {
+        let graph = microsoft_scopes(true, false, false);
+        assert!(graph.contains("Mail.ReadWrite ") && !graph.contains("Mail.Send") && !graph.contains(".Shared"), "{graph}");
+        assert!(microsoft_scopes(true, true, false).contains("Mail.Send"));
+        let shared = microsoft_scopes(true, false, true);
+        assert!(shared.contains("Mail.ReadWrite.Shared") && shared.contains("Mail.Send.Shared"));
+        assert!(personal_address("john.doe@outlook.com") && personal_address("jane@hotmail.co.uk") && personal_address("j@live.de"));
+        assert!(!personal_address("john.doe@example.com") && !personal_address("x@myoutlook.com") && !personal_address("x@outlook"));
     }
 
     #[test]

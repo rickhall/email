@@ -2118,6 +2118,14 @@ body.resizing iframe {
   margin: 0;
   white-space: pre-wrap;
 }
+/* `code` in a bubble (#173): no taller than the line, so a run of it moves nothing. */
+.chat-code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
 .chat-pic {
   display: block;
   max-width: 100%;
@@ -4438,30 +4446,59 @@ body.resizing iframe {
   color: var(--text-3);
   font-size: 11.5px;
 }
-/* A chip's save, on hover: in its size's place, which keeps its room (nothing moves) */
-.att-chip-save {
-  position: absolute;
-  inset: -4px -6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 10px;
-  color: var(--text-2);
-  visibility: hidden;
+/* A chip in two: the chip, which opens it, and its ▾ after a line, for its menu (saving first).
+   Chips share a row before one wraps: each starts from 180px and grows up to its own width
+   (360px at most), so two long names sit side by side, cut a little sooner, rather than one a
+   row. */
+.att-split {
+  display: inline-flex;
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: -webkit-fit-content;
+  max-width: fit-content;
 }
-.att-chip:hover .att-chip-size > :not(.att-chip-save) {
-  visibility: hidden;
+.att-split > .att-chip {
+  flex: 1 1 auto;
+  max-width: 334px;
+  border-right: none;
+  border-radius: 14px 0 0 14px;
+  padding-right: 8px;
 }
-.att-chip:hover .att-chip-size {
-  color: transparent;
+.att-chip-menu {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  padding: 0 2px 0 0;
+  border: 1px solid var(--sep-strong);
+  border-radius: 0 14px 14px 0;
+  background: var(--bg-elev);
+  color: var(--text-3);
+  cursor: pointer;
 }
-.att-chip:hover .att-chip-save {
-  visibility: visible;
+.att-chip-menu .icon {
+  transform: rotate(90deg);
 }
-.att-chip-save:hover {
-  color: var(--accent);
+.att-chip-menu:hover,
+.att-chip-menu.menu-target {
+  background: var(--bg-hover);
+  border-color: var(--text-4);
+  color: var(--text);
+}
+.att-chip-menu:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.att-chip-menu[aria-disabled='true'] {
+  cursor: progress;
+}
+.att-split.att-match .att-chip-menu {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
 }
 .att-save-all {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;

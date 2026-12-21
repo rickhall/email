@@ -59,9 +59,10 @@ Accounts › **+ Add account**.
 
 - **Outlook.com, Hotmail and Microsoft 365:** you sign in on Microsoft's own page in your
   browser. If the form asks for a password for a Microsoft 365 address instead, choose **Sign in
-  with Microsoft** under it. Outlook.com and Hotmail need IMAP turned on first (on outlook.com:
-  Settings › Mail › Forwarding and IMAP). A newly made account may not be allowed to turn it on
-  for a while. Work and school accounts need IMAP allowed by their administrator. A **shared
+  with Microsoft** under it. The mail comes through Microsoft Graph, so IMAP needn't be turned
+  on. A work or school account whose organization keeps Graph for its administrator to allow is
+  added over IMAP instead, which the administrator must allow; Settings › Accounts › the account
+  › Connection switches it to Graph once it's allowed. A **shared
   mailbox** you have Full Access to is added by its address in the account's settings
   (Settings › Accounts › the account › Identity): it opens through your sign-in, as an account of
   its own, and you can send from it if you also have Send As.
@@ -79,8 +80,8 @@ mail in the background; you can read and write while it runs.
 
 ## Features
 
-- **Every account in one window:** Gmail (with its labels), Outlook and Microsoft 365, and any
-  IMAP server. The list scrolls through tens of thousands of messages without waiting, and
+- **Every account in one window:** Gmail (with its labels), Outlook and Microsoft 365 (through
+  Microsoft Graph), and any IMAP server. The list scrolls through tens of thousands of messages without waiting, and
   conversations are grouped even across folders.
 - **Search as you type** in every account, with `from:`, `subject:`, `is:unread`, `OR` and the rest,
   and searches saved to Favorites.
@@ -108,9 +109,11 @@ pictures and the details.
   `~/Library/Application Support/dev.mailclient.desktop/` on macOS and
   `%APPDATA%\dev.mailclient.desktop\` on Windows. Settings › Accounts › Export… saves an
   account's mail as mbox files that other mail apps import.
-- **Tags and Snooze on Outlook and Microsoft 365** go through Microsoft Graph, which needs
-  your permission once: Settings › Accounts › Tags & snooze › Turn on…. A work or school
-  account may need your administrator to allow it first.
+- **Outlook and Microsoft 365 over IMAP:** an account added before its mail came through
+  Microsoft Graph is asked once whether to switch; Settings › Accounts › the account ›
+  Connection switches either way, keeping the mail already here. On IMAP, tags and snooze still
+  go through Graph, which needs your permission once: Settings › Accounts › the account ›
+  Services › Turn on…. A work or school account may need your administrator to allow it first.
 - **Set up another computer the same way:** Settings › General › Send settings to myself…, then
   open that message on the other computer and choose Import these settings….
 - **Something not working?** Settings › Troubleshooting shows the app's log.

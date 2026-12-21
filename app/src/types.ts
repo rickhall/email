@@ -13,6 +13,9 @@ export interface Account {
   keywords: boolean | null;
   /** Microsoft: tags and snooze go through Microsoft Graph (the user allowed it) */
   graph: boolean;
+  /** Microsoft: its mail through Microsoft Graph, not IMAP (Settings › Accounts › Connection;
+   *  takes no mail moved from another account, #107) */
+  mailGraph: boolean;
   /** a shared mailbox of another Microsoft account, opened with that account's sign-in: its id;
    *  null: an account of its own */
   sharedOf: number | null;
@@ -25,9 +28,6 @@ export interface Account {
   markColor: string | null;
   /** muted (#110, its Notifications tab): its counts subdued, Next unread passes it by */
   muted: boolean;
-  /** Microsoft: its mail goes through Microsoft Graph, not IMAP (takes no mail moved from
-   *  another account, #107) */
-  mailGraph?: boolean;
 }
 
 /** What exporting an account involves (its dialog). */
@@ -1034,6 +1034,7 @@ export interface CommandMap {
   scroll_lift_available: { args: Record<string, never>; ret: boolean };
   enable_graph: { args: { accountId: number }; ret: void };
   disable_graph: { args: { accountId: number }; ret: void };
+  set_mail_graph: { args: { accountId: number; on: boolean }; ret: void };
   add_shared_mailbox: { args: { accountId: number; address: string }; ret: Account };
   forget_address: { args: { addr: string }; ret: void };
   export_plan: { args: { accountId: number }; ret: ExportPlan };

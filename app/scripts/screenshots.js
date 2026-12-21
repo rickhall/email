@@ -406,6 +406,16 @@ const SCENES = [
     },
   },
   {
+    // A Microsoft account on IMAP, asked once to get its mail through Microsoft Graph (#77).
+    name: 'mail-graph',
+    query: '&shared',
+    async run({ page, shot }) {
+      await page.locator('.graph-offer').getByText('Get john@example.net’s mail through Microsoft Graph?').waitFor({ timeout: 10000 });
+      await page.waitForTimeout(300);
+      await shot(page);
+    },
+  },
+  {
     // A muted account (#110): the crossed-out bell by its name, its unread counts in gray.
     name: 'mute',
     query: '&shared',
@@ -478,6 +488,24 @@ const SCENES = [
       await page.mouse.click(item.x + item.width / 2, item.y + item.height / 2);
       await page.locator('.chat-react-pop').waitFor();
       await page.waitForTimeout(500);
+      await shot(page);
+    },
+  },
+  {
+    // Formatting in a chat (#173): a reply sent with bold, italic, strikethrough and code.
+    name: 'chat-format',
+    query: '&chat',
+    async run({ page, shot }) {
+      await page.click('.row:has-text("Hike on Sunday?")');
+      await page.locator('.chat-switch').click();
+      await page.locator('.chat-row.last.mine').last().waitFor();
+      await page.waitForFunction(() => !document.querySelector('.chat-bubble.loading'));
+      await page.locator('.chat-box textarea').fill('*Change of plan:* meet at _7:15_, not ~7:30~. The route is in `ridge-loop.gpx`.');
+      await page.keyboard.press('Enter');
+      // Sent (past the time to undo it), not greyed.
+      await page.locator('.chat-row.sending').waitFor({ state: 'detached', timeout: 30_000 });
+      await page.locator('.chat-box textarea').fill('Bring *water*, it’s _hot_');
+      await page.waitForTimeout(700);
       await shot(page);
     },
   },

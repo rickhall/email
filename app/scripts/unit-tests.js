@@ -15,7 +15,7 @@ import { folderLayout } from '../src/lib/folderLayout.ts';
 import { analyzePlain } from '../src/lib/quotes.ts';
 import { tallFrameMedia, tallMedia } from '../src/lib/frameMedia.ts';
 import { EMOJI, searchEmoji } from '../src/lib/emoji.ts';
-import { chatLike, commonTail, editText, mayBeReaction, newText, PICTURE, pictureLine, reactionEmoji, readsAsEdit, withoutSignOff, withoutTail } from '../src/lib/chat.ts';
+import { chatLike, commonTail, editText, FORMAT, formatHtml, formatMarks, formatRuns, marksFormat, mayBeReaction, newText, PICTURE, pictureLine, reactionEmoji, readsAsEdit, toggleMark, unformatted, withoutSignOff, withoutTail } from '../src/lib/chat.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { devConfig, tauriArgs } from './tauri-args.js';
 import { translator } from '../src/lib/i18n.ts';
@@ -810,6 +810,58 @@ test('chat: a reply of only an emoji (one to three) is a reaction', () => {
   assert.equal(mayBeReaction('❤️'), true);
   assert.equal(mayBeReaction('Sounds good 👍'), false);
   assert.equal(mayBeReaction(null), false);
+});
+
+test('chat formatting (#173): marks typed become formatting only at a word’s edges, never in code, links or addresses', () => {
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = (l) => formatHtml(marksFormat(l), esc);
+  for (const [line, want] of [
+    ['*bold* and _it_ and ~gone~', '<b>bold</b> and <i>it</i> and <s>gone</s>'],
+    ['*_both_*', '<b><i>both</i></b>'],
+    ['end with *bold*.', 'end with <b>bold</b>.'],
+    ['(_aside_)', '(<i>aside</i>)'],
+    ['`a*b*c` and `x_y_z`', '<code>a*b*c</code> and <code>x_y_z</code>'],
+    ['see *https://example.com/a_b_c* now', 'see <b>https://example.com/a_b_c</b> now'],
+    ['https://example.com/_x_ ok', 'https://example.com/_x_ ok'],
+    ['mail john_doe@example.com _soon_', 'mail john_doe@example.com <i>soon</i>'],
+    ['2*3*4, snake_case_name, a * b, * not *', '2*3*4, snake_case_name, a * b, * not *'],
+    ['un*fin*ished', 'un*fin*ished'],
+    ['1 < 2 & *3 > 2*', '1 &lt; 2 &amp; <b>3 &gt; 2</b>'],
+  ]) assert.equal(html(line), want, line);
+  // Typed again (Edit): as it was.
+  for (const line of ['*bold* and _it_ and ~gone~ and `x*y`', '2*3*4 snake_case']) assert.equal(formatMarks(marksFormat(line)), line);
+  // Tags that close out of order still nest.
+  assert.equal(formatHtml(`${FORMAT.b}a${FORMAT.i}b${FORMAT.b}c${FORMAT.i}`, esc), '<b>a<i>b</i></b><i>c</i>');
+  assert.deepEqual(formatRuns(`a ${FORMAT.b}b${FORMAT.b} c`), [{ text: 'a ', styles: [] }, { text: 'b', styles: ['b'] }, { text: ' c', styles: [] }]);
+  assert.equal(unformatted(marksFormat('*x* _y_')), 'x y');
+});
+
+test('chat formatting (#173): a quote is found whether the formatting is on the quoted side or the quoting one', () => {
+  const b = (s) => FORMAT.b + s + FORMAT.b;
+  // A plain-text reply quoting a formatted message.
+  const plainReply = newText('Sure, see you there\n\nOn Mon, Jane wrote:\n> Lunch at noon tomorrow, by the river?', [`Lunch at ${b('noon')} tomorrow, by the river?`]);
+  assert.equal(plainReply.text, 'Sure, see you there');
+  // A formatted reply (an Outlook header in bold) quoting a plain one.
+  const formattedReply = newText(`${b('Sure')}, see you there\n\n${b('From:')} Jane Doe\n${b('Sent:')} Monday\n\nLunch at noon tomorrow, by the river?`, ['Lunch at noon tomorrow, by the river?']);
+  assert.equal(formattedReply.text, `${b('Sure')}, see you there`);
+  // A signature learned whether or not it's bold.
+  assert.deepEqual(commonTail([`Hi\n${b('Jane Doe')}`, 'Thanks\nJane Doe']).map(unformatted), ['Jane Doe']);
+  assert.equal(withoutTail(`Deal\n${b('Jane Doe')}`, ['Jane Doe']), 'Deal');
+  assert.equal(reactionEmoji(b('👍')), '👍');
+});
+
+test('chat formatting (#173): ⌘B, ⌘I and ⌘⇧X put the selection in marks, or take them away', () => {
+  const apply = (value, start, end, st) => {
+    const r = toggleMark(value, start, end, st);
+    const v = value.slice(0, r.from) + r.insert + value.slice(r.to);
+    return [v, v.slice(r.start, r.end)];
+  };
+  assert.deepEqual(apply('Plain loud', 6, 10, 'b'), ['Plain *loud*', 'loud']);
+  assert.deepEqual(apply('Plain *loud*', 7, 11, 'b'), ['Plain loud', 'loud']);
+  assert.deepEqual(apply('Plain *loud*', 6, 12, 'b'), ['Plain loud', 'loud']);
+  // Spaces at the selection's ends stay outside the marks.
+  assert.deepEqual(apply('Plain loud ', 5, 11, 'i'), ['Plain _loud_ ', 'loud']);
+  assert.deepEqual(apply('Plain', 5, 5, 's'), ['Plain~~', '']);
 });
 
 test('chat: an edit’s text, and whether a bubble’s text reads as one (#149)', () => {

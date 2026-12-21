@@ -5,9 +5,9 @@
 //
 // No imports: the unit tests run this as is (scripts/unit-tests.js).
 
-/** A line as compared: without quote marks, spacing or case. */
+/** A line as compared: without quote marks, spacing, case or formatting. */
 export function normLine(line: string): string {
-  return line.replace(/^[\s>]+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return unformatted(line).replace(/^[\s>]+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /** A picture in a message's text (an inline image, as the chat reads HTML): a line of its own,
@@ -79,13 +79,16 @@ export interface NewText {
  * answers); only the quote after its last answer goes. Nothing left: the whole text.
  */
 export function newText(text: string, earlier: readonly string[]): NewText {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const shown = text.replace(/\r\n?/g, '\n').split('\n');
+  // What's looked at: the lines without their formatting (an attribution in bold, a reply that
+  // quotes a formatted message in plain text); what's kept has it.
+  const lines = shown.map(unformatted);
   const known = new Set<string>();
   /** The pictures the earlier messages have: a quote's copy of one is the same picture. */
   const pics = new Set<string>();
   for (const e of earlier) for (const l of e.split('\n')) {
     const n = normLine(l);
-    if (isPicture(l)) pics.add(l.replace(/^[\s>]+/, '').trim());
+    if (isPicture(l)) pics.add(unformatted(l).replace(/^[\s>]+/, '').trim());
     else if (n) known.add(n);
   }
   const quoted = (l: string) => /^\s*>/.test(l) || known.has(normLine(l));
@@ -117,15 +120,15 @@ export function newText(text: string, earlier: readonly string[]): NewText {
     const first = lines.findIndex((l) => l.trim());
     while (end - 1 > first && (!lines[end - 1]!.trim() || known.has(normLine(lines[end - 1]!)))) end--;
   }
-  // A signature after the standard "-- " line.
-  const sigOf = (ls: string[]) => {
-    const sig = ls.findIndex((l) => /^--\s?$/.test(l));
-    return sig > 0 ? ls.slice(0, sig) : ls;
+  // A signature after the standard "-- " line: the lines up to `n`, without it.
+  const sigOf = (n: number) => {
+    const sig = lines.slice(0, n).findIndex((l) => /^--\s?$/.test(l));
+    return shown.slice(0, sig > 0 ? sig : n);
   };
-  const out = tidy(sigOf(lines.slice(0, end)));
-  const own = tidy(sigOf(lines.slice(0, above)));
-  if (!out) return { text: tidy(lines), own: own || tidy(lines), cut: false };
-  return { text: out, own, cut: out !== tidy(lines) };
+  const out = tidy(sigOf(end));
+  const own = tidy(sigOf(above));
+  if (!out) return { text: tidy(shown), own: own || tidy(shown), cut: false };
+  return { text: out, own, cut: out !== tidy(shown) };
 }
 
 /** Lines joined, without blank lines at either end or more than one in a row. */
@@ -180,7 +183,8 @@ const LEADING = new RegExp(`^\\s*(?:${EMOJI}\\s*){1,3}(?:\\s|$)`, 'u');
 /** A reply that is only an emoji (one to three, as a reaction is): them, spaces taken out; else
  *  null. Its bubble's text, so the quote and signature are already gone. */
 export function reactionEmoji(text: string): string | null {
-  return REACTION.test(text) ? text.replace(/\s+/g, '') : null;
+  const plain = unformatted(text);
+  return REACTION.test(plain) ? plain.replace(/\s+/g, '') : null;
 }
 
 /** An edit's new text (#149): its bubble's text (the quote of what it corrects already gone)
@@ -192,7 +196,7 @@ export function editText(text: string): string {
 /** Whether a bubble's text (its quote already gone) reads as an edit (#149): ✏️ before its
  *  words. For one the core hasn't judged yet, its body not stored when the list was read. */
 export function readsAsEdit(text: string): boolean {
-  return /^\s*\u270F/u.test(text);
+  return /^\s*\u270F/u.test(unformatted(text));
 }
 
 /** Whether a message's first words (its snippet) are one to three emoji: it may be a reaction,
@@ -224,12 +228,12 @@ export function withoutSignOff(text: string, name: string | null | undefined): s
     if (!isName(lines[at]!) || under.some((l) => l.trim().length > 200)) continue;
     // Only a name closing the message: under a sign-off, or its last line. A name on a line of
     // its own elsewhere (in a list, as an answer) is what was written.
-    const above = lines[filled[k - 1]!]!.trim();
+    const above = unformatted(lines[filled[k - 1]!]!).trim();
     const signedOff = k > 1 && (SIGN_OFF.test(above) || (above.length <= 30 && /,$/.test(above)));
     if (!signedOff && k < filled.length - 1) continue;
     const cut = signedOff ? filled[k - 1]! : at;
     // A P.S. under the signature is written too: kept.
-    const ps = filled.slice(k + 1).find((i) => /^\s*p\.?\s?s\b/i.test(lines[i]!));
+    const ps = filled.slice(k + 1).find((i) => /^\s*p\.?\s?s\b/i.test(unformatted(lines[i]!)));
     return tidy([...lines.slice(0, cut), ...(ps != null ? ['', ...lines.slice(ps)] : [])]) || text;
   }
   return text;
@@ -242,4 +246,137 @@ export function chatLike(senders: readonly string[]): boolean {
   const count = new Map<string, number>();
   for (const s of senders) count.set(s.toLowerCase(), (count.get(s.toLowerCase()) ?? 0) + 1);
   return count.size >= 2 && count.size <= 4 && Math.max(...count.values()) <= senders.length - 1;
+}
+
+// ---- formatting (#173): *bold*, _italic_, ~strikethrough~ and `code`, typed as marks in the box
+// and sent as HTML (<b>, <i>, <s>, <code>). A bubble's text carries its formatting as private-use
+// characters (`FORMAT`), one on either side of what's formatted, within a line: `htmlText` puts
+// them in for those tags, the bubble draws them, and what's compared leaves them out
+// (`normLine`, `newText`), so a plain reply quoting a formatted message still finds its quote.
+
+export type Style = 'b' | 'i' | 's' | 'code';
+export const FORMAT: Readonly<Record<Style, string>> = { b: '\uE000', i: '\uE001', s: '\uE002', code: '\uE003' };
+const STYLE_OF = new Map(Object.entries(FORMAT).map(([k, v]) => [v, k as Style]));
+const MARKERS = /[\uE000-\uE003]/g;
+/** The mark typed for each. */
+const MARK: Readonly<Record<Style, string>> = { b: '*', i: '_', s: '~', code: '`' };
+const TAG: Readonly<Record<Style, string>> = { b: 'b', i: 'i', s: 's', code: 'code' };
+
+/** `text` without its formatting. */
+export function unformatted(text: string): string {
+  return text.replace(MARKERS, '');
+}
+
+/** What's kept as typed: `code` (its text is never formatted: * and _ are common in code), and
+ *  links and addresses (an _ in a URL). A link ends before the punctuation after it. */
+const KEPT = /`([^`\n]+)`|\b(?:https?:\/\/|www\.)\S+?(?=[*_~.,;:!?)\]'"]*(?:\s|$))|[^\s@*_~`]+@[^\s@]+\.[^\s@*_~]*[^\s@*_~.,;:!?)\]'"]/g;
+const reEsc = (c: string) => c.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+/** A mark at a word's edges, around something that doesn't start or end with a space. */
+const EMPHASIS = (['b', 'i', 's'] as const).map((st) => {
+  const m = reEsc(MARK[st]);
+  return [st, new RegExp(`(^|[^\\p{L}\\p{N}${m}])${m}(?=\\S)(.*?\\S)${m}(?![\\p{L}\\p{N}${m}])`, 'gu')] as const;
+});
+
+/** A line as typed in the box, its marks made formatting: `code` first, then *bold*, _italic_
+ *  and ~strikethrough~, each only at a word's edges, so 2*3*4, snake_case and a lone * stay as
+ *  they are; never across lines, nor in a link or an address. */
+export function marksFormat(line: string): string {
+  const kept: string[] = [];
+  // Set aside (as one private character each, which counts as a word's edge), then put back.
+  let s = line.replace(KEPT, (all, code: string | undefined) => {
+    kept.push(code != null ? FORMAT.code + code + FORMAT.code : all);
+    return String.fromCharCode(0xe100 + kept.length - 1);
+  });
+  for (const [st, re] of EMPHASIS) s = s.replace(re, (_, before: string, inner: string) => before + FORMAT[st] + inner + FORMAT[st]);
+  return s.replace(/[\uE100-\uEFFF]/g, (c) => kept[c.charCodeAt(0) - 0xe100] ?? c);
+}
+
+/** Formatted text as typed again: each style's mark where it was (for Edit, which puts a sent
+ *  message back in the box). */
+export function formatMarks(text: string): string {
+  return text.replace(MARKERS, (c) => MARK[STYLE_OF.get(c)!]);
+}
+
+/** Formatted text (a line) as HTML, `esc` escaping the text: <b>, <i>, <s> and <code>, nested
+ *  as they open and close. */
+export function formatHtml(text: string, esc: (s: string) => string): string {
+  const open: Style[] = [];
+  let out = '';
+  let run = '';
+  for (const c of text) {
+    const st = STYLE_OF.get(c);
+    if (!st) {
+      run += c;
+      continue;
+    }
+    out += esc(run);
+    run = '';
+    const k = open.lastIndexOf(st);
+    if (k < 0) {
+      open.push(st);
+      out += `<${TAG[st]}>`;
+    } else {
+      // Closed: those opened inside it close with it and open again after.
+      const inner = open.splice(k);
+      for (const x of [...inner].reverse()) out += `</${TAG[x]}>`;
+      for (const x of inner.slice(1)) out += `<${TAG[x]}>`;
+      open.push(...inner.slice(1));
+    }
+  }
+  out += esc(run);
+  for (const x of [...open].reverse()) out += `</${TAG[x]}>`;
+  return out;
+}
+
+/** A run of text the same throughout: how it's formatted. */
+export interface Run {
+  text: string;
+  styles: Style[];
+}
+/** Formatted text as runs, to draw: a line ends whatever is open. */
+export function formatRuns(text: string): Run[] {
+  const runs: Run[] = [];
+  let on: Style[] = [];
+  let run = '';
+  const push = () => {
+    if (run) runs.push({ text: run, styles: on });
+    run = '';
+  };
+  for (const c of text) {
+    const st = STYLE_OF.get(c);
+    if (st) {
+      push();
+      on = on.includes(st) ? on.filter((x) => x !== st) : [...on, st];
+    } else if (c === '\n' && on.length) {
+      push();
+      on = [];
+      run = c;
+    } else run += c;
+  }
+  push();
+  return runs;
+}
+
+/** ⌘B, ⌘I or ⌘⇧X in the box: the selection between `start` and `end` of `value` in `style`'s
+ *  marks, or out of them if it's in them already (just outside it, or its own ends), its spaces
+ *  at either end left outside; nothing selected, a pair of them with the caret between. What
+ *  goes where (`from`–`to` replaced by `insert`) and the selection after, around the same text. */
+export function toggleMark(value: string, start: number, end: number, style: Exclude<Style, 'code'>): { from: number; to: number; insert: string; start: number; end: number } {
+  const m = MARK[style];
+  // Around it already: the marks just outside it go.
+  if (start >= 1 && value[start - 1] === m && value[end] === m && (end > start || value[start - 2] !== m)) {
+    const text = value.slice(start, end);
+    return { from: start - 1, to: end + 1, insert: text, start: start - 1, end: end - 1 };
+  }
+  const sel = value.slice(start, end);
+  // Its own ends are the marks: they go.
+  if (sel.length >= 2 && sel.startsWith(m) && sel.endsWith(m)) {
+    return { from: start, to: end, insert: sel.slice(1, -1), start, end: end - 2 };
+  }
+  const lead = sel.length - sel.trimStart().length;
+  const trail = sel.trimStart().length - sel.trim().length;
+  const a = start + lead;
+  const b = Math.max(a, end - trail);
+  const text = value.slice(a, b);
+  return { from: a, to: b, insert: m + text + m, start: a + 1, end: b + 1 };
 }

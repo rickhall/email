@@ -12,22 +12,34 @@ import { showToast } from './Toast';
 // set for each computer, and nothing on one says what another has, so it's offered: when the
 // account is added, once on each computer for an account without it, and when tags or snooze
 // are used on one. "Not now" is remembered (Settings › Accounts › Services turns it on later).
+//
+// A Microsoft account whose mail is still on IMAP (added before mail went through Graph, or
+// where Graph wasn't allowed then) is asked once instead whether to get its mail through Graph:
+// that brings tags and snooze too, so it isn't offered them as well. Settings › Accounts › the
+// account › Connection switches it later.
 
-/** Why it's offered: just added, never asked on this computer, or tags/snooze wanted now. */
-type Why = 'added' | 'startup' | 'needed';
+/** Why it's offered: just added, never asked on this computer, tags/snooze wanted now, or the
+ *  mail itself to go through Graph (once). */
+type Why = 'added' | 'startup' | 'needed' | 'switch';
 
 const ASKED_KEY = 'graph.offered';
-const asked = (): string[] => {
+const SWITCH_ASKED_KEY = 'graph.switchOffered';
+const asked = (key = ASKED_KEY): string[] => {
   try {
-    return JSON.parse(localStorage.getItem(ASKED_KEY) ?? '[]') as string[];
+    return JSON.parse(localStorage.getItem(key) ?? '[]') as string[];
   } catch {
     return [];
   }
 };
-const markAsked = (email: string) => {
-  const all = asked();
-  if (!all.includes(email.toLowerCase())) localStorage.setItem(ASKED_KEY, JSON.stringify([...all, email.toLowerCase()]));
+const markAsked = (email: string, key = ASKED_KEY) => {
+  const all = asked(key);
+  if (!all.includes(email.toLowerCase())) localStorage.setItem(key, JSON.stringify([...all, email.toLowerCase()]));
 };
+
+/** A Microsoft account whose own mail is on IMAP (a shared mailbox goes with its account). */
+function onImap(a: Account): boolean {
+  return a.auth === 'microsoft' && !a.mailGraph && a.sharedOf == null;
+}
 
 /** A Microsoft account that could keep tags and snooze but doesn't (not a shared mailbox:
  *  that's its account's). */
@@ -47,8 +59,10 @@ const [request, setRequest] = createSignal<{ account: Account; why: Why } | null
 
 /** Offer it for this account now (asked for, or just added). */
 export function offerGraph(account: Account, why: Why): void {
-  if (!needsGraph(account) || request()) return;
+  if (request() || !(why === 'switch' ? onImap(account) : needsGraph(account))) return;
   markAsked(account.email);
+  // Just added on IMAP, Graph not allowed: asking to switch would only fail the same way.
+  if (why === 'switch' || why === 'added') markAsked(account.email, SWITCH_ASKED_KEY);
   setRequest({ account, why });
 }
 
@@ -58,17 +72,82 @@ export function GraphOfferHost() {
   createEffect(
     on([accounts, asking], ([list, questions]) => {
       if (!list || request() || questions) return;
-      const next = list.find((a) => needsGraph(a) && !asked().includes(a.email.toLowerCase()));
+      // Its mail through Graph first (tags and snooze come with it); else tags and snooze.
+      const toSwitch = list.find((a) => onImap(a) && !asked(SWITCH_ASKED_KEY).includes(a.email.toLowerCase()));
+      const next = toSwitch ?? list.find((a) => needsGraph(a) && !asked().includes(a.email.toLowerCase()));
       if (next)
         setTimeout(() => {
-          if (!asking()) offerGraph(next, 'startup');
+          if (!asking()) offerGraph(next, toSwitch ? 'switch' : 'startup');
         }, 3000);
     }),
   );
   return (
     <Show when={request()} keyed>
-      {(r) => <GraphDialog account={r.account} why={r.why} onClose={() => setRequest(null)} />}
+      {(r) =>
+        r.why === 'switch' ? (
+          <SwitchDialog account={r.account} onClose={() => setRequest(null)} />
+        ) : (
+          <GraphDialog account={r.account} why={r.why} onClose={() => setRequest(null)} />
+        )
+      }
     </Show>
+  );
+}
+
+/** Its mail through Microsoft Graph: as Settings › Accounts › Connection › Mail through does,
+ *  its shared mailboxes with it. */
+function SwitchDialog(props: { account: Account; onClose: () => void }) {
+  const [waiting, setWaiting] = createSignal(false);
+  const [err, setErr] = createSignal<string | null>(null);
+  const shared = () => (accounts() ?? []).filter((a) => a.sharedOf === props.account.id).map((a) => a.email);
+  const sw = async () => {
+    setErr(null);
+    setWaiting(true);
+    try {
+      await api.setMailGraph(props.account.id, true);
+      await reloadAccounts();
+      props.onClose();
+      showToast({ kind: 'ok', text: t('settings.account.mailWay.switched', { email: props.account.email }) });
+    } catch (e) {
+      // (Its own mail may have switched, its shared mailboxes not: the accounts say which.)
+      await reloadAccounts();
+      setErr(errorMessage(e));
+    } finally {
+      setWaiting(false);
+    }
+  };
+  const close = () => {
+    if (waiting()) void api.cancelSignIn();
+    props.onClose();
+  };
+  return (
+    <Modal label={t('graphOffer.switchLabel')} class="graph-offer" onClose={close} onBackdrop={false} focusCard>
+      <div class="modal-head">
+        <h2>{t('graphOffer.switchTitle', { email: props.account.email })}</h2>
+      </div>
+      <div class="acct-dialog-body">
+        <p>{t('graphOffer.switchWhy')}</p>
+        <p>{t('graphOffer.switchScan')}</p>
+        <Show when={shared().length}>
+          <p>{t('settings.account.mailWay.sharedImap', { names: shared().join(', ') })}</p>
+        </Show>
+        <p class="st-muted">{props.account.graph ? t('graphOffer.switchLater') : t('graphOffer.switchSignIn')}</p>
+        <Show when={err()}>
+          <p class="st-acct-msg error">{err()}</p>
+        </Show>
+      </div>
+      <div class="form-actions">
+        <button class="btn secondary" onClick={close}>
+          {t('graphOffer.notNow')}
+        </button>
+        <button class="btn primary swap" classList={{ busy: waiting() }} disabled={waiting()} onClick={() => void sw()}>
+          <span aria-hidden={waiting()}>{t('settings.account.mailWay.switch')}</span>
+          <span aria-hidden={!waiting()}>
+            <span class="spinner small on-accent" /> {t('graphOffer.waiting')}
+          </span>
+        </button>
+      </div>
+    </Modal>
   );
 }
 

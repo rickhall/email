@@ -1,6 +1,6 @@
-import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import type { MessageDetail } from '../api';
-import { PICTURE, pictureLine } from '../lib/chat';
+import { FORMAT, formatRuns, PICTURE, pictureLine, type Style } from '../lib/chat';
 import { t } from '../locales';
 import { CloseIcon } from './Icons';
 import { Modal } from './Modal';
@@ -10,6 +10,22 @@ import { LinkifiedText } from './Reader';
 // and pictures.
 
 const BLOCK = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'table', 'ul', 'ol', 'section', 'article', 'header', 'footer', 'dl', 'dt', 'dd', 'hr']);
+
+/** The tags a bubble shows formatted (#173), as `lib/chat.ts` marks them; styled spans and the
+ *  like are read as plain text. */
+const STYLE: Record<string, Style> = { b: 'b', strong: 'b', i: 'i', em: 'i', s: 's', del: 's', strike: 's', code: 'code' };
+
+/** `text` with formatting `st` on either side of each line's words, after any quote marks
+ *  (never across lines, nor on a picture's line or a signature's "-- "). */
+function formatted(text: string, st: Style): string {
+  const m = FORMAT[st];
+  return text
+    .split('\n')
+    .map((l) => (!l.trim() || PICTURE.test(l.trim()) || /^--\s?$/.test(l) ? l : l.replace(/^(\s*(?:>\s?)*)(.*?)(\s*)$/, (all, before: string, words: string, after: string) => (words ? before + m + words + m + after : all))))
+    .join('\n');
+}
+/** The tags of each style, to tell one inside another of the same (formatted once). */
+const TAGS_OF = (st: Style) => Object.keys(STYLE).filter((k) => STYLE[k] === st).join(',');
 
 /** The containers mail programs put a signature in: Gmail's, Outlook's, Thunderbird's, and this
  *  app's own (`lib/signatures.ts`). */
@@ -21,7 +37,8 @@ const pictures = new Map<string, string>();
 /** An HTML message's text: paragraphs apart (a blank line), line breaks and other blocks as
  *  lines, quotes (<blockquote>) as "> " lines, an inline picture (one the message carries, as a
  *  data: URL) as a line naming it, a signature's container under a "-- " line (where `newText`
- *  cuts, the whole message keeping it), styles left out. Outlook writes each
+ *  cuts, the whole message keeping it), bold, italic, strikethrough and code marked as
+ *  `FORMAT` (#173), other styles left out. Outlook writes each
  *  line as a paragraph of its own (`MsoNormal`, no margin), with an empty one between
  *  paragraphs: those are lines. */
 export function htmlText(html: string): string {
@@ -30,7 +47,8 @@ export function htmlText(html: string): string {
   const walk = (node: Node): string => {
     let s = '';
     node.childNodes.forEach((c) => {
-      if (c.nodeType === Node.TEXT_NODE) s += (c.textContent ?? '').replace(/\s+/g, ' ');
+      // (Without the characters that mark formatting here, should a message have them.)
+      if (c.nodeType === Node.TEXT_NODE) s += (c.textContent ?? '').replace(/\s+/g, ' ').replace(/[\uE000-\uE003]/g, '');
       else if (c.nodeType === Node.ELEMENT_NODE) {
         const tag = (c as Element).tagName.toLowerCase();
         if (tag === 'br') s += '\n';
@@ -46,6 +64,9 @@ export function htmlText(html: string): string {
           }
         } else if ((c as Element).matches(SIGNATURE)) {
           s += `\n-- \n${walk(c)}\n`;
+        } else if (STYLE[tag]) {
+          const st = STYLE[tag]!;
+          s += (c as Element).parentElement?.closest(TAGS_OF(st)) ? walk(c) : formatted(walk(c), st);
         } else if (tag === 'blockquote') {
           const inner = walk(c).replace(/\n{3,}/g, '\n\n').trim();
           s += `\n${inner.split('\n').map((l) => `> ${l.trim()}`).join('\n')}\n`;
@@ -67,6 +88,18 @@ export function htmlText(html: string): string {
 /** The picture shown over the window (a bubble's, clicked), if one is. */
 const [viewing, setViewing] = createSignal<string | null>(null);
 
+/** Text with its formatting (#173): bold, italic, strikethrough and code, links in any. */
+export function FormattedText(props: { text: string }) {
+  const runs = createMemo(() => formatRuns(props.text));
+  const wrap = (styles: Style[], text: string): JSX.Element => {
+    const [st, ...rest] = styles;
+    if (!st) return <LinkifiedText text={text} />;
+    const inner = wrap(rest, text);
+    return st === 'b' ? <strong>{inner}</strong> : st === 'i' ? <em>{inner}</em> : st === 's' ? <s>{inner}</s> : <code class="chat-code">{inner}</code>;
+  };
+  return <For each={runs()}>{(r) => wrap(r.styles, r.text)}</For>;
+}
+
 /** A paragraph: its text, and its pictures where they are (clicked, one shows over the window). */
 function Para(props: { text: string }) {
   const runs = createMemo(() => {
@@ -83,7 +116,7 @@ function Para(props: { text: string }) {
   return (
     <p class="chat-p">
       <For each={runs()}>
-        {(r) => (r.pic ? <img class="chat-pic" src={r.pic} alt="" draggable={false} onClick={() => setViewing(r.pic!)} /> : <LinkifiedText text={r.text!.replace(/^\n+|\n+$/g, '')} />)}
+        {(r) => (r.pic ? <img class="chat-pic" src={r.pic} alt="" draggable={false} onClick={() => setViewing(r.pic!)} /> : <FormattedText text={r.text!.replace(/^\n+|\n+$/g, '')} />)}
       </For>
     </p>
   );
