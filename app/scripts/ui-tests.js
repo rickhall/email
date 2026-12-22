@@ -10140,10 +10140,10 @@ describe('swiping a row sideways', () => {
       // be a swipe of its own on the row then under the pointer).
       await swipe(page, row, (await row.boundingBox()).width * 0.55);
       await page.waitForFunction(() => document.querySelector('.toast'));
-      await page.waitForTimeout(600);
       // (Then the results are read again: in Trash it's no longer among them, as for any delete.)
+      // No row is left swiped, once it has slid back.
+      await page.locator('.search-layer .row[data-swipe]').first().waitFor({ state: 'detached' });
       assert.equal(await page.evaluate(() => window.__left), false, 'it never flew off');
-      assert.equal(await page.locator('.search-layer .row[data-swipe]').count(), 0, 'no row left swiped');
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -10411,6 +10411,31 @@ describe('swiping a row sideways', () => {
         await close();
       }
     });
+
+    for (const [name, before, after] of [
+      ['before it was clear which way', [2, 2], [4, 6, 9, 14, 20, 26, 24, 20, 16, 12, 8, 4, 2]],
+      ['and its momentum grew', [5, 6], [16, 34, 30, 26, 20, 14, 8, 4, 2]],
+    ])
+      test(`a quick flick lifted ${name}: its momentum leaves no row hanging open`, async () => {
+        const { page, errors, close } = await openOn({ threaded: false });
+        try {
+          await liftMode(page);
+          const { row, id } = await aRow(page);
+          const box = await row.boundingBox();
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          for (const d of before) await page.mouse.wheel(d, 0);
+          await page.waitForTimeout(30);
+          await lift(page);
+          for (const d of after) await page.mouse.wheel(d, 0);
+          // Well before the 4 s a swipe with fingers on it is held.
+          await page.waitForTimeout(1800);
+          assert.equal(await page.locator('.folder-layer .row[data-swipe]').count(), 0);
+          assert.equal(await here(page, id).count(), 1, 'and nothing done');
+          assert.deepEqual(errors, []);
+        } finally {
+          await close();
+        }
+      });
 
     test('rows moving under a swipe held still (mail above going or coming) drop it: lifting acts on nothing', async () => {
       const { page, errors, close } = await openOn({ threaded: false });

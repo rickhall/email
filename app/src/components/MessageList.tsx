@@ -1555,7 +1555,11 @@ export function MessageList(props: {
   }
   function onLift() {
     const w = swiping;
-    if (!w || w.g.axis !== 'x' || w.g.done || w.busy) return;
+    if (!w || w.g.done || w.busy) return;
+    // Lifted before it was clear which way it went (a quick flick): what comes now is only its
+    // momentum, which mustn't take the row along, as no lift would come to let it go.
+    if (!w.g.axis) w.g = { ...w.g, done: true };
+    if (w.g.axis !== 'x') return;
     // Decided from where it was when they lifted: what comes after is the momentum, which would
     // count the flick twice (in how far, and in how fast), so a swipe stopped short could act.
     swipeDecide(w);
@@ -1642,8 +1646,15 @@ export function MessageList(props: {
     cancelAnimationFrame(swipeFrame);
   });
 
-  onMount(() => {
+  // Only while swiping is on: with a listener that may stop the wheel, the browser waits for it
+  // before each scroll of the list.
+  createEffect(() => {
+    if (!swipeOn()) return;
     scrollEl.addEventListener('wheel', onWheel, { passive: false });
+    onCleanup(() => scrollEl.removeEventListener('wheel', onWheel));
+  });
+
+  onMount(() => {
     void api.scrollLiftAvailable().then((yes) => (liftNative = yes));
     const unLift = events.onScrollLift(() => {
       liftSeen = true;
@@ -1660,7 +1671,6 @@ export function MessageList(props: {
   });
   onCleanup(() => {
     window.removeEventListener('keydown', onKey);
-    scrollEl.removeEventListener('wheel', onWheel);
   });
 
 

@@ -50,6 +50,9 @@ export interface Swipe {
   done: boolean;
   /** this event began a gesture (a pause before it, or a new swipe over the old one's momentum) */
   began: boolean;
+  /** it began over the momentum of the one before, without a pause: a new swipe, or (just after
+   *  the fingers lifted) that momentum itself, for which no lift will come */
+  over: boolean;
   /** time of its last event, and the last step's size */
   at: number;
   last: number;
@@ -57,7 +60,7 @@ export interface Swipe {
   hist: [number, number][];
 }
 
-export const newSwipe = (): Swipe => ({ x: 0, y: 0, axis: null, done: false, began: false, at: -Infinity, last: 0, hist: [] });
+export const newSwipe = (): Swipe => ({ x: 0, y: 0, axis: null, done: false, began: false, over: false, at: -Infinity, last: 0, hist: [] });
 
 /** Wheel deltas in pixels (a line is about 16, a page the height of the list). */
 export function wheelPixels(e: { deltaX: number; deltaY: number; deltaMode: number }, page = 600): [number, number] {
@@ -70,8 +73,10 @@ export function wheelPixels(e: { deltaX: number; deltaY: number; deltaMode: numb
  *  the row that had moved up under the pointer. */
 export const AGAIN_MIN = 6;
 
-/** How long without an event ends this gesture. */
-export const swipeWait = (s: Swipe, hold = SWIPE_HOLD_MS): number => (s.axis === 'x' && !s.done ? hold : SWIPE_QUIET_MS);
+/** How long without an event ends this gesture. One that may be only momentum (`over`) isn't
+ *  held for a lift that may never come. */
+export const swipeWait = (s: Swipe, hold = SWIPE_HOLD_MS): number =>
+  s.axis === 'x' && !s.done ? (s.over ? Math.min(hold, SWIPE_HOLD_MS) : hold) : SWIPE_QUIET_MS;
 
 /** The gesture after one more wheel event at time `at`: a new one if the last is over, or if
  *  this is a swipe begun over the momentum of one that has acted (a step much larger than the
@@ -83,6 +88,7 @@ export function swipeStep(s: Swipe, dx: number, dy: number, at: number, hold = S
   const fresh = pause || again;
   const n = fresh ? newSwipe() : { ...s };
   n.began = fresh;
+  if (fresh) n.over = again;
   n.at = at;
   if (n.done) {
     if (abs > 0) n.last = abs;
