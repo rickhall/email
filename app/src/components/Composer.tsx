@@ -9,12 +9,14 @@ import CodeBlock from '@tiptap/extension-code-block';
 import Heading from '@tiptap/extension-heading';
 import { Color, FontFamily, TextStyle } from '@tiptap/extension-text-style';
 import Highlight from '@tiptap/extension-highlight';
+import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import { mergeAttributes } from '@tiptap/core';
 import { Selection, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { DOMParser as PMDOMParser, Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model';
 import type { EditorView } from '@tiptap/pm/view';
 import { pastedPictures, scalePicture } from '../lib/pictures';
 import { autoLinks } from '../lib/textParts';
+import { CELL_STYLE, HEAD_STYLE, TABLE_STYLE, withoutLayoutTables } from '../lib/tables';
 import type { Addr } from '../api';
 import { accounts } from '../state';
 import {
@@ -39,7 +41,7 @@ import { GMAIL_LIMIT } from '../lib/compose';
 import { MOD } from '../lib/shortcuts';
 import { DRAG, platform } from '../lib/platform';
 import { confirmDialog } from './Actions';
-import { CloseIcon, ForwardIcon, HighlighterIcon, LinkIcon, MailIcon, PaperclipIcon, ReplyAllIcon, ReplyIcon, SmileIcon, TrashIcon } from './Icons';
+import { CloseIcon, ForwardIcon, HighlighterIcon, LinkIcon, MailIcon, PaperclipIcon, ReplyAllIcon, ReplyIcon, SmileIcon, TableIcon, TrashIcon } from './Icons';
 import { AutoHeightFrame } from './AutoHeightFrame';
 import { buildSrcdoc } from './Reader';
 import { fmtSize } from '../lib/format';
@@ -52,6 +54,7 @@ import { QuoteBlock, blockId, lettingGo, quoteStart } from './QuoteBlock';
 import { splitQuote } from '../lib/quoteBlocks';
 import { t } from '../locales';
 import { EmojiPicker } from './EmojiPicker';
+import { TableMenu } from './TableMenu';
 
 /** The quoted original under the text: read-only, at the composer's margins. */
 const QUOTE_FRAME_CSS = 'html{overflow-y:hidden}body{padding:0 0 12px}';
@@ -495,6 +498,30 @@ function Toolbar(props: {
     setEmojiOpen(false);
     props.editor()?.chain().focus().insertContent(e).run();
   };
+  // The Table button's popup: a new table's size, or what to do with the one the cursor is in.
+  const [tableOpen, setTableOpen] = createSignal(false);
+  let tableEl: HTMLDivElement | undefined;
+  createEffect(() => {
+    if (!tableOpen()) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Element;
+      if (!tableEl?.contains(t) && !t.closest?.('.fmt-table-btn')) setTableOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setTableOpen(false);
+        props.editor()?.commands.focus();
+      }
+    };
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    onCleanup(() => {
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    });
+  });
   const openLink = () => setLinking(true);
   // Opened from the button or ⌘K: start from the link under the cursor, if any.
   createEffect(() => {
@@ -594,6 +621,24 @@ function Toolbar(props: {
         <B label={t('composer.toolbar.codeBlock')} key={keyText('C', { alt: true })} name="codeBlock" onClick={run((e) => e.chain().focus().toggleCodeBlock().run())}>
           {'{ }'}
         </B>
+        <span class="fmt-color">
+          <button
+            class="fmt-btn fmt-table-btn"
+            tabIndex={-1}
+            classList={{ on: tableOpen() || active('table') }}
+            title={t('composer.toolbar.table')}
+            aria-label={t('composer.toolbar.table')}
+            aria-haspopup="true"
+            aria-expanded={tableOpen()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setTableOpen(!tableOpen())}
+          >
+            <TableIcon size={15} />
+          </button>
+          <Show when={tableOpen() && props.editor()}>
+            {(ed) => <TableMenu ref={(el) => (tableEl = el)} editor={ed()} onDone={() => setTableOpen(false)} />}
+          </Show>
+        </span>
         <span class="fmt-sep" />
         <span class="fmt-color">
           <button
@@ -706,6 +751,8 @@ const CodeBlockLines = CodeBlock.extend({
             }
             return true;
           }
+          // In a table: its cells hold no code blocks (and the table isn't made one).
+          for (let d = $from.depth; d > 0; d--) if ($from.node(d).type.name === 'table') return false;
           // Within one line: as TipTap does.
           if ($from.sameParent($to) && !hasLineBreak($from.parent)) return commands.toggleNode(this.name, 'paragraph', attributes);
           // Lines of a paragraph that has line breaks (as text pasted from a chat or the source
@@ -758,6 +805,30 @@ const SizedHeading = Heading.extend({
   },
 });
 
+/** Tables, styled inline as sent (`lib/tables.ts`); `data-grid` tells the core which are the
+ *  message's own (`compose::plain_text`). A cell holds text and lists. */
+const MailTable = Table.extend({
+  renderHTML() {
+    return ['table', { 'data-grid': '', style: TABLE_STYLE }, ['tbody', 0]];
+  },
+});
+const CELL_CONTENT = '(paragraph | bulletList | orderedList)+';
+const TABLE = [
+  // (No view of its own: shown as it's sent.)
+  MailTable.configure({ View: null }),
+  TableRow,
+  TableCell.extend({ content: CELL_CONTENT }).configure({ HTMLAttributes: { style: CELL_STYLE } }),
+  TableHeader.extend({ content: CELL_CONTENT }).configure({ HTMLAttributes: { style: HEAD_STYLE } }),
+];
+
+/** HTML from elsewhere (a draft another app wrote), its layout tables taken apart. */
+function withRealTables(html: string): string {
+  if (!/<table[\s>]/i.test(html)) return html;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  withoutLayoutTables(doc.body);
+  return doc.body.innerHTML;
+}
+
 /** The colours offered: readable on the white a message is read on (and the theme's own). */
 const TEXT_COLORS: { name: string; value: string | null }[] = [
   { name: t('composer.colors.default'), value: null },
@@ -804,10 +875,12 @@ function isPastePlain(e: KeyboardEvent): boolean {
  *    colors with a hue that read on white stay. A highlight stays only if it's light.
  *  - Code (a block in a monospace font with its spacing kept, as VS Code and other editors copy
  *    it, or a `<pre>` with colors): a code block, a line each, with its indentation and its
- *    colors. */
+ *    colors.
+ *  - A table (a spreadsheet's cells, a page's) stays one; one that lays a page out doesn't. */
 function pastedHtml(html: string): string {
   if (html.includes('data-pm-slice')) return html;
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  withoutLayoutTables(doc.body, isCodeBlock);
   for (const block of [...doc.body.querySelectorAll<HTMLElement>('div, pre, p, td')]) {
     if (!block.isConnected || !isCodeBlock(block) || (block.parentElement && block.parentElement.closest('[data-code-done]'))) continue;
     block.replaceWith(codeBlockOf(doc, block));
@@ -1117,6 +1190,7 @@ export function Composer() {
         }),
         // `# `, `## `, `### ` (⌥⌘1–3): headings, sized for a message, not a page.
         SizedHeading.configure({ levels: [1, 2, 3] }),
+        ...TABLE,
         Placeholder.configure({ placeholder: t('composer.placeholder') }),
         // Pictures pasted in sit in the text (sized by dragging a corner); sent as inline parts.
         Image.configure({
@@ -1142,7 +1216,9 @@ export function Composer() {
         // A picture on the clipboard (a screenshot, an image copied from a page): into the
         // message where the cursor is, not attached. Files dropped on the window still attach.
         handlePaste: (_view, event) => {
-          const files = pastedPictures(event.clipboardData);
+          // (Excel puts a picture of the cells beside them: the cells.)
+          const cells = /<table[\s>]/i.test(event.clipboardData?.getData('text/html') ?? '');
+          const files = cells ? [] : pastedPictures(event.clipboardData);
           if (!files.length) return pasteIntoCode(_view, event);
           void (async () => {
             for (const f of files) {
@@ -1158,7 +1234,7 @@ export function Composer() {
           return true;
         },
       },
-      content: c0.html,
+      content: withRealTables(c0.html),
       onUpdate: ({ editor: e }) => updateCompose({ html: e.isEmpty ? '' : e.getHTML() }),
       onTransaction: () => setTick((t) => t + 1),
     });

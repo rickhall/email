@@ -130,8 +130,21 @@ pub struct InlineImage {
 /// and lines. Paragraphs are a blank line apart (the parser ends each with a line break alone,
 /// which runs them together), and never more than one; a code block keeps its lines and
 /// indentation (blank ones too), fenced with ``` (as in Markdown, and as the composer takes
-/// it), inline code is in backticks, and a horizontal line is `---`.
+/// it), inline code is in backticks, and a horizontal line is `---`. The composer's own tables
+/// (`data-grid`) are columns that line up (`table_text`).
 pub fn plain_text(html: &str) -> String {
+    const OPEN: &str = "<table data-grid";
+    let mut tables: Vec<String> = Vec::new();
+    let mut rest = html;
+    let mut without = String::new();
+    while let Some(start) = rest.find(OPEN) {
+        let Some(end) = rest[start..].find("</table>").map(|i| start + i) else { break };
+        without.push_str(&rest[..start]);
+        without.push_str(&format!("<p>\u{1}TABLE{}\u{1}</p>", tables.len()));
+        tables.push(table_text(&rest[start..end]));
+        rest = &rest[end + "</table>".len()..];
+    }
+    let html = &(without + rest);
     let lower = html.to_ascii_lowercase();
     let mut blocks: Vec<String> = Vec::new();
     let mut out = String::with_capacity(html.len());
@@ -157,7 +170,55 @@ pub fn plain_text(html: &str) -> String {
     for (i, code) in blocks.iter().enumerate() {
         text = text.replace(&format!("\u{1}CODEBLOCK{i}\u{1}"), &format!("```\n{}\n```", code.trim_end_matches('\n')));
     }
+    for (i, table) in tables.iter().enumerate() {
+        text = text.replace(&format!("\u{1}TABLE{i}\u{1}"), table);
+    }
     quotes_as_marks(&text)
+}
+
+/// A table in the composer's HTML as text: a line per row, its columns lined up, and a line of
+/// dashes under a row of headings. Too wide for that (a mail program would wrap its lines), the
+/// cells are apart by " | " instead. A cell's lines go on one.
+fn table_text(html: &str) -> String {
+    const WIDEST: usize = 78;
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut heading = false;
+    for (r, row) in html.split("<tr").skip(1).enumerate() {
+        let mut cells = Vec::new();
+        let mut at = 0;
+        let mut all_headings = true;
+        while let Some(i) = row[at..].find("<t").map(|i| at + i) {
+            let th = row[i..].starts_with("<th");
+            if !th && !row[i..].starts_with("<td") {
+                at = i + 2;
+                continue;
+            }
+            let Some(open) = row[i..].find('>').map(|e| i + e + 1) else { break };
+            let Some(close) = row[open..].find(if th { "</th>" } else { "</td>" }).map(|e| open + e) else { break };
+            all_headings &= th;
+            cells.push(plain_text(&row[open..close]).split_whitespace().collect::<Vec<_>>().join(" "));
+            // One over several columns: the others empty, so those after it stay in theirs.
+            let span = row[i..open].split("colspan=\"").nth(1).and_then(|s| s.split('"').next()?.parse().ok()).unwrap_or(1usize);
+            cells.extend((1..span.min(100)).map(|_| String::new()));
+            at = close;
+        }
+        heading |= r == 0 && all_headings && !cells.is_empty();
+        rows.push(cells);
+    }
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let width: Vec<usize> = (0..columns).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|t| t.chars().count()).max().unwrap_or(0)).collect();
+    if width.iter().sum::<usize>() + 2 * columns.saturating_sub(1) > WIDEST {
+        return rows.iter().map(|r| r.join(" | ")).collect::<Vec<_>>().join("\n");
+    }
+    let line = |cells: &[String]| {
+        let padded: Vec<String> = cells.iter().zip(&width).map(|(t, w)| format!("{t:<w$}")).collect();
+        padded.join("  ").trim_end().to_string()
+    };
+    let mut out: Vec<String> = rows.iter().map(|r| line(r)).collect();
+    if heading {
+        out.insert(1, line(&width.iter().map(|w| "-".repeat(*w)).collect::<Vec<_>>()));
+    }
+    out.join("\n")
 }
 
 /// A line break after each paragraph's end, which the parser makes a line break too: a blank
@@ -738,6 +799,23 @@ mod tests {
         let quoted = plain_text("<p>Yes.</p><blockquote style=\"x\"><p>Lunch?</p><blockquote><p>Earlier</p></blockquote><p>Or dinner.</p></blockquote><p>Bye</p>");
         let lines: Vec<&str> = quoted.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
         assert_eq!(lines, ["Yes.", "> Lunch?", ">", "> > Earlier", ">", "> Or dinner.", "Bye"], "{quoted}");
+    }
+
+    #[test]
+    fn plain_text_lines_up_a_tables_columns() {
+        let cell = |t: &str, x: &str| format!("<{t} style=\"border:1px solid\"><p style=\"margin:0\">{x}</p></{t}>");
+        let row = |t: &str, a: &str, b: &str| format!("<tr>{}{}</tr>", cell(t, a), cell(t, b));
+        let table = |rows: String| format!("<table data-grid=\"\" style=\"x\"><tbody>{rows}</tbody></table>");
+        let html = format!("<p>Prices:</p>{}<p>Bye</p>", table(row("th", "Item", "Price") + &row("td", "<b>Green</b> apples", "3 &amp; up") + &row("td", "", "Two</p><p>lines")));
+        assert_eq!(plain_text(&html), "Prices:\n\nItem          Price\n------------  ---------\nGreen apples  3 & up\n              Two lines\n\nBye");
+        // Without headings, no line under the first row; a cell over two columns.
+        let wide = table(row("td", "a", "b") + "<tr><td colspan=\"2\"><p>both</p></td></tr>");
+        assert_eq!(plain_text(&wide), "a     b\nboth");
+        // Wider than a line of mail: not padded.
+        let long = "word ".repeat(20);
+        assert_eq!(plain_text(&table(row("td", &long, "b"))), format!("{} | b", long.trim()));
+        // In a quote, its lines are marked.
+        assert_eq!(plain_text(&format!("<blockquote>{}</blockquote>", table(row("td", "a", "b")))), "> a  b");
     }
 
     #[test]

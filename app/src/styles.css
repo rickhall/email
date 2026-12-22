@@ -2126,6 +2126,18 @@ body.resizing iframe {
   border-radius: 4px;
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
+/* A code block in a bubble: its lines and spacing as they are, wrapped when too long. */
+.chat-pre {
+  display: block;
+  margin: 2px 0;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
 .chat-pic {
   display: block;
   max-width: 100%;
@@ -9125,6 +9137,86 @@ body.dragging-message iframe {
   border: 1px solid var(--sep);
   background: var(--bg-elev);
   box-shadow: var(--shadow-card);
+}
+/* The Table button's popup: a grid to pick a size from, or a table's actions */
+.tbl-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--sep);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-card);
+  cursor: default;
+}
+.tbl-menu[role='menu'] {
+  padding: 5px;
+}
+.tbl-grid {
+  display: grid;
+}
+/* (The gap is inside each cell, so the pointer is always over one.) */
+.tbl-cell {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  background-clip: padding-box;
+}
+.tbl-cell.on {
+  background-color: var(--accent);
+}
+.tbl-size {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.tbl-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 26px;
+  padding: 0 12px 0 4px;
+  border-radius: 5px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--text);
+}
+.tbl-item:hover {
+  background: var(--bg-hover);
+}
+.tbl-check {
+  width: 20px;
+  text-align: center;
+}
+.tbl-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--sep);
+}
+/* A table in the text, in the theme's colors (the inline style is what's sent) */
+.cmp-editor .ProseMirror :is(td, th) {
+  position: relative;
+  border-color: var(--sep-strong) !important;
+}
+.cmp-editor .ProseMirror th {
+  background: var(--bg-hover) !important;
+}
+.cmp-editor .ProseMirror :is(td, th) > :last-child {
+  margin-bottom: 0;
+}
+.cmp-editor .ProseMirror .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none;
 }
 /* The emoji picker (Composer's Emoji button): one size whatever is searched, so nothing moves. */
 .emoji-picker {

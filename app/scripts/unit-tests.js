@@ -10,12 +10,13 @@ import { accountMarks, hash } from '../src/lib/accountMarks.ts';
 import { parseMailto } from '../src/lib/mailto.ts';
 import { monthGrid, parseTime, stepTime } from '../src/lib/clock.ts';
 import { declaredSize, rescueHttpImages } from '../src/lib/images.ts';
-import { autoLinks, fencedParts } from '../src/lib/textParts.ts';
+import { cellLines } from '../src/lib/tables.ts';
+import { autoLinks, fencedParts, inCodeBlock } from '../src/lib/textParts.ts';
 import { folderLayout } from '../src/lib/folderLayout.ts';
 import { analyzePlain } from '../src/lib/quotes.ts';
 import { tallFrameMedia, tallMedia } from '../src/lib/frameMedia.ts';
 import { EMOJI, searchEmoji } from '../src/lib/emoji.ts';
-import { chatLike, commonTail, editText, FORMAT, formatHtml, formatMarks, formatRuns, marksFormat, mayBeReaction, newText, PICTURE, pictureLine, reactionEmoji, readsAsEdit, toggleMark, unformatted, withoutSignOff, withoutTail } from '../src/lib/chat.ts';
+import { chatLike, CODE_LINE, codeParts, commonTail, editText, FORMAT, formatHtml, formatMarks, formatRuns, marksFormat, mayBeReaction, newText, PICTURE, pictureLine, reactionEmoji, readsAsEdit, toggleMark, unformatted, withoutSignOff, withoutTail } from '../src/lib/chat.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { devConfig, tauriArgs } from './tauri-args.js';
 import { translator } from '../src/lib/i18n.ts';
@@ -37,6 +38,13 @@ const addrs = (list) => list.map((x) => x.addr);
 
 const reply = { to: [a('ann@example.com', 'Ann')], cc: [] };
 const replyAll = { to: [a('ann@example.com', 'Ann'), a('bob@example.com')], cc: [a('cy@example.com'), a('di@example.com')] };
+
+test('a table’s cells go without their paragraphs’ margins; the text around it as it was', () => {
+  assert.equal(
+    cellLines('<p>Hi</p><table data-grid=""><tbody><tr><th style="a"><p>A</p></th><td><p>1</p><p>2</p></td></tr></tbody></table><p>Bye</p>'),
+    '<p>Hi</p><table data-grid=""><tbody><tr><th style="a"><p style="margin:0">A</p></th><td><p style="margin:0">1</p><p style="margin:0">2</p></td></tr></tbody></table><p>Bye</p>',
+  );
+});
 
 test('reply all adds the others, each in its field', () => {
   const next = switchRecipients({ to: reply.to, cc: [], bcc: [] }, reply, replyAll);
@@ -862,6 +870,42 @@ test('chat formatting (#173): ⌘B, ⌘I and ⌘⇧X put the selection in marks,
   // Spaces at the selection's ends stay outside the marks.
   assert.deepEqual(apply('Plain loud ', 5, 11, 'i'), ['Plain _loud_ ', 'loud']);
   assert.deepEqual(apply('Plain', 5, 5, 's'), ['Plain~~', '']);
+});
+
+test('chat: an edit that ends as the message it edits keeps its end (#149)', () => {
+  const old = 'Here are the numbers:\n\nacct 4 141\n\nShould I try it again, or would you rather it cleaned up?';
+  // As this app sends one: what it changes quoted above, ✏️ and the new text, its last paragraph unchanged.
+  const edit = `> ${old.split('\n').join('\n> ')}\n\n\u270F\uFE0F Here are the numbers:\n\nacct 4 141 (all synced)\n\nShould I try it again, or would you rather it cleaned up?`;
+  const n = newText(edit, [old]);
+  assert.match(n.text, /\u270F\uFE0F Here are the numbers:\n\nacct 4 141 \(all synced\)\n\nShould I try it again, or would you rather it cleaned up\?$/);
+  assert.equal(n.cut, false);
+  // A marked quote under it still goes.
+  const quoted = `${edit}\n\nOn Monday, Jane Doe wrote:\n> Earlier words that are long enough`;
+  assert.match(newText(quoted, [old]).text, /would you rather it cleaned up\?$/);
+  // An ordinary reply's quote of the message before is still left out.
+  assert.equal(newText(`Sure.\n\n${old}`, [old]).text, 'Sure.');
+});
+
+test('chat code blocks: lines between ``` lines in the box, a block in the bubble, and back as typed for Edit', () => {
+  // Enter is a new line in a block not closed yet, and sends after it's closed.
+  assert.equal(inCodeBlock('Run:\n```'), true);
+  assert.equal(inCodeBlock('Run:\n```sh\nls'), true);
+  assert.equal(inCodeBlock('Run:\n```\nls\n```'), false);
+  assert.equal(inCodeBlock('Plain'), false);
+  // ``` with other words on its line is text: no block opened or closed by it, and nothing lost.
+  assert.equal(inCodeBlock('```ls -l```'), false);
+  assert.deepEqual(fencedParts('Try:\n```ls -l```\nthen this'), [{ code: false, text: 'Try:\n```ls -l```\nthen this' }]);
+  assert.equal(inCodeBlock('```\nls\n``` and then'), true);
+  assert.deepEqual(fencedParts('```\nls\n``` and then'), [{ code: true, text: 'ls\n``` and then' }]);
+  // A bubble's text: each line of a block marked, blank ones too; it's drawn as one block.
+  const text = `Run:\n${CODE_LINE}ls  -l\n${CODE_LINE}\n${CODE_LINE}cd ..\nDone.`;
+  assert.deepEqual(codeParts(text), [{ text: 'Run:' }, { code: 'ls  -l\n\ncd ..' }, { text: 'Done.' }]);
+  // Edit gives the fences back; compared, the marks aren't there.
+  assert.equal(formatMarks(text), 'Run:\n```\nls  -l\n\ncd ..\n```\nDone.');
+  assert.equal(formatMarks(`${CODE_LINE}x`), '```\nx\n```');
+  // As the bubble reads it, paragraphs a blank line apart: not those next to the block.
+  assert.equal(formatMarks(`Run:\n\n${CODE_LINE}ls\n\nDone.\n\nBye.`), 'Run:\n```\nls\n```\nDone.\n\nBye.');
+  assert.equal(unformatted(text), 'Run:\nls  -l\n\ncd ..\nDone.');
 });
 
 test('chat: an edit’s text, and whether a bubble’s text reads as one (#149)', () => {

@@ -1,7 +1,8 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Attachment, type FileInfo, type MessageSummary } from '../api';
-import { PICTURE, commonTail, editText, formatHtml, formatMarks, marksFormat, mayBeReaction, newText, reactionEmoji, readsAsEdit, toggleMark, unformatted, withoutSignOff, withoutTail } from '../lib/chat';
+import { fencedParts, inCodeBlock } from '../lib/textParts';
+import { PICTURE, codeParts, commonTail, editText, formatHtml, formatMarks, marksFormat, mayBeReaction, newText, reactionEmoji, readsAsEdit, toggleMark, unformatted, withoutSignOff, withoutTail } from '../lib/chat';
 import { chatEnter, chatSends, GMAIL_LIMIT, QUOTE_STYLE, letGoChatDraft, reopen, saveChatDraft, sendingToast, sendReplyNow, undoSeconds, type ChatBox, type ComposeState } from '../lib/compose';
 import { MOD } from '../lib/shortcuts';
 import { onFileDropOn, pickFiles } from '../lib/windows';
@@ -914,15 +915,17 @@ export function ChatView(props: {
 
   // Each line a paragraph, as Enter makes one in the compose window: the reply looks the same
   // wherever it's read (blank lines in between add nothing). Its marks are formatting (#173):
-  // *bold*, _italic_, ~strikethrough~ and `code`.
+  // *bold*, _italic_, ~strikethrough~ and `code`. Lines between ``` lines are a code block, as
+  // they are.
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const html = (text: string) =>
+  const linesHtml = (text: string) =>
     text
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean)
       .map((p) => `<p>${formatHtml(marksFormat(p), esc)}</p>`)
       .join('');
+  const html = (text: string) => fencedParts(text).map((p) => (p.code ? `<pre><code>${esc(p.text)}</code></pre>` : linesHtml(p.text))).join('');
 
   /** What a reply quotes: the bubble it answers, as shown (no pictures), not the whole message
    *  with the history quoted under it. Lines marked with ">" as a quote within it. */
@@ -933,8 +936,11 @@ export function ChatView(props: {
       .filter((ls) => ls.length)
       .map((ls) => {
         const q = ls.every((l) => /^\s*>/.test(l));
-        const body = ls.map((l) => formatHtml((q ? l.replace(/^\s*>\s?/, '') : l).trim(), esc)).join('<br>');
-        return q ? `<blockquote style="${QUOTE_STYLE}"><p>${body}</p></blockquote>` : `<p>${body}</p>`;
+        if (q) return `<blockquote style="${QUOTE_STYLE}"><p>${ls.map((l) => formatHtml(l.replace(/^\s*>\s?/, '').trim(), esc)).join('<br>')}</p></blockquote>`;
+        // Its code blocks as blocks, their spacing kept.
+        return codeParts(ls.join('\n'))
+          .map((x) => ('code' in x ? `<pre><code>${esc(x.code)}</code></pre>` : `<p>${x.text.split('\n').map((l) => formatHtml(l.trim(), esc)).join('<br>')}</p>`))
+          .join('');
       })
       .join('');
 
@@ -1349,7 +1355,9 @@ export function ChatView(props: {
               // General › Sending); ⌘↵ / Ctrl+Enter sends either way. (Not while an input method
               // is composing.)
               const mod = e.metaKey || e.ctrlKey;
-              if (e.key === 'Enter' && !e.altKey && !e.isComposing && (mod || (chatEnter() === 'send' && !e.shiftKey))) {
+              // In a code block (after a ``` line not closed yet), Enter is a new line too.
+              const inCode = () => inCodeBlock(e.currentTarget.value.slice(0, e.currentTarget.selectionStart));
+              if (e.key === 'Enter' && !e.altKey && !e.isComposing && (mod || (chatEnter() === 'send' && !e.shiftKey && !inCode()))) {
                 e.preventDefault();
                 void send();
               } else if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !draft() && !files().length && !pics().length) {

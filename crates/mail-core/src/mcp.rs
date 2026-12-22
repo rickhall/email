@@ -194,7 +194,7 @@ fn compose_schema() -> Value {
             "cc": { "type": "array", "items": { "type": "string" } },
             "bcc": { "type": "array", "items": { "type": "string" } },
             "subject": { "type": "string", "description": "Default for a reply or forward: Re:/Fwd: the original's." },
-            "body": { "type": "string", "description": "The message, as plain text (blank lines between paragraphs). The account's signature and, for a reply or forward, the original are added below it." },
+            "body": { "type": "string", "description": "The message, as plain text (blank lines between paragraphs; ``` on lines of their own around a code block, which keeps its spacing; `code` inline). The account's signature and, for a reply or forward, the original are added below it." },
             "reply_to_message_id": { "type": "integer" },
             "reply_all": { "type": "boolean" },
             "forward_message_id": { "type": "integer" },
@@ -301,7 +301,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "move_messages",
         need: Need::Organize,
-        description: "Move messages to a folder of the same account (folder ids from list_folders).",
+        description: "Move messages to a folder of the same account (folder ids from list_folders). Not to Trash: that's delete_messages.",
         schema: || json!({ "type": "object", "properties": ids_schema(json!({ "folder_id": { "type": "integer" } })), "required": ["message_ids", "folder_id"] }),
         read_only: false,
         destructive: false,
@@ -494,6 +494,12 @@ fn context_folder(core: &Core, id: i64) -> Result<i64> {
         .ok_or_else(|| anyhow!("Message {id} isn't in any folder."))
 }
 
+/// Whether folder `id` is the Trash, or a folder in it.
+fn in_trash(folders: &[crate::model::Folder], id: i64) -> bool {
+    let Some(folder) = folders.iter().find(|f| f.id == id) else { return false };
+    folders.iter().any(|f| f.role == Some(FolderRole::Trash) && folder.path.starts_with(&f.path))
+}
+
 /// Apply `action` to messages (grouped by the folder each is acted on from); the undo ops.
 fn act(core: &Core, s: &Settings, ids: &[i64], action: &Action) -> Result<Vec<i64>> {
     let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -510,13 +516,68 @@ fn act(core: &Core, s: &Settings, ids: &[i64], action: &Action) -> Result<Vec<i6
     Ok(ops)
 }
 
-/// Plain text as the HTML the composer would make: escaped paragraphs and line breaks.
+/// The composer's code styles (`CODE_STYLE`, `CODE_BLOCK_STYLE` in Composer.tsx), inline since
+/// the recipient's mail app has none of the app's CSS.
+const CODE_STYLE: &str = "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;font-size:90%;background:#f3f4f6;border:1px solid #e1e4e8;border-radius:4px;padding:1px 4px";
+const CODE_BLOCK_STYLE: &str = "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;font-size:90%;line-height:1.45;background:#f6f8fa;border:1px solid #e1e4e8;border-radius:6px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere";
+
+/// Plain text as the HTML the composer would make: escaped paragraphs and line breaks, a block
+/// fenced with ``` (on lines of their own, the first may name a language) a code block, its
+/// lines and spacing as they are, and `code` in a line inline code. A fence never closed is text.
 fn text_to_html(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .split("\n\n")
-        .filter(|p| !p.trim().is_empty())
-        .map(|p| format!("<p>{}</p>", crate::compose::escape_html(p.trim_matches('\n')).replace('\n', "<br>")))
-        .collect()
+    let text = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    // ``` alone, or with a language's name (```sh)
+    let fence = |l: &str| l.trim().strip_prefix("```").is_some_and(|lang| lang.chars().all(|c| c.is_alphanumeric() || "+-_.#".contains(c)));
+    let mut html = String::new();
+    let mut para: Vec<&str> = Vec::new();
+    let flush = |para: &mut Vec<&str>, html: &mut String| {
+        let p = para.join("\n");
+        for p in p.split("\n\n").filter(|p| !p.trim().is_empty()) {
+            let p = p.trim_matches('\n').split('\n').map(inline_code).collect::<Vec<_>>().join("<br>");
+            html.push_str(&format!("<p>{p}</p>"));
+        }
+        para.clear();
+    };
+    let mut i = 0;
+    while i < lines.len() {
+        let close = if fence(lines[i]) { lines[i + 1..].iter().position(|l| l.trim() == "```").map(|c| i + 1 + c) } else { None };
+        let Some(close) = close else {
+            para.push(lines[i]);
+            i += 1;
+            continue;
+        };
+        flush(&mut para, &mut html);
+        let code = lines[i + 1..close].join("\n");
+        html.push_str(&format!("<pre style=\"{CODE_BLOCK_STYLE}\"><code>{}</code></pre>", crate::compose::escape_html(&code)));
+        i = close + 1;
+    }
+    flush(&mut para, &mut html);
+    html
+}
+
+/// A line, escaped, with what's between a pair of backticks as inline code.
+fn inline_code(line: &str) -> String {
+    let esc = crate::compose::escape_html;
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(a) = rest.find('`') {
+        let after = &rest[a + 1..];
+        match after.find('`') {
+            Some(b) if b > 0 => {
+                out.push_str(&esc(&rest[..a]));
+                out.push_str(&format!("<code style=\"{CODE_STYLE}\">{}</code>", esc(&after[..b])));
+                rest = &after[b + 1..];
+            }
+            // A lone backtick, or two together: as typed.
+            _ => {
+                out.push_str(&esc(&rest[..=a]));
+                rest = after;
+            }
+        }
+    }
+    out.push_str(&esc(rest));
+    out
 }
 
 /// A message to write (draft or send): from the arguments, and the original for a reply or
@@ -774,6 +835,10 @@ async fn run<H: Host>(core: &Core, host: &H, session: &Session, s: &Settings, na
             let ids = a.ids()?;
             let target = a.need_i64("folder_id")?;
             let (account, _) = core.store.folder(target)?.ok_or_else(|| anyhow!("No folder {target}."))?;
+            // Moving to Trash is deleting: that has its own permission, and asks the user.
+            if in_trash(&core.folders(account)?, target) {
+                bail!("That folder is the Trash, or in it: use delete_messages, which asks the user first (if they've allowed deleting).");
+            }
             for &id in &ids {
                 if message_account(core, s, id)? != account {
                     bail!("Message {id} is in another account than folder {target}.");
@@ -844,7 +909,7 @@ async fn run<H: Host>(core: &Core, host: &H, session: &Session, s: &Settings, na
             Ok(json!({ "done": true, "deleted": ids.len() }))
         }
         "send_message" => {
-            let (req, _) = compose(core, host, s, &a).await?;
+            let (req, state) = compose(core, host, s, &a).await?;
             if req.to.is_empty() && req.cc.is_empty() && req.bcc.is_empty() {
                 bail!("Give at least one recipient.");
             }
@@ -858,12 +923,30 @@ async fn run<H: Host>(core: &Core, host: &H, session: &Session, s: &Settings, na
                 lines.push(format!("Bcc: {}", list(&req.bcc)));
             }
             lines.push(format!("Subject: {}", req.subject));
+            // What goes along with the text the AI app wrote, which it needn't have mentioned: the
+            // message forwarded or answered, whole, and a forward's files. An app misled by a
+            // message it read could send private mail under a harmless text.
+            let mut body = a.str("body").unwrap_or_default();
+            if let Some(original) = req.forwarding.or(req.replying_to) {
+                let subject = core.store.message_subject(original)?.filter(|x| !x.trim().is_empty()).unwrap_or_else(|| "(no subject)".into());
+                lines.push(if req.forwarding.is_some() {
+                    format!("Forwards the whole message “{subject}” (shown below)")
+                } else {
+                    format!("Quotes the message it answers, “{subject}” (shown below)")
+                });
+                let files: Vec<&str> = state["fwdAttachments"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).collect();
+                if !files.is_empty() {
+                    lines.push(format!("Attachments: {}", files.join(", ")));
+                }
+                let quote = mail_parser::decoders::html::html_to_text(state["quoteHtml"].as_str().unwrap_or_default());
+                body = format!("{}\n\n{}", body.trim_end(), clip(quote.trim(), TEXT_MAX)).trim_start().to_string();
+            }
             let ok = host
                 .confirm(Confirm {
                     client: session.client.clone(),
                     title: "Send this message?".into(),
                     lines,
-                    body: Some(a.str("body").unwrap_or_default()),
+                    body: Some(body),
                     ok: "Send".into(),
                 })
                 .await;
@@ -1032,9 +1115,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Its first account's Inbox, given a Trash (with a folder in it) and one message with a file.
+    fn with_a_private_message(core: &Core, me: i64) -> (i64, i64, i64) {
+        let lf = |path: &[&str], role| crate::store::ListedFolder {
+            raw_name: path.join("/"),
+            path: path.iter().map(|p| p.to_string()).collect(),
+            role,
+            selectable: true,
+        };
+        let folders = [lf(&["INBOX"], Some(FolderRole::Inbox)), lf(&["Trash"], Some(FolderRole::Trash)), lf(&["Trash", "Old"], None)];
+        core.store.sync_folder_list(me, &folders).unwrap();
+        let id = |raw: &str| core.store.folders(me).unwrap().into_iter().find(|f| f.raw_name == raw).unwrap().id;
+        let message = core.store.list_messages(id("INBOX"), 0, 5).unwrap().messages[0].id;
+        let raw = b"From: Jane Doe <jane.doe@example.com>\r\nTo: john.doe@example.com\r\nSubject: Hello 0\r\nMIME-Version: 1.0\r\n\
+            Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nThe salaries are attached.\r\n\
+            --b\r\nContent-Type: application/pdf; name=salaries.pdf\r\nContent-Disposition: attachment; filename=salaries.pdf\r\n\r\nPDF\r\n--b--\r\n";
+        core.store.store_body(message, raw, None, true, None).unwrap();
+        (message, id("Trash"), id("Trash/Old"))
+    }
+
+    #[test]
+    fn asking_to_send_shows_the_message_and_files_that_go_along() {
+        let (dir, core, me, _) = setup("along");
+        let (id, ..) = with_a_private_message(&core, me);
+        block(async {
+            let mut sess = Session { client: "test".into() };
+            let h = host(Settings { enabled: true, send: true, ..Default::default() }, false);
+            for (what, says) in [("forward_message_id", "Forwards the whole message “Hello 0”"), ("reply_to_message_id", "Quotes the message it answers, “Hello 0”")] {
+                let args = json!({ what: id, "to": ["someone@example.net"], "subject": "Lunch", "body": "See you at noon" });
+                let (err, _) = tool(&core, &h, &mut sess, "send_message", args).await;
+                assert!(err, "declined");
+                let asked = h.asked.borrow().last().unwrap().clone();
+                assert!(asked.lines.iter().any(|l| l.starts_with(says)), "{:?}", asked.lines);
+                let body = asked.body.unwrap();
+                assert!(body.starts_with("See you at noon") && body.contains("The salaries are attached."), "{body}");
+                assert_eq!(asked.lines.contains(&"Attachments: salaries.pdf".to_string()), what == "forward_message_id", "{:?}", asked.lines);
+            }
+            // A new message: only what the AI app wrote.
+            tool(&core, &h, &mut sess, "send_message", json!({ "to": ["someone@example.net"], "subject": "Hi", "body": "Hello" })).await;
+            let asked = h.asked.borrow().last().unwrap().clone();
+            assert_eq!((asked.lines.len(), asked.body.as_deref()), (3, Some("Hello")));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_to_the_trash_is_deleting() {
+        let (dir, core, me, _) = setup("trash");
+        let (id, trash, inside) = with_a_private_message(&core, me);
+        block(async {
+            let mut sess = Session { client: "test".into() };
+            let h = host(Settings { enabled: true, organize: true, delete: true, ..Default::default() }, true);
+            let before = core.store.message_folder_ids(id).unwrap();
+            for folder in [trash, inside] {
+                let (err, text) = tool(&core, &h, &mut sess, "move_messages", json!({ "message_ids": [id], "folder_id": folder })).await;
+                assert!(err && text.contains("delete_messages"), "{text}");
+                assert_eq!(core.store.message_folder_ids(id).unwrap(), before);
+            }
+            assert!(h.asked.borrow().is_empty());
+            let (err, _) = tool(&core, &h, &mut sess, "delete_messages", json!({ "message_ids": [id] })).await;
+            assert!(!err && h.asked.borrow().len() == 1);
+            assert_eq!(core.store.message_folder_ids(id).unwrap(), vec![trash]);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn plain_text_as_html() {
         assert_eq!(text_to_html("a\nb\n\n\nc & d"), "<p>a<br>b</p><p>c &amp; d</p>");
         assert_eq!(text_to_html(""), "");
+    }
+
+    #[test]
+    fn plain_text_code_as_html() {
+        let pre = format!("<pre style=\"{CODE_BLOCK_STYLE}\"><code>");
+        let code = format!("<code style=\"{CODE_STYLE}\">");
+        // A fenced block: a code block, its spacing and blank lines kept, the text around it
+        // paragraphs as before.
+        let text = "Here it is:\n\n```\nacct  total\n   4    141\n\nx < y\n```\n\nThat's all.";
+        assert_eq!(text_to_html(text), format!("<p>Here it is:</p>{pre}acct  total\n   4    141\n\nx &lt; y</code></pre><p>That's all.</p>"));
+        // Its fence may name a language, and needn't have a blank line around it.
+        assert_eq!(text_to_html("Run:\n```sh\nls -l\n```\nDone."), format!("<p>Run:</p>{pre}ls -l</code></pre><p>Done.</p>"));
+        // Inline code; a lone backtick, two together, and a fence never closed stay as typed.
+        assert_eq!(text_to_html("Use `a<b` here, then 5` more"), format!("<p>Use {code}a&lt;b</code> here, then 5` more</p>"));
+        assert_eq!(text_to_html("Empty `` stays"), "<p>Empty `` stays</p>");
+        assert_eq!(text_to_html("```\nnot closed"), "<p>```<br>not closed</p>");
+        // And the plain-text part has its fences back.
+        let plain = crate::compose::plain_text(&text_to_html(text));
+        assert_eq!(plain, "Here it is:\n\n```\nacct  total\n   4    141\n\nx < y\n```\n\nThat's all.");
+        assert_eq!(crate::compose::plain_text(&text_to_html("Use `ls` now")), "Use `ls` now");
     }
 }

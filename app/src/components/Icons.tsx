@@ -370,6 +370,12 @@ export const SmileIcon = (p: P) => (
     <path d="M6 6.3v.4M10 6.3v.4" />
   </Svg>
 );
+export const TableIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="2.2" y="3" width="11.6" height="10" rx="1.5" />
+    <path d="M2.2 6.4h11.6M2.2 9.7h11.6M8 6.4V13" />
+  </Svg>
+);
 export function RoleIcon(props: { role: FolderRole } & P) {
   switch (props.role) {
     case 'inbox':

@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import { cellLines } from './tables';
 import { accounts, folderById, selectedFolderId } from '../state';
 import { api, errorMessage, events, type Addr, type Attachment, type FileInfo, type ReplyMode, type SendRequest } from '../api';
 import { hideToast, showToast } from '../components/Toast';
@@ -111,7 +112,8 @@ function request(c: ComposeState, draftId: number | null): SendRequest {
 }
 
 /** The message's HTML as it goes out. */
-export function sentHtml(c: ComposeState): string {
+export function sentHtml(draft: ComposeState): string {
+  const c = { ...draft, html: cellLines(draft.html) };
   const q = c.inlineQuote;
   if (!q) return withSignature(c.html, c.signatureHtml) + (c.quoteHtml ?? '');
   const above = untouchedQuote(c.html, q);

@@ -1386,11 +1386,24 @@ export const en = {
       numberedList: 'Numbered list',
       quote: 'Quote',
       codeBlock: 'Code block',
+      table: 'Table',
       emoji: 'Emoji',
       writingHelp: 'Writing help',
       writingHelpKey: 'Writing help ({key})',
       ai: '✨ AI',
       attach: 'Attach files',
+    },
+    /** The toolbar's Table button: a new table's size (columns × rows), or the one the cursor is in. */
+    table: {
+      size: '{cols} × {rows}',
+      rowAbove: 'Insert row above',
+      rowBelow: 'Insert row below',
+      columnBefore: 'Insert column before',
+      columnAfter: 'Insert column after',
+      headerRow: 'Header row',
+      deleteRow: 'Delete row',
+      deleteColumn: 'Delete column',
+      deleteTable: 'Delete table',
     },
     /** The emoji picker (the toolbar's Emoji button). */
     emoji: {

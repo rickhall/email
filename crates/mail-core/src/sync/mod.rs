@@ -228,6 +228,8 @@ struct Shared {
     /// that keep disagreeing the same way aren't synced again and again.
     /// Per folder: the server's counts when a disagreement last had it synced, and when.
     count_mismatch: Mutex<HashMap<i64, ((u32, u32), std::time::Instant)>>,
+    /// Messages the last full sweep found in no folder (`Store::drop_strays`).
+    strays: Mutex<HashSet<i64>>,
     urgent: mpsc::UnboundedSender<Job>,
     options: SyncOptions,
     /// The other accounts' syncs (see [`Syncs`]).
@@ -518,6 +520,7 @@ impl AccountSync {
             counts_due: std::sync::atomic::AtomicBool::new(true),
             counts_dirty: Mutex::new(HashSet::new()),
             count_mismatch: Mutex::new(HashMap::new()),
+            strays: Mutex::new(HashSet::new()),
             urgent: urgent_tx.clone(),
             options,
             syncs,
@@ -1040,6 +1043,9 @@ async fn sweep_counts(shared: &Shared, conn: &mut dyn MailSession, only: Option<
             Ok(changed) if !changed.is_empty() => shared.emit(CoreEvent::MessagesChanged { folder_ids: changed }),
             Ok(_) => {}
             Err(e) => tracing::warn!("dropping copies a switch left: {e:#}"),
+        }
+        if let Err(e) = shared.store.drop_strays(shared.account.id, &mut shared.strays.lock().unwrap()) {
+            tracing::warn!("dropping messages left in no folder: {e:#}");
         }
     }
     if !behind.is_empty() {
@@ -1914,7 +1920,28 @@ async fn send_one(
     // Graph's sending not allowed yet (an account that allowed Graph before it was asked for):
     // over SMTP, and if that's refused too, this says what would let it go.
     let mut graph_needs = None;
+    // Tried before without an answer (Graph too slow, the connection dropped): it may have gone
+    // all the same, so look in Sent Items before sending it again. Where Graph refuses to say, or
+    // it isn't there, it's sent; where it can't be asked now, both wait.
+    let gone_before = match (graph, &shared.graph) {
+        (Some(_), Some(reading)) if o.attempts > 0 => match reading.was_sent(&o.raw).await {
+            Ok(sent) => Ok(sent),
+            Err(e) if e.is::<crate::oauth::SignInNeeded>() || e.is::<crate::graph::GraphRejected>() => {
+                tracing::warn!(id = o.id, "looking for it in Sent Items: {}", crate::imap::readable(&e));
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        },
+        _ => Ok(false),
+    };
     let through_graph = match graph {
+        Some(_) if !matches!(gone_before, Ok(false)) => Some(match gone_before {
+            Ok(_) => {
+                tracing::info!(id = o.id, "sent the time before, though the answer didn't come");
+                Ok(())
+            }
+            Err(e) => Err(crate::smtp::SendError::Failed(e)),
+        }),
         Some(g) => match g.send_mime(&o.raw, &o.recipients).await {
             Ok(true) => Some(Ok(())),
             Ok(false) => {
@@ -2098,7 +2125,8 @@ fn is_rejection(e: &anyhow::Error) -> bool {
 /// connection resumes where it stopped. A server rejection (NO/BAD) of one message's command
 /// puts back just that message (its other commands aren't sent) and the rest go on; one that
 /// can't be tied to its messages rolls the whole action back. Either way the user is told.
-/// Connection trouble retries with backoff.
+/// Connection trouble retries with backoff, and is given up after 5 tries in a row that got
+/// nothing through: the messages whose commands didn't go are put back, the others stay.
 ///
 /// With `yield_to`, it stops between two commands when a job is waiting there (the user's: an
 /// opened message, a folder change), leaving the rest queued (the commands sent so far are
@@ -2134,7 +2162,7 @@ async fn run_outbox(
         Some(ids) => shared.store.claim_op_among(shared.account.id, ids),
         None => shared.store.claim_due_op(shared.account.id, now_ms()),
     };
-    while let Some(op) = next()? {
+    while let Some(mut op) = next()? {
         let mut ops: Vec<ServerOp> = serde_json::from_str(&op.ops).unwrap_or_default();
         let folders: Vec<i64> = serde_json::from_str(&op.folders).unwrap_or_default();
         let snapshot: crate::store::Snapshot = serde_json::from_str(&op.snapshot).unwrap_or_default();
@@ -2164,6 +2192,7 @@ async fn run_outbox(
                     done += 1;
                     sent_now += 1;
                     shared.store.update_op(op.id, &serde_json::to_string(&ops)?)?;
+                    op.attempts = 0;
                     // Recorded as done first: its message isn't needed any more.
                     if let ServerOp::Transfer { body, .. } = sent_op {
                         shared.store.drop_transfer_body(body)?;
@@ -2176,7 +2205,11 @@ async fn run_outbox(
                     // Refused for one message (or a few): put those back, skip the rest of their
                     // commands, and go on with the others.
                     if is_rejection(&e) {
-                        let these = shared.store.messages_of_op(shared.account.id, &ops[0], &snapshot)?;
+                        // (Of a command for many, the service may say which it refused.)
+                        let these = match e.downcast_ref::<crate::actions::PartlyRefused>() {
+                            Some(partly) => shared.store.messages_of_op(shared.account.id, &ops[0].only(&partly.at), &snapshot)?,
+                            None => shared.store.messages_of_op(shared.account.id, &ops[0], &snapshot)?,
+                        };
                         if !these.is_empty() {
                             tracing::warn!(
                                 op = op.id,
@@ -2204,6 +2237,7 @@ async fn run_outbox(
                             }
                             ops = kept;
                             shared.store.update_op(op.id, &serde_json::to_string(&ops)?)?;
+                            op.attempts = 0;
                             refused.extend(these);
                             first_refusal.get_or_insert(e);
                             sent_now += 1;
@@ -2226,17 +2260,19 @@ async fn run_outbox(
                 }
             }
         }
-        // Some put back: said now, unless the whole action is about to be undone (and says so).
+        // Some put back: said now, unless the action is about to be given up (and says so).
         let undoing_all = failure.as_ref().is_some_and(|e| is_rejection(e) || op.attempts >= 5);
         if let (Some(e), false) = (&first_refusal, undoing_all) {
             refused.sort_unstable();
             refused.dedup();
             let all = snapshot.flags.len();
+            // How many is said here already.
+            let why = if e.is::<crate::actions::PartlyRefused>() { e.root_cause().to_string() } else { format!("{e:#}") };
             shared.emit(CoreEvent::ActionFailed {
                 message: if refused.len() >= all {
-                    format!("The server didn't accept the change, so it was undone: {e:#}")
+                    format!("The server didn't accept the change, so it was undone: {why}")
                 } else {
-                    format!("The server didn't accept the change for {} of the {all} messages, so those were put back: {e:#}", refused.len())
+                    format!("The server didn't accept the change for {} of the {all} messages, so those were put back: {why}", refused.len())
                 },
                 code: failure_code(e),
             });
@@ -2266,15 +2302,27 @@ async fn run_outbox(
                     // messages it got there stay, so say how many, not that it was undone.
                     let copy = snapshot.flags.is_empty() && folders.is_empty() && ops.iter().all(|o| matches!(o, ServerOp::Transfer { .. }));
                     let (arrived, total) = if copy { shared.store.transfers_done(op.id)? } else { (0, 0) };
+                    // Out of tries: what went through stays, the rest is put back.
+                    let all = snapshot.message_ids();
+                    let left = if rejected { None } else { shared.store.messages_of_ops(shared.account.id, &ops, &snapshot)? };
+                    let back = left.map_or_else(|| snapshot.clone(), |left| snapshot.only(&left));
                     shared.store.finish_op(op.id)?;
-                    let mut changed = shared.store.restore(&snapshot)?;
-                    changed.extend(snapshot.entries.iter().map(|e| e.folder_id));
+                    let mut changed = shared.store.restore(&back)?;
+                    // Of what went through, messages deleted for good are in no folder now.
+                    shared.store.purge_orphans(&all)?;
+                    changed.extend(back.entries.iter().map(|e| e.folder_id));
+                    refused.extend(back.message_ids());
+                    refused.sort_unstable();
+                    refused.dedup();
                     changed.sort_unstable();
                     changed.dedup();
                     shared.emit(CoreEvent::MessagesChanged { folder_ids: changed });
                     shared.emit(CoreEvent::FoldersChanged { account_id: shared.account.id });
                     shared.emit(CoreEvent::ActionFailed {
                         message: match (copy, arrived) {
+                            (false, _) if refused.len() < all.len() => {
+                                format!("The change didn't go through for {} of the {} messages, so those were put back: {e:#}", refused.len(), all.len())
+                            }
                             (false, _) => format!("The server didn't accept the change, so it was undone: {e:#}"),
                             (true, 0) => format!("The copy didn't go through, so nothing was added: {e:#}"),
                             (true, n) => format!("Copied {n} of the {total} messages; the others weren't: {e:#}"),
@@ -2534,6 +2582,9 @@ pub fn strategy_by_name(name: &str, chunk: u32) -> Option<Arc<dyn HeaderSync>> {
 }
 
 pub const STRATEGIES: &[&str] = &["chunked"];
+
+#[cfg(test)]
+mod outbox_tests;
 
 #[cfg(test)]
 mod retry_tests {

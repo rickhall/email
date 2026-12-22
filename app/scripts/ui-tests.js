@@ -409,6 +409,118 @@ describe('compose', () => {
     }
   });
 
+  /** A compose window with its editor, and a paste of `html` (with a picture beside it, as Excel has). */
+  async function composeWindow(context, page, errors) {
+    const popup = context.waitForEvent('page');
+    await page.keyboard.press('c');
+    const w = await popup;
+    w.on('pageerror', (e) => errors.push(e.message));
+    const editor = w.locator('.cmp-editor .ProseMirror');
+    await editor.waitFor();
+    await editor.click();
+    const paste = (html) =>
+      editor.evaluate((el, h) => {
+        const data = new DataTransfer();
+        data.setData('text/html', h);
+        data.items.add(new File(['x'], 'image.png', { type: 'image/png' }));
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      }, html);
+    const rows = () => editor.locator('tr').evaluateAll((l) => l.map((r) => [...r.cells].map((c) => c.innerText.trim())));
+    return { w, editor, paste, rows, button: w.locator('.fmt-table-btn') };
+  }
+
+  test('the Table button: a size picked from the grid, Tab through the cells, its rows and columns from the same button', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      const { w, editor, rows, button } = await composeWindow(context, page, errors);
+      await w.keyboard.type('Prices:');
+      await button.click();
+      await w.locator('.tbl-cell[aria-label="2 × 2"]').hover();
+      assert.equal(await w.locator('.tbl-size').innerText(), '2 × 2');
+      assert.equal(await w.locator('.tbl-cell.on').count(), 4);
+      await w.locator('.tbl-cell[aria-label="2 × 2"]').click();
+      // The cursor is in its first cell; Tab goes on, and adds a row after the last.
+      for (const x of ['Item', 'Price', 'Apples', '3', 'Pears']) {
+        await w.keyboard.type(x);
+        if (x !== 'Pears') await w.keyboard.press('Tab');
+      }
+      assert.deepEqual(await rows(), [['Item', 'Price'], ['Apples', '3'], ['Pears', '']]);
+      assert.equal(await editor.locator('th').count(), 2, 'headings on top');
+      assert.match(await editor.innerText(), /^Prices:/, 'after the text it was put in at');
+      // In a table the button has its actions.
+      const act = async (name) => {
+        await button.click();
+        await w.locator('.tbl-item', { hasText: name }).click();
+      };
+      await act('Insert column after');
+      assert.deepEqual((await rows()).map((r) => r.length), [3, 3, 3]);
+      await w.keyboard.press('Tab');
+      await act('Delete column');
+      await act('Insert row above');
+      assert.deepEqual(await rows(), [['Item', 'Price'], ['Apples', '3'], ['', ''], ['Pears', '']]);
+      await act('Delete row');
+      await act('Header row');
+      assert.equal(await editor.locator('th').count(), 0);
+      await act('Header row');
+      // Code block does nothing to a table; Esc closes the popup, not the window.
+      await w.locator('.fmt-btn[aria-label="Code block"]').click();
+      assert.equal(await editor.locator('pre').count(), 0);
+      await button.click();
+      await w.keyboard.press('Escape');
+      assert.equal(await w.locator('.tbl-menu').count(), 0);
+      // Kept (and sent) with its borders on each cell.
+      await w.waitForTimeout(900);
+      const html = await w.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.drafts') ?? '{}')).map((d) => d.html).join(''));
+      assert.match(html, /<table data-grid="" style="[^"]*border-collapse: ?collapse[^"]*"><tbody><tr><th[^>]* style="[^"]*border: ?1px solid[^"]*"[^>]*><p style="margin:0">Item<\/p><\/th>/, html);
+      await act('Delete table');
+      assert.equal(await editor.locator('table').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('the Table button by keys: the arrows pick a size and Enter takes it; the last row deleted, the table goes', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      const { w, editor, rows, button } = await composeWindow(context, page, errors);
+      await button.click();
+      for (const k of ['ArrowRight', 'ArrowUp', 'ArrowUp', 'Enter']) await w.keyboard.press(k);
+      assert.deepEqual(await rows(), [['', '', '', '']]);
+      await w.keyboard.type('here');
+      assert.deepEqual(await rows(), [['here', '', '', '']]);
+      await button.click();
+      await w.locator('.tbl-item', { hasText: 'Delete row' }).click();
+      assert.equal(await editor.locator('table').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('cells pasted from a spreadsheet are a table, not a picture of it; a page’s layout tables are only their text', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      const { w, editor, paste, rows } = await composeWindow(context, page, errors);
+      await paste('<html><head><meta name="Generator" content="Microsoft Excel 15"></head><body><table><tr><td class="xl65">Item</td><td align="right">Price</td></tr><tr><td>Apples</td><td align="right">3</td></tr></table></body></html>');
+      assert.deepEqual(await rows(), [['Item', 'Price'], ['Apples', '3']]);
+      assert.equal(await editor.locator('img').count(), 0);
+      assert.equal(await editor.locator('td').nth(3).evaluate((c) => getComputedStyle(c).textAlign), 'right');
+      await w.locator('.fmt-btn[aria-label="Table"]').click();
+      await w.locator('.tbl-item', { hasText: 'Delete table' }).click();
+      await paste('<table><tr><td><table role="presentation"><tr><td>Left</td><td>Right</td></tr></table></td></tr><tr><td><p>Below</p></td></tr></table>');
+      assert.equal(await editor.locator('table').count(), 0);
+      assert.match(await editor.innerText(), /Left\s+Right\s+Below/);
+      // A page's lines of code in table cells: code, not a table.
+      await paste('<table><tr><td>1</td><td style="white-space: pre; font-family: Menlo, monospace">  let a = 1;</td></tr></table>');
+      assert.equal(await editor.locator('table').count(), 0);
+      assert.equal(await editor.locator('pre').innerText(), '  let a = 1;');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('several lines selected › Code block: one block, a line each, and back', async () => {
     const { page, errors, context, close } = await open({ threaded: false });
     try {
@@ -518,7 +630,7 @@ describe('compose', () => {
       const w = await popup;
       w.on('pageerror', (e) => errors.push(e.message));
       await w.locator('.cmp-editor .ProseMirror').waitFor();
-      for (const name of ['Link', 'Highlight', 'Emoji']) {
+      for (const name of ['Link', 'Highlight', 'Table', 'Emoji']) {
         const b = w.getByRole('button', { name, exact: true });
         assert.equal(await b.locator('svg').count(), 1, `${name}: an icon`);
         assert.doesNotMatch(await b.innerText(), /\p{Extended_Pictographic}/u, `${name}: no emoji`);
@@ -6344,6 +6456,29 @@ describe('conversation actions', () => {
       await close();
     }
   });
+
+  test('a conversation all in Trash: Forward and Reply use its newest message there', async () => {
+    const { page, errors, context, close } = await open({ threaded: true });
+    try {
+      await page.locator('.sidebar .account .folder', { hasText: 'Trash' }).first().click();
+      const row = page.locator('.folder-layer .row').first();
+      await row.click();
+      await page.locator('.conv-scroll .card-slot').first().waitFor();
+      const band = page.locator('.reader-band .act-bar');
+      for (const [action, subject] of [['Forward', /^Fwd: /], ['Reply', /^Re: /]]) {
+        const popup = context.waitForEvent('page', { timeout: 5000 });
+        await band.locator(`[aria-label^="${action}"]`).first().click();
+        const w = await popup;
+        w.on('pageerror', (e) => errors.push(e.message));
+        await w.locator('.cmp-editor .ProseMirror').waitFor();
+        assert.match(await w.locator('.cmp-subject').inputValue(), subject);
+        await w.close();
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe('images', () => {
@@ -7232,14 +7367,14 @@ describe('group by conversation from its shortcut', () => {
     try {
       const grouped = () => page.evaluate(() => JSON.parse(localStorage.getItem('ui.threaded') ?? 'true'));
       await page.locator('.folder-layer .row').first().click();
-      await page.keyboard.press('ControlOrMeta+t');
+      await page.keyboard.press('Control+t');
       await hasText(page.locator('.toast-text'), 'Each message on its own, not grouped by conversation', 'said');
       assert.equal(await grouped(), false);
       await page.locator('.toast button', { hasText: 'Undo' }).click();
       await page.waitForFunction(() => JSON.parse(localStorage.getItem('ui.threaded') ?? 'true') === true);
       await page.locator('.folder-layer .row').first().click();
-      await page.keyboard.press('ControlOrMeta+t');
-      await page.keyboard.press('ControlOrMeta+t');
+      await page.keyboard.press('Control+t');
+      await page.keyboard.press('Control+t');
       await hasText(page.locator('.toast-text'), 'Grouped by conversation', 'on again');
       assert.equal(await grouped(), true);
       assert.deepEqual(errors, []);
@@ -12037,6 +12172,95 @@ describe('a conversation as a chat', () => {
       const versions = mine.locator('.chat-versions');
       assert.deepEqual(await versions.locator('strong').allInnerTexts(), ['Bold', 'done']);
       assert.doesNotMatch(await versions.innerText(), /[\uE000-\uE003]/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a chat edit that keeps the message’s last paragraph as it was still shows it (#149)', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat', init: () => localStorage.setItem('send.undoSeconds', '0') });
+    try {
+      await openChat(page, 'Seed library');
+      const box = page.locator('.chat-box textarea');
+      await box.click();
+      await box.fill('The numbers are in, all of them.\nShould I try it again, or would you rather it cleaned up?');
+      await box.press('Enter');
+      await page.locator('.chat-row.pending').waitFor({ state: 'detached' });
+      const mine = page.locator('.chat-row.mine').last();
+      await mine.locator('.chat-bubble').click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: /^Edit$/ }).click();
+      await page.locator('.chat-editing').waitFor();
+      await box.fill('The numbers are in, all but one.\nShould I try it again, or would you rather it cleaned up?');
+      await box.press('Enter');
+      await mine.locator('.chat-edited-mark').waitFor();
+      // Its copy in (not the stand-in shown while it's sent): both paragraphs, the last as it was.
+      await page.waitForFunction(() => !document.querySelector('.chat-row.mine:last-of-type .chat-bubble.sending'));
+      await page.waitForTimeout(500);
+      assert.equal(await mine.locator('.chat-text').innerText(), 'The numbers are in, all but one.\n\nShould I try it again, or would you rather it cleaned up?');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('chat code blocks: lines between ``` lines go as a code block, Enter a new line inside it, shown as one block with its spacing; Edit gives back the fences', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat', init: () => localStorage.setItem('send.undoSeconds', '0') });
+    try {
+      await openChat(page, 'Seed library');
+      const box = page.locator('.chat-box textarea');
+      await box.click();
+      await page.keyboard.type('Run:');
+      await page.keyboard.press('Shift+Enter');
+      // After a ``` line, Enter is a new line until it's closed.
+      await page.keyboard.type('```');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('ls  -l');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('cd ..');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('```');
+      const typed = 'Run:\n```\nls  -l\n\ncd ..\n```';
+      assert.equal(await box.inputValue(), typed);
+      const sent = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).map((x) => x.draft.html));
+      const before = (await sent()).length;
+      await page.keyboard.press('Enter');
+      await page.waitForFunction((n) => Object.keys(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).length > n, before);
+      assert.equal((await sent()).at(-1), '<p>Run:</p><pre><code>ls  -l\n\ncd ..</code></pre>');
+      await page.locator('.chat-row.pending').waitFor({ state: 'detached' });
+      const mine = page.locator('.chat-row.mine').last();
+      const block = mine.locator('.chat-text code.chat-pre');
+      assert.equal(await block.count(), 1);
+      assert.equal(await block.innerText(), 'ls  -l\n\ncd ..');
+      assert.equal(await block.evaluate((el) => getComputedStyle(el).whiteSpace), 'pre-wrap');
+      assert.doesNotMatch(await mine.locator('.chat-text').innerText(), /[\uE000-\uE004]/);
+
+      // Edit: the fences back, as typed.
+      await mine.locator('.chat-bubble').click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: /^Edit$/ }).click();
+      await page.locator('.chat-editing').waitFor();
+      assert.equal(await box.inputValue(), typed);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('chat code blocks: ``` around words on one line is no block, so Enter sends it with all its words; one in a quote shows as plain lines', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat', init: () => localStorage.setItem('send.undoSeconds', '0') });
+    try {
+      await openChat(page, 'Seed library');
+      const box = page.locator('.chat-box textarea');
+      await box.fill('Try ```ls -l``` first.\n```cd ..```');
+      await box.press('Enter');
+      await page.waitForFunction(() => Object.keys(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).length > 0);
+      const html = await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}')).at(-1).draft.html);
+      assert.doesNotMatch(html, /<pre/);
+      const words = html.replace(/<[^>]*>/g, ' ');
+      assert.ok(words.includes('ls -l') && words.includes('first.') && words.includes('cd ..'), html);
+      const quoted = await page.evaluate(async () => (await import('/src/components/ChatText.tsx')).htmlText('<blockquote><pre>ls  -l\ncd ..</pre></blockquote><p>Yes</p>'));
+      assert.equal(quoted, '> ls  -l\n> cd ..\n\nYes');
       assert.deepEqual(errors, []);
     } finally {
       await close();

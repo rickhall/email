@@ -399,7 +399,25 @@ pub(crate) async fn https_raw(
     parse_response(&raw)
 }
 
-/// Status, head and body of an HTTP/1.1 response (plain or chunked).
+/// An answer that ended before all of it was there (the connection dropped partway): what came
+/// isn't used, as half a message or attachment would be kept as if it were whole. `status` says
+/// what became of the request itself.
+#[derive(Debug)]
+pub(crate) struct CutOff {
+    pub status: u16,
+}
+
+impl std::fmt::Display for CutOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the connection ended before the whole answer had arrived")
+    }
+}
+
+impl std::error::Error for CutOff {}
+
+/// Status, head and body of an HTTP/1.1 response (plain or chunked). One shorter than its
+/// Content-Length, or without its last (empty) chunk, is `CutOff`. An answer that gives neither
+/// ends with the connection, so there's no telling: it's taken as it is.
 fn parse_response(raw: &[u8]) -> Result<(u16, String, Vec<u8>)> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("incomplete answer"))?;
     let head = String::from_utf8_lossy(&raw[..split]).to_string();
@@ -413,17 +431,28 @@ fn parse_response(raw: &[u8]) -> Result<(u16, String, Vec<u8>)> {
         let mut out = Vec::new();
         let mut rest = &body[..];
         loop {
-            let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") else { break };
+            let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") else { return Err(CutOff { status }.into()) };
             let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..eol]).split(';').next().unwrap_or("").trim(), 16)
                 .map_err(|_| anyhow!("bad chunk"))?;
             rest = &rest[eol + 2..];
-            if size == 0 || rest.len() < size {
+            if size == 0 {
                 break;
+            }
+            if rest.len() < size {
+                return Err(CutOff { status }.into());
             }
             out.extend_from_slice(&rest[..size]);
             rest = rest.get(size + 2..).unwrap_or(&[]);
         }
         body = out;
+    } else if let Some(length) = head.lines().find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok())?
+    }) {
+        if body.len() < length {
+            return Err(CutOff { status }.into());
+        }
+        body.truncate(length);
     }
     Ok((status, head, body))
 }
@@ -775,6 +804,24 @@ mod tests {
         assert_eq!(body(parse_response(plain).unwrap()), (400, "{}".into()));
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n3\r\n 1}\r\n0\r\n\r\n";
         assert_eq!(body(parse_response(chunked).unwrap()), (200, "{\"a\": 1}".into()));
+    }
+
+    /// Half an answer isn't taken for a whole one: a message would be stored cut off for good.
+    #[test]
+    fn an_answer_cut_off_partway_is_an_error() {
+        let whole = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nHello\r\n6\r\n, John\r\n0\r\n\r\n";
+        assert_eq!(parse_response(whole.as_bytes()).unwrap().2, b"Hello, John");
+        // Anywhere from the start of the body to the last chunk's size.
+        for end in whole.find("5\r\n").unwrap()..whole.rfind("0\r\n").unwrap() + 1 {
+            let e = parse_response(&whole.as_bytes()[..end]).unwrap_err();
+            assert_eq!(e.downcast_ref::<CutOff>().map(|c| c.status), Some(200), "cut at {end}");
+        }
+        let plain = "HTTP/1.1 200 OK\r\ncontent-length: 11\r\n\r\nHello, John";
+        assert_eq!(parse_response(plain.as_bytes()).unwrap().2, b"Hello, John");
+        assert!(parse_response(&plain.as_bytes()[..plain.len() - 1]).unwrap_err().is::<CutOff>());
+        // Nothing to go by, and an answer without a body.
+        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\n\r\nHello").unwrap().2, b"Hello");
+        assert!(parse_response(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap().2.is_empty());
     }
 
     #[test]

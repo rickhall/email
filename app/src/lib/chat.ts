@@ -106,8 +106,12 @@ export function newText(text: string, earlier: readonly string[]): NewText {
   // picture an earlier message has: the quote's copy of one, left out with it). A picture of the
   // reply's own stops it, even under a quote header seen before (another reply to the same message).
   const theirs = (l: string) => isPicture(l) && pics.has(l.trim());
+  // An edit (#149: what it changes quoted above, ✏️ and its new text under it) ends as the old
+  // one did, so lines seen before are its own there: only a marked quote under it goes.
+  const edit = readsAsEdit(lines.filter((l) => !/^\s*>/.test(l)).join('\n'));
+  const under = (l: string) => (edit ? /^\s*>/.test(l) : quoted(l) || theirs(l));
   let k = bottom;
-  while (k > 0 && (!lines[k - 1]!.trim() || quoted(lines[k - 1]!) || theirs(lines[k - 1]!))) k--;
+  while (k > 0 && (!lines[k - 1]!.trim() || under(lines[k - 1]!))) k--;
   let above = lines.length;
   let end = lines.length;
   // A quote only if there's something to it: a marked line, or a long line seen before (a
@@ -118,7 +122,7 @@ export function newText(text: string, earlier: readonly string[]): NewText {
     // A sign-off already said in an earlier message ("Best,", the name), just above: never the
     // reply's first line ("+1", said by everyone before, is still what this one says).
     const first = lines.findIndex((l) => l.trim());
-    while (end - 1 > first && (!lines[end - 1]!.trim() || known.has(normLine(lines[end - 1]!)))) end--;
+    while (!edit && end - 1 > first && (!lines[end - 1]!.trim() || known.has(normLine(lines[end - 1]!)))) end--;
   }
   // A signature after the standard "-- " line: the lines up to `n`, without it.
   const sigOf = (n: number) => {
@@ -257,12 +261,12 @@ export function chatLike(senders: readonly string[]): boolean {
 export type Style = 'b' | 'i' | 's' | 'code';
 export const FORMAT: Readonly<Record<Style, string>> = { b: '\uE000', i: '\uE001', s: '\uE002', code: '\uE003' };
 const STYLE_OF = new Map(Object.entries(FORMAT).map(([k, v]) => [v, k as Style]));
-const MARKERS = /[\uE000-\uE003]/g;
+const MARKERS = /[\uE000-\uE004]/g;
 /** The mark typed for each. */
 const MARK: Readonly<Record<Style, string>> = { b: '*', i: '_', s: '~', code: '`' };
 const TAG: Readonly<Record<Style, string>> = { b: 'b', i: 'i', s: 's', code: 'code' };
 
-/** `text` without its formatting. */
+/** `text` without its formatting (and code blocks' line marks, `CODE_LINE`). */
 export function unformatted(text: string): string {
   return text.replace(MARKERS, '');
 }
@@ -291,10 +295,29 @@ export function marksFormat(line: string): string {
   return s.replace(/[\uE100-\uEFFF]/g, (c) => kept[c.charCodeAt(0) - 0xe100] ?? c);
 }
 
-/** Formatted text as typed again: each style's mark where it was (for Edit, which puts a sent
- *  message back in the box). */
+/** Formatted text as typed again: each style's mark where it was, and a code block between ```
+ *  lines, without the blank lines that set it apart (for Edit, which puts a sent message back
+ *  in the box). */
 export function formatMarks(text: string): string {
-  return text.replace(MARKERS, (c) => MARK[STYLE_OF.get(c)!]);
+  const out: string[] = [];
+  let inCode = false;
+  let closed = false;
+  for (const l of text.split('\n')) {
+    const code = l.startsWith(CODE_LINE);
+    if (code && !inCode) {
+      while (out.length && !out[out.length - 1]!.trim()) out.pop();
+      out.push('```');
+    } else if (!code && inCode) {
+      out.push('```');
+      closed = true;
+    }
+    inCode = code;
+    if (closed && !code && !l.trim()) continue;
+    closed = false;
+    out.push(code ? l.slice(1) : l.replace(MARKERS, (c) => MARK[STYLE_OF.get(c)!] ?? ''));
+  }
+  if (inCode) out.push('```');
+  return out.join('\n');
 }
 
 /** Formatted text (a line) as HTML, `esc` escaping the text: <b>, <i>, <s> and <code>, nested
@@ -379,4 +402,26 @@ export function toggleMark(value: string, start: number, end: number, style: Exc
   const b = Math.max(a, end - trail);
   const text = value.slice(a, b);
   return { from: a, to: b, insert: m + text + m, start: a + 1, end: b + 1 };
+}
+
+// ---- code blocks: lines between ``` lines in the box (`fencedParts`), sent as <pre><code>. In a bubble's text
+// each line of one starts with `CODE_LINE` (`htmlText` reads a <pre> so), its spacing as it is
+// and its blank lines too, so it holds together as one block; `FormattedText` draws it.
+
+export const CODE_LINE = '\uE004';
+/** A bubble's text as its code blocks (lines marked `CODE_LINE`, the marks taken off) and the
+ *  text around them. */
+export function codeParts(text: string): ({ code: string } | { text: string })[] {
+  const parts: ({ code: string } | { text: string })[] = [];
+  let run: string[] = [];
+  let inCode = false;
+  for (const l of text.split('\n')) {
+    const code = l.startsWith(CODE_LINE);
+    if (code !== inCode && run.length) parts.push(inCode ? { code: run.join('\n') } : { text: run.join('\n') });
+    if (code !== inCode) run = [];
+    inCode = code;
+    run.push(code ? l.slice(1) : l);
+  }
+  if (run.length) parts.push(inCode ? { code: run.join('\n') } : { text: run.join('\n') });
+  return parts;
 }

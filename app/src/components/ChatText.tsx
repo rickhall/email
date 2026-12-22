@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import type { MessageDetail } from '../api';
-import { FORMAT, formatRuns, PICTURE, pictureLine, type Style } from '../lib/chat';
+import { CODE_LINE, codeParts, FORMAT, formatRuns, PICTURE, pictureLine, type Style } from '../lib/chat';
 import { t } from '../locales';
 import { CloseIcon } from './Icons';
 import { Modal } from './Modal';
@@ -48,7 +48,7 @@ export function htmlText(html: string): string {
     let s = '';
     node.childNodes.forEach((c) => {
       // (Without the characters that mark formatting here, should a message have them.)
-      if (c.nodeType === Node.TEXT_NODE) s += (c.textContent ?? '').replace(/\s+/g, ' ').replace(/[\uE000-\uE003]/g, '');
+      if (c.nodeType === Node.TEXT_NODE) s += (c.textContent ?? '').replace(/\s+/g, ' ').replace(/[\uE000-\uE004]/g, '');
       else if (c.nodeType === Node.ELEMENT_NODE) {
         const tag = (c as Element).tagName.toLowerCase();
         if (tag === 'br') s += '\n';
@@ -64,11 +64,16 @@ export function htmlText(html: string): string {
           }
         } else if ((c as Element).matches(SIGNATURE)) {
           s += `\n-- \n${walk(c)}\n`;
+        } else if (tag === 'pre') {
+          // A code block: its lines and spacing as they are, each marked (`CODE_LINE`).
+          const code = preText(c).replace(/[\uE000-\uE004]/g, '').replace(/\n$/, '');
+          s += `\n${code.split('\n').map((l) => CODE_LINE + l.replace(/\s+$/, '')).join('\n')}\n`;
         } else if (STYLE[tag]) {
           const st = STYLE[tag]!;
           s += (c as Element).parentElement?.closest(TAGS_OF(st)) ? walk(c) : formatted(walk(c), st);
         } else if (tag === 'blockquote') {
-          const inner = walk(c).replace(/\n{3,}/g, '\n\n').trim();
+          // (A code block in it as plain lines: `CODE_LINE` marks one only where a line starts.)
+          const inner = walk(c).replaceAll(CODE_LINE, '').replace(/\n{3,}/g, '\n\n').trim();
           s += `\n${inner.split('\n').map((l) => `> ${l.trim()}`).join('\n')}\n`;
         } else if (tag === 'p' && !(c as Element).classList.contains('MsoNormal')) s += `\n${walk(c)}\n\n`;
         else if (BLOCK.has(tag)) s += `\n${walk(c)}\n`;
@@ -85,11 +90,26 @@ export function htmlText(html: string): string {
     .trim();
 }
 
+/** A <pre>'s text as it is: its spaces and line breaks (<br> too), no formatting. */
+function preText(node: Node): string {
+  let s = '';
+  node.childNodes.forEach((c) => {
+    if (c.nodeType === Node.TEXT_NODE) s += c.textContent ?? '';
+    else if (c.nodeType === Node.ELEMENT_NODE) s += (c as Element).tagName.toLowerCase() === 'br' ? '\n' : preText(c);
+  });
+  return s;
+}
+
 /** The picture shown over the window (a bubble's, clicked), if one is. */
 const [viewing, setViewing] = createSignal<string | null>(null);
 
-/** Text with its formatting (#173): bold, italic, strikethrough and code, links in any. */
+/** Text with its formatting (#173): bold, italic, strikethrough and code, links in any, and code
+ *  blocks (`CODE_LINE`) as a block each, their spacing kept. */
 export function FormattedText(props: { text: string }) {
+  const parts = createMemo(() => codeParts(props.text));
+  return <For each={parts()}>{(p) => ('code' in p ? <code class="chat-pre">{p.code}</code> : <Runs text={p.text} />)}</For>;
+}
+function Runs(props: { text: string }) {
   const runs = createMemo(() => formatRuns(props.text));
   const wrap = (styles: Style[], text: string): JSX.Element => {
     const [st, ...rest] = styles;

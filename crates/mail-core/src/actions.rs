@@ -349,7 +349,30 @@ pub enum ServerOp {
     GraphReport { message_id: String, junk: bool },
 }
 
+/// A command for many messages that the server refused for some of them, `at`, and did for the
+/// rest: the context of the first refusal.
+#[derive(Debug)]
+pub struct PartlyRefused {
+    pub at: Vec<Remote>,
+    pub of: usize,
+}
+
+impl std::fmt::Display for PartlyRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "refused for {} of {} messages", self.at.len(), self.of)
+    }
+}
+
 impl ServerOp {
+    /// A command for many messages, for only those at `these` (another command: as it is).
+    pub fn only(&self, these: &[Remote]) -> ServerOp {
+        let mut op = self.clone();
+        if let ServerOp::FlagsMany { at, .. } | ServerOp::MoveMany { at, .. } | ServerOp::LabelsMany { at, .. } | ServerOp::ExpungeMany { at, .. } = &mut op {
+            at.retain(|a| these.contains(a));
+        }
+        op
+    }
+
     /// What it does, for the log: the command, its folder and address, never a message's content.
     pub fn describe(&self) -> String {
         match self {

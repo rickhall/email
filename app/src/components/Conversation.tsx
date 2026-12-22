@@ -635,13 +635,14 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   // Header actions: read/unread, tags and snooze act on every message being viewed (revealed
   // ones too); archive, delete, move and spam only on those in the folder being viewed (a look
   // at mail revealed from Trash or elsewhere doesn't take it along). Reply, Reply all and
-  // Forward start from the newest message that's mail (not a draft, not in Trash or Spam);
-  // Star is the newest's.
+  // Forward start from the newest message that's mail (not a draft, not in Trash or Spam; where
+  // all of it is, as looked at in Trash, the newest there); Star is the newest's.
   const headerTarget = (): ActionTarget | null => {
     if (!state.loaded || list().length === 0) return null;
     const newest = list()[list().length - 1]!;
     const role = (m: MessageSummary) => folderById(m.folderId)?.role;
-    const replyTo = [...list()].reverse().find((m) => !isDraftMessage(m) && role(m) !== 'trash' && role(m) !== 'junk') ?? null;
+    const mail = list().filter((m) => !isDraftMessage(m)).reverse();
+    const replyTo = mail.find((m) => role(m) !== 'trash' && role(m) !== 'junk') ?? mail[0] ?? null;
     const here = list().filter((m) => m.folderId === thread.folderId).map((m) => m.id);
     return {
       ids: list().map((m) => m.id),

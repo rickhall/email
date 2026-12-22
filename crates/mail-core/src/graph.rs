@@ -146,6 +146,30 @@ fn batch_answers(v: &Value, ids: &[usize]) -> Vec<(usize, Answer)> {
         .collect()
 }
 
+/// The path a message is sent by.
+const SEND_MAIL: &str = "/v1.0/me/sendMail";
+
+/// Whether an answer with this status says Graph is busy and did nothing, so the same request
+/// can go again after a wait. A 504 only says it took too long: a message being sent may have
+/// gone, so that isn't sent again blindly (`Graph::was_sent` looks first).
+fn can_go_again(status: u16, path: &str) -> bool {
+    matches!(status, 429 | 503) || (status == 504 && path != SEND_MAIL)
+}
+
+/// Whether one of these messages (`$select=internetMessageId,internetMessageHeaders`) is the one
+/// sent with this Message-ID, or with it before Exchange gave it one of its own.
+fn has_message_id(messages: &Value, message_id: &str) -> bool {
+    let bare = |s: &str| s.trim().trim_matches(['<', '>']).to_string();
+    let wanted = bare(message_id);
+    let is_it = |v: &Value| v.as_str().is_some_and(|s| bare(s) == wanted);
+    messages["value"].as_array().into_iter().flatten().any(|m| {
+        is_it(&m["internetMessageId"])
+            || m["internetMessageHeaders"].as_array().into_iter().flatten().any(|h| {
+                h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("X-Microsoft-Original-Message-ID")) && is_it(&h["value"])
+            })
+    })
+}
+
 /// Seconds from a response head's `Retry-After` (Graph sends seconds, not a date).
 fn retry_after(head: &str) -> Option<u64> {
     head.lines().find_map(|l| {
@@ -340,11 +364,12 @@ impl Graph {
     /// A turned-down token is renewed and the request tried once more; turned down again, the
     /// account must sign in again (`oauth::SignInNeeded`). When Graph is busy (429, 503, 504)
     /// it waits as long as asked, up to `BUSY_WAIT` and `BUSY_TRIES` times, then gives up
-    /// (`GraphBusy`). 400, 403 and 404 are refusals (`GraphRejected`; 404 also `GraphGone`),
+    /// (`GraphBusy`; at once for a message being sent that may have gone, `can_go_again`). 400, 403 and 404 are refusals (`GraphRejected`; 404 also `GraphGone`),
     /// and 410 an expired delta link (`DeltaExpired`).
     pub(crate) async fn request(&self, method: &str, path: &str, body: Option<(&str, &str)>, activity: &Activity) -> Result<Vec<u8>> {
         let mut renewed = false;
         let mut busy = 0;
+        let asked = path;
         loop {
             let token = self.session.access_token().await?;
             let auth = format!("Bearer {token}");
@@ -375,6 +400,9 @@ impl Graph {
                 }
                 429 | 503 | 504 => {
                     let wait = retry_after(&head).unwrap_or(5);
+                    if !can_go_again(status, asked) {
+                        return Err(GraphBusy(format!("Microsoft Graph took too long to answer (HTTP {status}): {why}")).into());
+                    }
                     if busy >= BUSY_TRIES || wait > BUSY_WAIT {
                         return Err(GraphBusy(format!("Microsoft Graph is busy (HTTP {status}) and asked to wait {wait} s: {why}")).into());
                     }
@@ -615,8 +643,21 @@ impl Graph {
             return Ok(false);
         }
         let body = base64::engine::general_purpose::STANDARD.encode(&raw);
-        self.request("POST", "/v1.0/me/sendMail", Some(("text/plain", &body)), &Activity::default()).await?;
-        Ok(true)
+        match self.request("POST", SEND_MAIL, Some(("text/plain", &body)), &Activity::default()).await {
+            // Accepted, as its status says, though the rest of the answer didn't come: sending it
+            // again would deliver it twice.
+            Err(e) if e.downcast_ref::<crate::oauth::CutOff>().is_some_and(|c| (200..300).contains(&c.status)) => Ok(true),
+            r => r.map(|_| true),
+        }
+    }
+
+    /// Whether a message sent before (`raw`), without an answer that it was, is among the newest
+    /// in Sent Items. Asked with the session that reads mail, not the one `for_sending`.
+    pub async fn was_sent(&self, raw: &[u8]) -> Result<bool> {
+        let id = mail_parser::MessageParser::default().parse_headers(raw).and_then(|m| m.message_id().map(str::to_string));
+        let Some(id) = id else { return Ok(false) };
+        let path = "/v1.0/me/mailFolders/sentitems/messages?$top=25&$orderby=sentDateTime desc&$select=internetMessageId,internetMessageHeaders";
+        Ok(has_message_id(&self.call("GET", path, None).await?, &id))
     }
 
     /// Check that Graph answers for this account (after the user allowed it).
@@ -706,6 +747,25 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["0 ok \"new\"", "1 busy 7", "2 gone", "3 refused: Microsoft Graph refused (403): Access is denied.", "4 busy 1"]);
+    }
+
+    #[test]
+    fn a_message_that_may_have_gone_isnt_sent_again_blindly() {
+        assert!(!can_go_again(504, SEND_MAIL));
+        assert!(can_go_again(429, SEND_MAIL) && can_go_again(503, SEND_MAIL));
+        assert!(can_go_again(504, "/v1.0/me/messages/a/move"));
+        assert!(!can_go_again(500, "/v1.0/me/messages/a/move"));
+
+        let sent = json!({ "value": [
+            { "internetMessageId": "<other@example.com>" },
+            { "internetMessageId": "<kept@example.com>", "internetMessageHeaders": [{ "name": "Subject", "value": "<no@example.com>" }] },
+            { "internetMessageId": "<new@outlook.example>", "internetMessageHeaders": [
+                { "name": "X-Microsoft-Original-Message-ID", "value": "<replaced@example.com>" }] },
+        ]});
+        assert!(has_message_id(&sent, "kept@example.com"));
+        assert!(has_message_id(&sent, "<replaced@example.com>"));
+        assert!(!has_message_id(&sent, "no@example.com") && !has_message_id(&sent, "ept@example.com"));
+        assert!(!has_message_id(&json!({ "value": [] }), "kept@example.com"));
     }
 
     #[test]

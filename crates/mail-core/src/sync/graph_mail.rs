@@ -31,7 +31,9 @@
 //!   out of the whole message again (`partial::section_content`).
 //! - **Actions** are Graph's: PATCH for read and flagged, POST move, permanentDelete. A
 //!   message already gone counts as done, so an action tried again after a broken connection
-//!   doesn't fail on what went through the first time.
+//!   doesn't fail on what went through the first time. Not for a move: a message keeps its id
+//!   when it moves, so one not found is gone, or its new folder is, and it's put back until
+//!   the next sync says. Of many, only those refused are put back (`PartlyRefused`).
 //!
 //! Sending goes through Graph too (`send_task`). Tags and snooze go through Graph as before
 //! (`crate::graph`).
@@ -46,6 +48,7 @@ use serde_json::{Value, json};
 
 use super::service::{Address, Fetched, FolderMoved, MailService, MailSession, OpenFolder};
 use super::{FolderCtx, PartRequest, Progress, Step};
+use crate::actions::{PartlyRefused, Remote};
 use crate::graph::{DeltaExpired, Graph, GraphGone, GraphRejected};
 use crate::imap::Activity;
 use crate::model::{FolderRole, flags};
@@ -294,16 +297,13 @@ impl GraphSession {
         Ok(known)
     }
 
-    /// The same change to many messages, through `$batch` (`Graph::batch`): a refusal is kept
-    /// to report after the rest (`gone_ok`: a message no longer there counts as done), anything
-    /// else (the connection, Graph too busy) ends it, to be tried again.
-    async fn many(&self, requests: &[(&'static str, String, Option<Value>)], gone_ok: bool) -> Result<()> {
-        let mut failed = Vec::new();
-        for r in self.graph.batch(requests, &self.activity).await? {
-            let r = r.map(|_| ());
-            each(if gone_ok { gone_is_done(r) } else { r }, &mut failed)?;
-        }
-        refused(failed, requests.len())
+    /// The same change to many messages (`at`, a request each), through `$batch`
+    /// (`Graph::batch`): refusals are kept to report after the rest, with whose they are
+    /// (`gone_ok`: a message no longer there counts as done), anything else (the connection,
+    /// Graph too busy) ends it, to be tried again.
+    async fn many(&self, at: &[Remote], requests: &[(&'static str, String, Option<Value>)], gone_ok: bool) -> Result<()> {
+        let answers = self.graph.batch(requests, &self.activity).await?;
+        refusals(at, answers.into_iter().map(|r| if gone_ok { gone_is_done(r) } else { r.map(|_| ()) }))
     }
 
     /// The message's whole MIME.
@@ -330,7 +330,7 @@ impl GraphSession {
             ServerOp::FlagsMany { at, flag, on, .. } => {
                 if let Some(body) = flag_patch(flag, *on) {
                     let requests = at.iter().map(|at| Ok(("PATCH", format!("/v1.0/me/messages/{}", enc(&id(at)?)), Some(body.clone())))).collect::<Result<Vec<_>>>()?;
-                    self.many(&requests, true).await?;
+                    self.many(at, &requests, true).await?;
                 }
             }
             ServerOp::Move { at, target, .. } => {
@@ -339,14 +339,14 @@ impl GraphSession {
             ServerOp::MoveMany { at, target, .. } => {
                 let body = json!({ "destinationId": target });
                 let requests = at.iter().map(|at| Ok(("POST", format!("/v1.0/me/messages/{}/move", enc(&id(at)?)), Some(body.clone())))).collect::<Result<Vec<_>>>()?;
-                self.many(&requests, false).await?;
+                self.many(at, &requests, false).await?;
             }
             ServerOp::Expunge { at, .. } => {
                 gone_is_done(self.call("POST", &format!("/v1.0/me/messages/{}/permanentDelete", enc(&id(at)?)), None).await)?;
             }
             ServerOp::ExpungeMany { at, .. } => {
                 let requests = at.iter().map(|at| Ok(("POST", format!("/v1.0/me/messages/{}/permanentDelete", enc(&id(at)?)), None))).collect::<Result<Vec<_>>>()?;
-                self.many(&requests, true).await?;
+                self.many(at, &requests, true).await?;
             }
             ServerOp::FindByMessageId { message_id, then } => {
                 let folder = match then.as_ref() {
@@ -1023,22 +1023,24 @@ fn gone_is_done<T>(r: Result<T>) -> Result<()> {
     }
 }
 
-/// One message of many: a refusal is kept to report after the rest; anything else (the
+/// The answers for many messages (`at`, in the same order) as one: the first refusal, with the
+/// messages refused (`PartlyRefused`), the others having had their change; anything else (the
 /// connection) ends it, to be tried again.
-fn each(r: Result<()>, failed: &mut Vec<anyhow::Error>) -> Result<()> {
-    match r {
-        Err(e) if e.is::<GraphRejected>() => {
-            failed.push(e);
-            Ok(())
+fn refusals(at: &[Remote], answers: impl Iterator<Item = Result<()>>) -> Result<()> {
+    let mut refused = Vec::new();
+    let mut first = None;
+    for (at, r) in at.iter().zip(answers) {
+        match r {
+            Err(e) if e.is::<GraphRejected>() => {
+                refused.push(at.clone());
+                first.get_or_insert(e);
+            }
+            other => other?,
         }
-        other => other,
     }
-}
-
-fn refused(failed: Vec<anyhow::Error>, of: usize) -> Result<()> {
-    match failed.into_iter().next() {
+    match first {
         None => Ok(()),
-        Some(first) => Err(GraphRejected(format!("Microsoft Graph refused the change for some of {of} messages: {first:#}")).into()),
+        Some(e) => Err(e.context(PartlyRefused { at: refused, of: at.len() })),
     }
 }
 
@@ -1557,15 +1559,16 @@ mod tests {
         let refused_one = || -> Result<()> { Err(GraphRejected("Microsoft Graph refused (403): no".into()).into()) };
         assert!(gone_is_done(refused_one()).is_err());
         assert!(super::super::is_rejection(&gone().unwrap_err()), "a 404 is still a refusal elsewhere");
-        // Of many, the refusals are kept for the end and the rest go on; the connection's
-        // trouble ends it.
-        let mut failed = Vec::new();
-        assert!(each(refused_one(), &mut failed).is_ok());
-        assert!(each(Ok(()), &mut failed).is_ok());
-        assert!(each(Err(anyhow!("connection reset")), &mut failed).is_err());
-        let e = refused(failed, 3).unwrap_err();
-        assert!(e.is::<GraphRejected>() && format!("{e:#}").contains("some of 3 messages"));
-        assert!(refused(Vec::new(), 3).is_ok());
+        // Of many, the refusals are kept for the end, with whose they are, and the rest go on;
+        // the connection's trouble ends it.
+        let at: Vec<Remote> = ["a", "b", "c"].map(|id| Remote::Id(id.into())).into();
+        let e = refusals(&at, [Ok(()), refused_one(), gone()].into_iter()).unwrap_err();
+        assert_eq!(e.downcast_ref::<PartlyRefused>().map(|p| (p.at.clone(), p.of)), Some((at[1..].to_vec(), 3)));
+        assert!(super::super::is_rejection(&e));
+        assert_eq!(format!("{e:#}"), "refused for 2 of 3 messages: Microsoft Graph refused (403): no");
+        let e = refusals(&at, [refused_one(), Err(anyhow!("connection reset")), Ok(())].into_iter()).unwrap_err();
+        assert!(!super::super::is_rejection(&e) && !e.is::<PartlyRefused>());
+        assert!(refusals(&at, [Ok(()), Ok(()), Ok(())].into_iter()).is_ok());
     }
 
     #[test]

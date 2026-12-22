@@ -4137,6 +4137,34 @@ impl Store {
         Ok(changed)
     }
 
+    /// Messages left in no folder: a copy's removal and the message's own are two steps, and
+    /// quitting between them leaves the message, in search and its conversation, with nothing
+    /// to take it away. Dropped once two sweeps in a row found them (`seen`: what the last one
+    /// found), so not one that's between two steps now; and none while an action is on its way
+    /// (one being deleted for good is in no folder until the server has done it). Returns how
+    /// many were dropped.
+    pub fn drop_strays(&self, account_id: i64, seen: &mut std::collections::HashSet<i64>) -> Result<usize> {
+        let before = std::mem::take(seen);
+        if self.has_pending_ops(account_id)? {
+            return Ok(0);
+        }
+        let now: std::collections::HashSet<i64> = self
+            .rdb()
+            .prepare_cached(
+                "SELECT id FROM messages m WHERE account_id=?1 AND local_copy = 0 AND pending_send IS NULL AND draft_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.message_id = m.id)",
+            )?
+            .query_map([account_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let strays: Vec<i64> = now.intersection(&before).copied().collect();
+        *seen = now;
+        let dropped = self.drop_orphans(&strays)?;
+        if dropped > 0 {
+            tracing::info!(account_id, dropped, "messages left in no folder");
+        }
+        Ok(dropped)
+    }
+
     /// (id, Message-ID, stored keywords) of an account's messages that have a Message-ID: what
     /// Graph's tags and markers are matched against.
     pub fn account_message_keywords(&self, account_id: i64) -> Result<Vec<(i64, String, String)>> {
@@ -5123,9 +5151,10 @@ impl Store {
         Ok(row)
     }
 
-    /// Record progress: the commands still to send.
+    /// Record progress: the commands still to send. The tries are counted from here again: an
+    /// action is given up when it's stuck, not for being long.
     pub fn update_op(&self, op_id: i64, ops: &str) -> Result<()> {
-        self.db().execute("UPDATE pending_ops SET ops=?2 WHERE id=?1", params![op_id, ops])?;
+        self.db().execute("UPDATE pending_ops SET ops=?2, attempts=0 WHERE id=?1", params![op_id, ops])?;
         Ok(())
     }
 
@@ -5776,6 +5805,20 @@ impl Store {
             // command for several messages (`batch_moves`).
             ServerOp::Append { .. } | ServerOp::Transfer { .. } => Ok(vec![]),
         }
+    }
+
+    /// The messages of an action that `ops`, its commands not sent, were for. None when one of
+    /// them can't be tied to its messages: then it's all of them.
+    pub fn messages_of_ops(&self, account_id: i64, ops: &[crate::actions::ServerOp], snap: &Snapshot) -> Result<Option<Vec<i64>>> {
+        let mut out = std::collections::BTreeSet::new();
+        for op in ops {
+            let these = self.messages_of_op(account_id, op, snap)?;
+            if these.is_empty() {
+                return Ok(None);
+            }
+            out.extend(these);
+        }
+        Ok(Some(out.into_iter().collect()))
     }
 
     pub fn message_gm_msgid(&self, id: i64) -> Result<Option<u64>> {
@@ -7644,6 +7687,42 @@ mod tests {
         store.upsert_headers(acct.id, archive, &[msg(6, "b@x")], &none).unwrap();
         let moved = store.message_ids_for_uids(archive, &[6]).unwrap()[0];
         assert_eq!(store.whereabouts(inbox, b, header.as_deref()).unwrap(), Some((archive, moved)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn messages_left_in_no_folder_are_dropped_by_the_second_sweep() {
+        use std::collections::HashSet;
+        let dir = std::env::temp_dir().join(format!("mail-core-strays-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "h", 993).unwrap();
+        let lf = |name: &str, role| ListedFolder { raw_name: name.into(), path: vec![name.into()], role, selectable: true };
+        store.sync_folder_list(acct.id, &[lf("INBOX", Some(FolderRole::Inbox))]).unwrap();
+        let inbox = store.folders(acct.id).unwrap()[0].id;
+        let msg = |uid: u32| HeaderRecord { gm_msgid: None, gm_labels: None, message_id: Some(format!("{uid}@example.com")), ..rec(uid, 0, &[]) };
+        store.upsert_headers(acct.id, inbox, &[msg(1), msg(2), msg(3), msg(4)], &HashMap::new()).unwrap();
+        let ids = store.message_ids_for_uids(inbox, &[1, 2, 3, 4]).unwrap();
+        // 1 lost its folder as the app quit; 2 is being sent and 3 is a draft, which need none.
+        {
+            let db = store.db();
+            db.execute("DELETE FROM entries WHERE message_id IN (?1, ?2, ?3)", params![ids[0], ids[1], ids[2]]).unwrap();
+            db.execute("UPDATE messages SET pending_send=7 WHERE id=?1", [ids[1]]).unwrap();
+            db.execute("UPDATE messages SET draft_id=7 WHERE id=?1", [ids[2]]).unwrap();
+        }
+        let here = |id: i64| store.message_id_header(id).unwrap().is_some();
+        let mut seen = HashSet::new();
+        // An action on its way: 1 may be what it's deleting, so not even noted.
+        let snap = serde_json::to_string(&store.snapshot(&[ids[0]]).unwrap()).unwrap();
+        let op = store.enqueue_ops(acct.id, "[]", &snap, "[1]", 0).unwrap();
+        assert_eq!(store.drop_strays(acct.id, &mut seen).unwrap(), 0);
+        assert!(seen.is_empty());
+        store.finish_op(op).unwrap();
+        assert_eq!(store.drop_strays(acct.id, &mut seen).unwrap(), 0, "only noted the first time");
+        assert!(here(ids[0]));
+        assert_eq!(store.drop_strays(acct.id, &mut seen).unwrap(), 1);
+        assert!(!here(ids[0]));
+        assert!(ids[1..].iter().all(|&id| here(id)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
