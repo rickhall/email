@@ -339,6 +339,12 @@ pub enum ServerOp {
     /// as when the app quit meanwhile) is looked for first, by its `message_id` (no brackets)
     /// and its size (`MailSession::add_whole`).
     Transfer { account_id: i64, folder: String, body: i64, flags: String, date: i64, message_id: Option<String> },
+    /// Put a draft written here in the server's Drafts, `folder` (#24): the version with this
+    /// Message-ID (none: just take it away), kept as `body` (`transfer_bodies`), unless it's there
+    /// already (sent before without that being recorded). Then the versions before it, `stale`
+    /// (their Message-IDs), go for good; through `trash` on Gmail, where a message taken out of
+    /// Drafts alone stays in All Mail.
+    Draft { draft: i64, folder: String, trash: Option<String>, message_id: Option<String>, body: Option<i64>, stale: Vec<String> },
     /// Microsoft Graph, on an account whose tags and snooze go there (`crate::graph`): a tag,
     /// as the category `category` (name, colour), or else one of the app's markers, on every
     /// copy of the message with this Message-ID.
@@ -392,6 +398,9 @@ impl ServerOp {
             ServerOp::FindByMessageId { then, .. } => format!("find by Message-ID, then {}", then.describe()),
             ServerOp::Append { folder, raw } => format!("append {} bytes (base64) to {folder:?}", raw.len()),
             ServerOp::Transfer { account_id, folder, body, .. } => format!("transfer message {body} to account {account_id}'s {folder:?}"),
+            ServerOp::Draft { draft, folder, message_id, stale, .. } => {
+                format!("draft {draft} in {folder:?}: {}, {} version(s) before it taken out", if message_id.is_some() { "added" } else { "removed" }, stale.len())
+            }
             ServerOp::Graph { keyword, on, .. } => format!("Graph: {} {keyword}", if *on { "set" } else { "clear" }),
             ServerOp::GraphReport { junk, .. } => format!("Graph: report as {}", if *junk { "junk" } else { "not junk" }),
         }
@@ -406,6 +415,7 @@ impl ServerOp {
             | ServerOp::FindByMessageId { .. }
             | ServerOp::Append { .. }
             | ServerOp::Transfer { .. }
+            | ServerOp::Draft { .. }
             | ServerOp::Graph { .. }
             | ServerOp::GraphReport { .. }
             | ServerOp::FlagsMany { .. }
@@ -424,6 +434,7 @@ impl ServerOp {
             | ServerOp::FindByMessageId { .. }
             | ServerOp::Append { .. }
             | ServerOp::Transfer { .. }
+            | ServerOp::Draft { .. }
             | ServerOp::Graph { .. }
             | ServerOp::GraphReport { .. }
             | ServerOp::FlagsMany { .. }
@@ -446,6 +457,7 @@ impl ServerOp {
             | ServerOp::ExpungeMany { folder, .. }
             | ServerOp::Find { folder, .. }
             | ServerOp::Append { folder, .. }
+            | ServerOp::Draft { folder, .. }
             | ServerOp::Transfer { folder, .. } => folder,
             ServerOp::FindByMessageId { then, .. } => then.folder(),
             ServerOp::Graph { .. } | ServerOp::GraphReport { .. } => "",

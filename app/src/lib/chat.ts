@@ -191,6 +191,15 @@ export function reactionEmoji(text: string): string | null {
   return REACTION.test(plain) ? plain.replace(/\s+/g, '') : null;
 }
 
+/** What a reply quotes of a bubble: what its writer wrote, not what they quoted (a reply to a
+ *  reply quotes one level, as the bubble shows). Only a quote: that, so there's something. */
+export function ownText(text: string): string {
+  const lines = text.split('\n');
+  const own = (l: string) => l.trim() && !/^\s*>/.test(l) && !PICTURE.test(l.trim());
+  if (!lines.some(own)) return text;
+  return lines.filter((l) => !/^\s*>/.test(l)).join('\n').replace(/\n\s*\n(\s*\n)+/g, '\n\n');
+}
+
 /** An edit's new text (#149): its bubble's text (the quote of what it corrects already gone)
  *  without the ✏️ before it, with or without its variation selector, as Delta Chat's spec has it. */
 export function editText(text: string): string {

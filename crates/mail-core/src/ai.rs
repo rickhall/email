@@ -293,6 +293,8 @@ async fn connect(headers: &[(&str, String)], body: &str) -> Result<tokio_rustls:
     req.push_str(&format!("Content-Length: {}\r\nConnection: close\r\nUser-Agent: Email\r\n\r\n", body.len()));
     tls.write_all(req.as_bytes()).await?;
     tls.write_all(body.as_bytes()).await?;
+    // (The TLS stream keeps what the network doesn't take at once: see `oauth::exchange`.)
+    tls.flush().await?;
     Ok(tls)
 }
 

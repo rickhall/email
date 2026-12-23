@@ -300,6 +300,8 @@ pub struct ThreadSummary {
     pub id: i64,
     pub folder_id: i64,
     pub subject: String,
+    /// The user's own name for it, in the list of chats only (`Store::set_chat_name`).
+    pub chat_name: Option<String>,
     pub participants: Vec<String>,
     /// Everyone in it but the user, senders and recipients, each address once (its name from
     /// the newest message that has one), the newest first, at most 8: a chat's members.
@@ -426,6 +428,8 @@ pub struct MessageDetail {
     /// How to leave the list it came from, by its List-Unsubscribe headers (`Core::unsubscribe`);
     /// None for mail without them, the user's own, and mail in Trash or Spam.
     pub unsubscribe: Option<UnsubscribeOffer>,
+    /// The invitation it carries (`invite`), for the card over it.
+    pub invite: Option<crate::invite::Invite>,
 }
 
 /// A message's sender as the account's server checked it on arrival (#104): its
@@ -657,7 +661,7 @@ pub struct AccountStorage {
 }
 
 /// A message to send, as the composer has it.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendRequest {
     pub account_id: i64,
@@ -845,6 +849,8 @@ pub struct ExportStatus {
 pub struct ChatNote {
     /// The chat's subject (its first message's).
     pub subject: String,
+    /// The user's own name for it, instead (`Store::set_chat_name`).
+    pub name: Option<String>,
     /// What the message adds (its text without what it quotes), the start of it.
     pub text: Option<String>,
     /// The emoji, when it's a reaction.

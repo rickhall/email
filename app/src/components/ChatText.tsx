@@ -31,6 +31,30 @@ const TAGS_OF = (st: Style) => Object.keys(STYLE).filter((k) => STYLE[k] === st)
  *  app's own (`lib/signatures.ts`). */
 const SIGNATURE = '.gmail_signature, [data-smartmail="gmail_signature"], #Signature, .moz-signature, [id^="ms-outlook-mobile-signature"], div.signature';
 
+/** Whether an HTML message has a layout of its own, as a newsletter does: it begins inside a table
+ *  with others in it, or with a background. (Not one under its text: that's a signature, or
+ *  a small table someone wrote.) */
+export function isDesigned(html: string): boolean {
+  if (!/<table/i.test(html)) return false;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll(`style, script, title, head, blockquote, .gmail_quote, ${SIGNATURE}`).forEach((e) => e.remove());
+  const texts = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    // (Newsletters begin with a hidden line for the message list, padded with invisible characters.)
+    if (!texts.currentNode.textContent!.replace(/[\s\u00AD\u034F\u200B-\u200F\uFEFF]/g, '')) continue;
+    let table: Element | null = null;
+    let hidden = false;
+    for (let e = texts.currentNode.parentElement; e; e = e.parentElement) {
+      if (/display:\s*none/i.test(e.getAttribute('style') ?? '')) hidden = true;
+      if (e.tagName === 'TABLE') table = e;
+    }
+    if (hidden) continue;
+    const colored = '[bgcolor], [background], [style*="background"]';
+    return !!table && (table.matches(colored) || !!table.querySelector(`table, ${colored}`));
+  }
+  return false;
+}
+
 /** The pictures the chat has read, by their lines' names (see `pictureLine`). */
 const pictures = new Map<string, string>();
 
@@ -140,15 +164,6 @@ function Para(props: { text: string }) {
       </For>
     </p>
   );
-}
-
-/** What a reply quotes of a bubble: what its writer wrote, not what they quoted (a reply to a
- *  reply quotes one level, as the bubble shows). Only a quote: that, so there's something. */
-export function ownText(text: string): string {
-  const lines = text.split('\n');
-  const own = (l: string) => l.trim() && !/^\s*>/.test(l) && !PICTURE.test(l.trim());
-  if (!lines.some(own)) return text;
-  return lines.filter((l) => !/^\s*>/.test(l)).join('\n').replace(/\n\s*\n(\s*\n)+/g, '\n\n');
 }
 
 /** Text as shown in a bubble: its paragraphs (a little apart; a line break within one stays a

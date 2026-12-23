@@ -12,7 +12,7 @@ interface Account {
   keywords: boolean | null;  // server keeps keywords of our own (tags, snooze); null until its first sync. Outlook: false
   markLetter: string | null; // its marker's letter as the user set it; null: automatic
   graph: boolean;            // Microsoft: tags and snooze through Microsoft Graph (enable_graph)
-  mailGraph: boolean;        // Microsoft: its mail through Microsoft Graph, not IMAP (set_mail_graph): no moves into or out of it to another account
+  mailGraph: boolean;        // Microsoft: its mail through Microsoft Graph, not IMAP (set_mail_graph): no mail moved into it from another account
   sharedOf: number | null;   // a shared mailbox of that Microsoft account, opened with its sign-in (add_shared_mailbox); null: an account of its own
   markColor: string | null;  // its marker's colour, a palette name (src/lib/accountMarks.ts); null: automatic
 }
@@ -59,6 +59,8 @@ interface MessageDetail {
   // user's own, and mail in Trash or Spam. method: 'oneClick' (only with a DKIM signature the
   // account's server checked over both headers) | 'mailto' | 'link', best first.
   unsubscribe: { method; https: string | null; mailto: string | null; listId: string | null; unsubscribed: number | null } | null;
+  // The meeting invitation it carries (Invite in types.ts), with the user's answer; null: none.
+  invite: Invite | null;
 }
 
 /**
@@ -162,7 +164,7 @@ interface SyncStatus {
 | `save_attachment` | `{ messageId, index }` | `string` — absolute path written in the Downloads folder (`name (1).ext` if taken) |
 | `save_all_attachments` | `{ messageId }` | `string[]` — absolute paths of every attachment, each saved directly in Downloads (`name (1).ext` if taken) |
 | `apply_action` | `{ action: Action, messageIds: number[], folderId }` | `{ opId: number \| null, undoable: boolean }` — applies locally at once (emits `messages-changed` / `folders-changed`); moves are sent to the server after a 5 s undo window, read/star at once. Rejects (string) when the action doesn't apply (e.g. no Archive folder) |
-| `move_to_account` | `{ messageIds: number[], folderId, targetFolderId }` | `{ opId, undoable }`, as `apply_action` — to a folder of another account (#107): each message is downloaded whole first (the account must be connected), queued with the action, then the messages leave here (to Trash; for good from Trash and Spam); they're added there first, then removed here, after the undo window. A folder of the same account is a plain move. Rejects (string): mail of several accounts, a draft or failed send, an account whose mail goes through Graph (either side), more than 1,000 messages or 500 MB |
+| `move_to_account` | `{ messageIds: number[], folderId, targetFolderId }` | `{ opId, undoable }`, as `apply_action` — to a folder of another account (#107): each message is downloaded whole first (the account must be connected), queued with the action, then the messages leave here (to Trash; for good from Trash and Spam); they're added there first, then removed here, after the undo window. A folder of the same account is a plain move. Rejects (string): mail of several accounts, a draft or failed send, a target account whose mail goes through Graph, more than 1,000 messages or 500 MB |
 | `copy_to_account` | `{ messageIds: number[], folderId, targetFolderId }` | `{ opId, undoable: true }` — as `move_to_account` with nothing taken out here: the messages stay, and copies are added there after the undo window. This account's sync doesn't wait for it. Rejects (string): a folder of the same account, and as `move_to_account` |
 | `undo_action` | `{ opId }` | `void` — within the undo window; rejects "Too late to undo…" otherwise |
 | `mark_folder_read` | `{ folderId }` | `number` — marks every unread message in the folder read (one `UID STORE` per folder on the server); how many were unread |
@@ -182,6 +184,7 @@ interface SyncStatus {
 | `save_draft` | `{ id: number \| null, request: SendRequest }` | draft id — keeps the composer state (`request.draft`); listed in Drafts once `request.listed` and not empty, updated in place |
 | `open_draft` | `{ id }` | the draft's composer state |
 | `delete_draft` | `{ id }` | — discards the draft and its copy in Drafts |
+| `open_print` | `{ target: { ids } \| { threadId, folderId } }` | — opens a print window `print-<n>` with those messages, or that conversation |
 | `open_settings` | `{ at, accountId }` | `bool` — opens Settings' window `settings` at section `at` and that account's page (true), or brings it forward (false: the app then tells it where) |
 | `settings_shown` | `{}` | — Settings' window has drawn itself: logs how long it took since `open_settings` |
 | `open_compose` | `{ draftId }` | — opens (or focuses) the compose window `compose-<draftId>`, at the size the last compose window was left at |
@@ -207,6 +210,7 @@ interface SyncStatus {
 | `change_smtp_server` | `{ accountId, host: string \| null, port: number \| null }` | `void` — signs in to `host`:`port` with the account's credentials (nothing sent), then keeps it and restarts sync; `host: null` puts back the usual one for its IMAP server. Throws what the server answered |
 | `unsubscribe` | `{ id, method }` | `{ ok, failure: 'offline' \| 'refused' \| 'timeout' \| 'failed' \| null, status, detail, link }` — leaves the message's list by a method it offers (read again from the stored message; never an address from the UI): `oneClick` POSTs `List-Unsubscribe=One-Click` to its https: address (2xx is done; a redirect isn't followed); `mailto` sends what its mailto: describes from the address it came to, via the outbox (shows in Sent); `link` opens its page in the browser (`link`). Done, the list is remembered per account (`unsubscribe.unsubscribed`) |
 | `unsubscribe_counts` | `{ id }` | `{ messages, read, byList }` — the message's list's mail in its account (by List-Id, else the sender's address), Trash and Spam left out, and how much was read; nothing is contacted |
+| `answer_invite` | `{ id, answer: 'accepted' \| 'tentative' \| 'declined', delaySecs }` | `SendQueued` — answers the message's invitation: an email to its organizer with an iTIP reply, from the address invited, via the outbox (`cancel_send` undoes it; shows in Sent) |
 | `set_allow_remote` | `{ id, allow }` | `void` — remembers the "Load images" choice per message |
 | `message_in_folder` | `{ id, folderId }` | `boolean` — whether message `id` is (still) in folder `folderId`; `folderId: null` = whether it still exists anywhere in its account. Used to drop a selection that was archived/deleted elsewhere |
 | `set_read` | `{ id, read }` | `void` — updates locally at once (emits `messages-changed` + `folders-changed`), then syncs `\Seen` to the server |

@@ -3,8 +3,8 @@ import { favKey, favoriteIndex, favorites, moveFavorite, openSavedSearch, openSa
 import { accountMenu, folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
-import { api, errorMessage, type Account, type Folder, type FolderRole, type SyncStatus } from '../api';
-import { checkNow, checking, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, mutedAccount, chatsAccount, setChatsAccount } from '../state';
+import { api, errorMessage, type Account, type Folder, type FolderRole, type GoogleLink, type SyncStatus } from '../api';
+import { checkNow, checking, contactsStatus, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, mutedAccount, chatsAccount, setChatsAccount } from '../state';
 import { accountsWithChats, chats, chatsToChoose, unreadChats } from '../lib/chats';
 import { ChatList } from './ChatList';
 import { AccountDot } from './FolderSwitcher';
@@ -15,7 +15,8 @@ import { tagInfo } from '../lib/tags';
 import { SavedSearchIcon } from './SaveSearch';
 import { ContactSources } from './ContactSources';
 import { ContactList } from './ContactsView';
-import { sourcesToChoose } from '../lib/contactSources';
+import { contactLinks, sourcesToChoose } from '../lib/contactSources';
+import { openAccountServices } from './Settings';
 import { PasswordDialog } from './PasswordPrompt';
 import { restartToUpdate, updateStatus } from '../lib/updates';
 import { showToast } from './Toast';
@@ -229,6 +230,35 @@ function SyncPopoverRow(props: { account: Account; status: SyncStatus | undefine
   );
 }
 
+/** The same in the address book: one account's contacts, and why they didn't sync. */
+function ContactsPopoverRow(props: { link: GoogleLink; onFix: () => void }) {
+  const account = () => (accounts() ?? []).find((a) => a.id === props.link.accountId);
+  const phase = () => (checking() ? 'headers' : props.link.error ? 'error' : 'idle');
+  return (
+    <div class="sp-item">
+      <div class="sf-row sp-row" classList={{ error: phase() === 'error', active: checking() }}>
+        <Show when={account()}>{(a) => <AccountDot account={a()} size={22} />}</Show>
+        <span class="sf-email" title={props.link.googleEmail}>
+          {account() ? accountName(account()!) : props.link.googleEmail}
+        </span>
+        <span class="sf-status sp-status">
+          <StatusGlyph phase={phase()} />
+          <span class="sf-text">{checking() ? t('sync.updating') : props.link.error ? t('sync.error') : t('sync.upToDate')}</span>
+          <Show when={phase() === 'error'}>
+            <button class="link-btn sf-fix" onClick={() => props.onFix()}>
+              {t('sync.fix')}
+            </button>
+          </Show>
+        </span>
+        <ProgressTrack active={checking()} pct={null} />
+      </div>
+      <Show when={props.link.error}>
+        <div class="sp-error">{props.link.error}</div>
+      </Show>
+    </div>
+  );
+}
+
 /** Per account, the changes waiting to be sent (`pending_actions`), asked every 2 s while a
  *  footer shows: a big batch of Gmail label changes goes at about one a second. */
 const [pending, setPending] = createSignal<Record<number, number>>({});
@@ -262,7 +292,9 @@ export function SyncFooter(props: { compact?: boolean }) {
   const [open, setOpen] = createSignal(false);
   const [fixFor, setFixFor] = createSignal<Account | null>(null);
   onCleanup(watchPending());
-  const waiting = () => Object.values(pending()).reduce((n, c) => n + c, 0);
+  const checkLabel = () => (contactsStatus() ? t('sync.syncContacts') : t('sync.checkMail'));
+  // (Mail's: not in the address book, where the row is about the contacts.)
+  const waiting = () => contactsStatus() ? 0 : Object.values(pending()).reduce((n, c) => n + c, 0);
   let rowEl!: HTMLButtonElement;
   let popEl: HTMLDivElement | undefined;
 
@@ -272,7 +304,14 @@ export function SyncFooter(props: { compact?: boolean }) {
     500,
   );
 
+  const contactsSummary = () => {
+    const failed = contactLinks().filter((l) => l.error).length;
+    if (checking()) return { phase: 'headers', text: t('sync.updating'), active: true, pct: null as number | null };
+    if (failed > 0) return { phase: 'error', text: t('sync.needAttention', { count: failed }), active: false, pct: null };
+    return { phase: 'idle', text: t('sync.contactsUpToDate'), active: false, pct: null };
+  };
   const summary = createMemo(() => {
+    if (contactsStatus()) return contactsSummary();
     const list = snap();
     const attention = list.filter((x) => isAttention(x.status?.phase)).length;
     const activeList = list.filter((x) => x.status && ACTIVE_PHASES.has(x.status.phase));
@@ -360,7 +399,7 @@ export function SyncFooter(props: { compact?: boolean }) {
   return (
     <footer class="sync-footer" classList={{ compact: !!props.compact }}>
       <Show when={open()}>
-        <div class="sync-popover" classList={{ 'in-rail': !!props.compact }} ref={popEl} role="dialog" aria-label={t('sync.popover')}>
+        <div class="sync-popover" classList={{ 'in-rail': !!props.compact }} ref={popEl} role="dialog" aria-label={contactsStatus() ? t('sync.contactsPopover') : t('sync.popover')}>
           <Show when={exportNow()}>
             {(ex) => (
               <div class="sp-export">
@@ -371,9 +410,26 @@ export function SyncFooter(props: { compact?: boolean }) {
               </div>
             )}
           </Show>
-          <For each={snap()}>
-            {(x) => <SyncPopoverRow account={x.account} status={x.status} waiting={pending()[x.account.id] ?? 0} onFix={() => setFixFor(x.account)} />}
-          </For>
+          <Show
+            when={contactsStatus()}
+            fallback={
+              <For each={snap()}>
+                {(x) => <SyncPopoverRow account={x.account} status={x.status} waiting={pending()[x.account.id] ?? 0} onFix={() => setFixFor(x.account)} />}
+              </For>
+            }
+          >
+            <For each={contactLinks()}>
+              {(l) => (
+                <ContactsPopoverRow
+                  link={l}
+                  onFix={() => {
+                    setOpen(false);
+                    openAccountServices(l.accountId);
+                  }}
+                />
+              )}
+            </For>
+          </Show>
           <div class="sp-version">{appVersion() ? t('sync.version', { version: appVersion()! }) : '\u00a0'}</div>
         </div>
       </Show>
@@ -427,8 +483,8 @@ export function SyncFooter(props: { compact?: boolean }) {
         <button
           class="sf-check"
           classList={{ spinning: checking() }}
-          title={hint('check-mail') ? `${t('sync.checkMail')} (${hint('check-mail')})` : t('sync.checkMail')}
-          aria-label={t('sync.checkMail')}
+          title={hint('check-mail') ? `${checkLabel()} (${hint('check-mail')})` : checkLabel()}
+          aria-label={checkLabel()}
           disabled={checking()}
           onClick={checkNow}
         >
@@ -937,21 +993,12 @@ export function Sidebar(props: { flyout?: boolean }) {
           {title()}
         </span>
         <span class="sidebar-top-btns">
-          <button
-            class="icon-btn"
-            classList={{ on: mainView() === 'mail' }}
-            onClick={() => setMainView('mail')}
-            title={t('sidebar.mail')}
-            aria-label={t('sidebar.mail')}
-            aria-pressed={mainView() === 'mail'}
-          >
-            <MailIcon />
-          </button>
+          <MailButton class="icon-btn" />
           <ChatsButton class="icon-btn" />
           <button
             class="icon-btn"
             classList={{ on: contacts() }}
-            onClick={() => setMainView(contacts() ? 'mail' : 'contacts')}
+            onClick={() => setMainView('contacts')}
             title={`${t('sidebar.addressBook')} (${hint('contacts')})`}
             aria-label={t('sidebar.addressBook')}
             aria-pressed={contacts()}
@@ -982,7 +1029,7 @@ export function Sidebar(props: { flyout?: boolean }) {
         >
           {/* Nothing to choose: the address book's list, not a lone "All contacts". */}
           <Show when={sourcesToChoose()} fallback={<ContactList aside />}>
-            <ContactSources class="ct-sources-sidebar" />
+            <ContactSources />
           </Show>
         </Show>
         </Show>
@@ -990,6 +1037,39 @@ export function Sidebar(props: { flyout?: boolean }) {
       </div>
       <SyncFooter />
     </nav>
+  );
+}
+
+/** Unread mail in every account's Inbox, muted ones apart. */
+const unreadInInboxes = () =>
+  (accounts() ?? [])
+    .filter((a) => !a.muted)
+    .flatMap((a) => (foldersByAccount[a.id] ?? []).filter(isInbox))
+    .reduce((n, f) => n + badgeFor(f), 0);
+
+/** Mail: in the sidebar's top or on the rail. In another view, where no folder shows its count,
+ *  with how much unread mail the Inboxes have. */
+export function MailButton(props: { class: string; size?: number }) {
+  const on = () => mainView() === 'mail';
+  const n = () => (on() ? 0 : unreadInInboxes());
+  const unread = () => (n() > 0 ? t('sidebar.mailUnread', { n: fmtNum(n()) }) : undefined);
+  return (
+    <button
+      class={props.class}
+      classList={{ on: on() }}
+      onClick={() => setMainView('mail')}
+      title={[t('sidebar.mail'), unread()].filter(Boolean).join(' · ')}
+      aria-label={t('sidebar.mail')}
+      aria-description={unread()}
+      aria-pressed={on()}
+    >
+      <MailIcon size={props.size} />
+      <Show when={n() > 0}>
+        <span class="rail-badge" aria-hidden="true">
+          {n() > 99 ? '99+' : n()}
+        </span>
+      </Show>
+    </button>
   );
 }
 
@@ -1004,7 +1084,7 @@ export function ChatsButton(props: { class: string; size?: number }) {
       <button
         class={props.class}
         classList={{ on: on() }}
-        onClick={() => setMainView(on() ? 'mail' : 'chats')}
+        onClick={() => setMainView('chats')}
         title={t('chat.chatsTitle')}
         aria-label={label()}
         aria-pressed={on()}
@@ -1038,7 +1118,7 @@ function ChatAccounts() {
           {(a) => (
             <button class="folder" classList={{ selected: chatsAccount() === a.id }} onClick={() => setChatsAccount(a.id)}>
               <span class="folder-icon">
-                <AccountDot account={a} size={14} />
+                <AccountDot account={a} size={16} />
               </span>
               <span class="folder-name">{accountName(a)}</span>
               <Badge n={unreadChats(a.id)} muted={mutedAccount(a.id)} />

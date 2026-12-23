@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onMount, Show } from 'solid-js';
-import { EMOJI, recentEmoji, rememberEmoji, searchEmoji, type EmojiCategory } from '../lib/emoji';
+import { EMOJI, emojiName, recentEmoji, rememberEmoji, searchEmoji, type EmojiCategory } from '../lib/emoji';
 import { t } from '../locales';
 
 /** The composer's emoji picker: a search box, the categories' tabs, and a grid (the recently
@@ -24,7 +24,7 @@ export function EmojiPicker(props: { onPick: (emoji: string) => void; ref?: (el:
     <button
       type="button"
       class="emoji-cell"
-      title={p.label}
+      title={emojiName(p.e) ? `:${emojiName(p.e)}:` : p.label}
       aria-label={p.label}
       onMouseDown={(ev) => ev.preventDefault()}
       onClick={() => pick(p.e)}

@@ -8,14 +8,16 @@ import assert from 'node:assert/strict';
 import { switchRecipients } from '../src/lib/recipients.ts';
 import { accountMarks, hash } from '../src/lib/accountMarks.ts';
 import { parseMailto } from '../src/lib/mailto.ts';
+import { inNameOrder, joinName, listedAs, splitName } from '../src/lib/contactNames.ts';
 import { monthGrid, parseTime, stepTime } from '../src/lib/clock.ts';
+import { inviteMoment, invitePast, inviteWhen } from '../src/lib/inviteTime.ts';
 import { declaredSize, rescueHttpImages } from '../src/lib/images.ts';
 import { cellLines } from '../src/lib/tables.ts';
 import { autoLinks, fencedParts, inCodeBlock } from '../src/lib/textParts.ts';
 import { folderLayout } from '../src/lib/folderLayout.ts';
 import { analyzePlain } from '../src/lib/quotes.ts';
 import { tallFrameMedia, tallMedia } from '../src/lib/frameMedia.ts';
-import { EMOJI, searchEmoji } from '../src/lib/emoji.ts';
+import { EMOJI, emojiName, namedEmoji, searchEmoji, suggestEmoji, typedEmoji } from '../src/lib/emoji.ts';
 import { chatLike, CODE_LINE, codeParts, commonTail, editText, FORMAT, formatHtml, formatMarks, formatRuns, marksFormat, mayBeReaction, newText, PICTURE, pictureLine, reactionEmoji, readsAsEdit, toggleMark, unformatted, withoutSignOff, withoutTail } from '../src/lib/chat.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { devConfig, tauriArgs } from './tauri-args.js';
@@ -604,6 +606,48 @@ test("emoji: each once in its category, found by a word's start, the name's matc
   assert.deepEqual(searchEmoji('zzzzqq'), []);
 });
 
+test('emoji by name: each has one of its own, that brings it back', () => {
+  const all = [...new Set(EMOJI.flatMap((c) => c.list).map((x) => x.e))];
+  for (const e of all) {
+    const name = emojiName(e);
+    assert.match(name, /^[a-z0-9_+-]+$/, `${e}'s name`);
+    assert.equal(namedEmoji(`:${name}:`)?.e, e, `:${name}: is ${e}`);
+  }
+  const named = (s) => namedEmoji(s)?.e;
+  assert.equal(named('Thanks :+1:'), '👍');
+  assert.equal(named('Thanks :thumbs_up:'), '👍');
+  assert.equal(named(':Tada:'), '🎉', 'any case');
+  assert.equal(named('👍:tada:'), '🎉', 'right after another');
+  assert.equal(named('❤️:tada:'), '🎉', 'right after another');
+  assert.equal(named(':nothing_like_it:'), undefined);
+  assert.equal(named('a:wink:'), undefined, 'inside a word');
+  assert.deepEqual(namedEmoji('Hi :wink:'), { e: '😉', at: 3 });
+});
+
+test('emoji by name: what counts as a name being typed', () => {
+  assert.deepEqual(typedEmoji('See you :win'), { name: 'win', at: 8 });
+  assert.deepEqual(typedEmoji(':Win'), { name: 'win', at: 0 });
+  assert.deepEqual(typedEmoji('(:+1'), { name: '+1', at: 1 });
+  for (const s of ['', ':', ':w', 'at 10:30', 'at :30', 'https://ex', 'Note:call', 'Note: call', ':)', ':D', ':-)', '::win', ':win ', ':wink:', ':100'])
+    assert.equal(typedEmoji(s), null, `"${s}"`);
+});
+
+test('emoji by name: the likeliest first', () => {
+  const first = (q) => suggestEmoji(q)[0]?.e;
+  assert.equal(first('win'), '😉');
+  assert.equal(first('heart'), '❤️');
+  assert.equal(first('he'), '❤️');
+  assert.equal(first('thumbs'), '👍');
+  assert.equal(first('+1'), '👍');
+  assert.equal(first('check'), '✅');
+  assert.equal(first('up_arr'), '⬆️');
+  assert.equal(first('celebr'), '🥳', "by another of its words");
+  assert.deepEqual(suggestEmoji('party')[0], { e: '🥳', name: 'party' }, 'shown by the name it was found by');
+  assert.equal(suggestEmoji('s').length, 6);
+  assert.deepEqual(suggestEmoji('zzzzqq'), []);
+  assert.deepEqual(suggestEmoji('__'), []);
+});
+
 test('quotes: a "-- " signature under the quote still folds it, shown under the pill; writing there does not (#20)', () => {
   const quote = '> Please vote on releasing Example Widgets 2.0.\n>\n> The vote is open for at least 72 hours.\n>\n> Jane';
   let r = analyzePlain(`+1\n\nJim\n\nOn Tue, Dec 8, 2026 at 4:47 PM Jane Doe <jane.doe@example.com> wrote:\n${quote}\n\n\n-- \nJim Doe | jim.doe@example.net\n`);
@@ -1041,4 +1085,55 @@ test('each user-select in the styles has its -webkit- form too (WebKit, the Linu
     if (plain.join() !== webkit.join()) missing.push(m[1].trim().split('\n').pop());
   }
   assert.deepEqual(missing, []);
+});
+
+test('an invitation’s times: the moment in a named zone, whole days, and a zone nobody knows', () => {
+  const t = (o) => ({ date: null, at: null, local: null, zone: null, ...o });
+  const iso = (o) => new Date(inviteMoment(t(o))).toISOString();
+  assert.equal(iso({ at: 1_798_124_400 }), new Date(1_798_124_400_000).toISOString());
+  assert.equal(iso({ local: '2026-12-24T10:00', zone: 'Europe/Berlin' }), '2026-12-24T09:00:00.000Z');
+  assert.equal(iso({ local: '2026-07-01T10:00', zone: 'America/New_York' }), '2026-07-01T14:00:00.000Z', 'summer time');
+  // The hours after New York's clocks change (2 AM on March 8).
+  assert.equal(iso({ local: '2026-03-08T01:30', zone: 'America/New_York' }), '2026-03-08T06:30:00.000Z');
+  assert.equal(iso({ local: '2026-03-08T03:30', zone: 'America/New_York' }), '2026-03-08T07:30:00.000Z');
+  const odd = t({ local: '2026-12-24T10:00', zone: 'Company Time' });
+  assert.equal(inviteMoment(odd), null);
+  assert.equal(inviteWhen(odd, null, 'en-US', {}), '2026-12-24 10:00 Company Time', 'as written');
+  const day = (d) => t({ date: d });
+  assert.equal(inviteWhen(day('2026-12-24'), day('2026-12-24'), 'en-US', {}), 'Thu, Dec 24, 2026');
+  assert.match(inviteWhen(day('2026-12-24'), day('2026-12-26'), 'en-US', {}), /Thu, Dec 24.+Sat, Dec 26, 2026/);
+  const at = (s) => new Date(s).getTime();
+  assert.equal(invitePast(day('2026-12-24'), day('2026-12-24'), at('2026-12-24T23:59')), false, 'the whole day');
+  assert.equal(invitePast(day('2026-12-24'), day('2026-12-24'), at('2026-12-25T00:00')), true);
+  assert.equal(invitePast(t({ at: 100 }), t({ at: 200 }), 150_000), false, 'still on');
+  assert.equal(invitePast(odd, null, at('2030-01-01T00:00')), false, 'not known');
+});
+
+test('contacts listed "First Last" or "Last, First", and sorted by it', () => {
+  const card = (name, more) => ({ name, first: splitName(name)[0], last: splitName(name)[1], company: '', emails: [], ...more });
+  const both = (name, first, last) => ['first', 'last'].map((o) => listedAs(card(name, last == null ? {} : { first, last }), o));
+  assert.deepEqual(both('Jane Q. Doe'), ['Jane Q. Doe', 'Doe, Jane Q.']);
+  assert.deepEqual(both('Doe, Jane'), ['Jane Doe', 'Doe, Jane']);
+  assert.deepEqual(both('Jane'), ['Jane', 'Jane']);
+  assert.deepEqual(both('Jane van der Doe', 'Jane', 'van der Doe'), ['Jane van der Doe', 'van der Doe, Jane']);
+  assert.deepEqual(both('John Doe Jr.', 'John', 'Doe'), ['John Doe Jr.', 'Doe, John Jr.']);
+  assert.deepEqual(both('Example Tools', 'Example Tools', ''), ['Example Tools', 'Example Tools']);
+  assert.equal(listedAs(card('', { company: 'Example Inc.', emails: ['a@example.com'] }), 'last'), 'Example Inc.');
+  assert.equal(listedAs(card('', { emails: ['a@example.com'] }), 'last'), 'a@example.com');
+
+  const cards = [card('Zoe Li'), card('Ann Lin'), card('Bob Doe'), card('', { company: 'Fabrikam' }), card('amy Doe')];
+  const names = (o) => inNameOrder(cards, o, 'en').map((c) => listedAs(c, o));
+  assert.deepEqual(names('first'), ['amy Doe', 'Ann Lin', 'Bob Doe', 'Fabrikam', 'Zoe Li']);
+  assert.deepEqual(names('last'), ['Doe, amy', 'Doe, Bob', 'Fabrikam', 'Li, Zoe', 'Lin, Ann']);
+});
+
+test('a name taken apart and put together (as the core does it)', () => {
+  assert.deepEqual(splitName('Jane Q. Doe'), ['Jane Q.', 'Doe']);
+  assert.deepEqual(splitName(' Doe, Jane '), ['Jane', 'Doe']);
+  assert.deepEqual(splitName('John Doe Jr.'), ['John', 'Doe Jr.']);
+  assert.deepEqual(splitName('Jane Doe, Ph.D.'), ['Jane', 'Doe, Ph.D.']);
+  assert.deepEqual(splitName('Jane'), ['Jane', '']);
+  assert.deepEqual(splitName(''), ['', '']);
+  assert.equal(joinName(' Jane ', 'van der Doe'), 'Jane van der Doe');
+  assert.equal(joinName('小明', '王'), '王小明');
 });

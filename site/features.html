@@ -91,6 +91,9 @@
         to save it; Save all beside them when there are several.</li>
       <li><strong>Quoted history</strong> folds away behind “Show quoted text”.</li>
       <li><strong>Find in a message</strong> with Ctrl/⌘+F, and see its source with Ctrl/⌘+U.</li>
+      <li><strong>Print</strong> a message or a whole conversation with Ctrl/⌘+P, or save it as a
+        PDF. One message of a conversation: Print… in its ⋯ menu. A chat prints as a compact
+        transcript.</li>
       <li><strong>Pictures blocked</strong> until you load them, so senders can't tell you've
         opened their mail.</li>
       <li><strong>Sender pictures</strong>, if you want them: your contacts' photos, or a
@@ -108,6 +111,11 @@
         <a href="screenshots/find.png"><img src="screenshots/find.png" width="1376" height="896" loading="lazy"
           alt="The find bar over a message, showing match 1 of 7"></a>
         <figcaption>Find in a message</figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/print.png"><img src="screenshots/print.png" width="856" height="765" loading="lazy"
+          alt="The print window: a newsletter with its subject, sender and date over it, and a Print button"></a>
+        <figcaption>A message, ready to print</figcaption>
       </figure>
     </div>
   </section>
@@ -131,7 +139,13 @@
         between ``` lines, its spacing kept. Other mail programs show the formatting, and a chat
         shows theirs.</li>
       <li><strong>Chats in the sidebar:</strong> every chat from every account in one list. They
-        stay chats on every computer, and a new message notifies like an instant message.</li>
+        stay chats on every computer, and a new message notifies like an instant message. The Mail
+        button counts your unread mail meanwhile.</li>
+      <li><strong>Your own name for a chat:</strong> right-click it in the list, or use the pencil
+        by its title. Only you see the name, on this computer: the mail keeps its subject.</li>
+      <li><strong>Print a chat</strong> as a compact transcript: who wrote what and when, with the
+        reactions, and without quotes and signatures. Turn Chat off first to print the mail with
+        its addresses.</li>
     </ul>
     <div class="shots">
       <figure>
@@ -143,6 +157,16 @@
         <a href="screenshots/chats.png"><img src="screenshots/chats.png" width="1376" height="896" loading="lazy"
           alt="Chats: the conversations shown as chats listed beside the sidebar, each with its subject, the others in it and the newest message, one open as a chat"></a>
         <figcaption>All your chats in one list</figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/chat-rename.png"><img src="screenshots/chat-rename.png" width="1376" height="896" loading="lazy"
+          alt="Chats with names of their own, Farmers market open and Hiking group under it, and Rename chat… on the menu of a third"></a>
+        <figcaption>Chats with your own names</figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/chat-print.png"><img src="screenshots/chat-print.png" width="856" height="685" loading="lazy"
+          alt="A chat ready to print: its name, subject and people at the top, then under each date who wrote, when and what, with reactions and an attachment"></a>
+        <figcaption>A chat, ready to print</figcaption>
       </figure>
       <figure>
         <a href="screenshots/chat-reply.png"><img src="screenshots/chat-reply.png" width="1376" height="896" loading="lazy"
@@ -178,12 +202,16 @@
     <ul>
       <li><strong>Formatting</strong> from the toolbar, or Markdown as you type, with emoji,
         pasted pictures and dropped attachments.</li>
+      <li><strong>Emoji by name:</strong> type a colon and the start of a name, as in
+        <code>:win</code>, and pick from the list, or type <code>:wink:</code> in full. It works in
+        chats too.</li>
       <li><strong>Tables:</strong> pick a size, or paste cells from a spreadsheet. Tab moves
         between cells, and adds a row at the end.</li>
       <li><strong>Address suggestions</strong> from the people you write to most.</li>
       <li><strong>Signatures</strong> with pictures, a default for each address.</li>
       <li><strong>Undo send:</strong> sending waits 10 seconds, or as long as you choose.</li>
-      <li><strong>Drafts</strong> from your phone or another app open here too.</li>
+      <li><strong>Drafts everywhere:</strong> what you write here is saved in your account's Drafts,
+        to finish on your phone, and drafts from there open here too.</li>
       <li><strong>Your default mail app</strong>, if you like: email links in your browser open a
         new message.</li>
       <li><strong>Writing help</strong>, with your own Anthropic API key and no subscription:
@@ -200,6 +228,11 @@
         <a href="screenshots/emoji.png"><img src="screenshots/emoji.png" width="856" height="685" loading="lazy"
           alt="The emoji picker open under the composer's toolbar"></a>
         <figcaption>Emoji</figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/emoji-names.png"><img src="screenshots/emoji-names.png" width="856" height="685" loading="lazy"
+          alt="A message with :hea typed, and hearts and other emoji offered under it by name"></a>
+        <figcaption>Emoji by name</figcaption>
       </figure>
       <figure>
         <a href="screenshots/table.png"><img src="screenshots/table.png" width="856" height="685" loading="lazy"
@@ -233,8 +266,8 @@
         whole, with its flags, tags and date, before it leaves the account it was in, and Undo
         works as for any move. Copy to… (a message's right-click menu, or a conversation's
         More menu) puts a copy there and leaves the message where it is. For now, one move or
-        copy takes up to 1,000 messages or 500 MB, and accounts whose mail goes through
-        Microsoft Graph are left out.</li>
+        copy takes up to 1,000 messages or 500 MB, and mail can go out of an account whose
+        mail goes through Microsoft Graph, but not into one.</li>
       <li><strong>Spam and Not spam</strong> also teach your provider's spam filter.</li>
       <li><strong>Swipe</strong> a message sideways with two fingers on a trackpad (or one on a
         Magic Mouse) to delete it, or mark it read or unread. It's on to begin with on a Mac;
@@ -309,10 +342,16 @@
         the message, to archive or move in one go.</li>
       <li><strong>Unsubscribe</strong> from a newsletter with one button, after you confirm, then
         clear out its old messages.</li>
+      <li><strong>Answer meeting invitations</strong> from the message: what, when (in your time
+        zone) and where, with Accept, Maybe and Decline. The event opens in your calendar app.</li>
       <li><strong>Forged senders flagged:</strong> a red shield on a message that claims to be
         from a company but wasn't sent by it, explained in plain words.</li>
       <li><strong>Address book</strong> (Ctrl/⌘+Shift+B), synced both ways with Google Contacts
-        if you like.</li>
+        and Outlook contacts if you like, with their groups and categories in the sidebar. Star
+        and group the contacts you keep only on your computer. Names as First Last or Last, First.
+        Say which number is their mobile and which address is for work. A picture for each contact, dragged and zoomed to fit, sent to Google, or to Outlook for a work or school account.</li>
+      <li><strong>Company directory:</strong> with a Microsoft work or school account, find
+        coworkers by name in your organization's directory, in Contacts and while you address mail.</li>
     </ul>
     <div class="shots">
       <figure>
@@ -326,14 +365,24 @@
         <figcaption>Unsubscribe</figcaption>
       </figure>
       <figure>
+        <a href="screenshots/invitation.png"><img src="screenshots/invitation.png" width="1376" height="896" loading="lazy"
+          alt="A meeting invitation over its message, accepted, with its time, place and guests"></a>
+        <figcaption>A meeting invitation</figcaption>
+      </figure>
+      <figure>
         <a href="screenshots/sender-check.png"><img src="screenshots/sender-check.png" width="1376" height="896" loading="lazy"
           alt="A forged message marked in the list, its shield explaining that it isn't from the domain it claims"></a>
         <figcaption>A forged sender</figcaption>
       </figure>
       <figure>
         <a href="screenshots/contacts.png"><img src="screenshots/contacts.png" width="1376" height="896" loading="lazy"
-          alt="The address book, with a contact open"></a>
+          alt="The address book, with Google and Outlook contacts in the sidebar and a contact open"></a>
         <figcaption>The address book</figcaption>
+      </figure>
+      <figure>
+        <a href="screenshots/directory.png"><img src="screenshots/directory.png" width="1376" height="896" loading="lazy"
+          alt="The company directory in the address book: coworkers found by name, one of them open"></a>
+        <figcaption>A company directory</figcaption>
       </figure>
     </div>
   </section>

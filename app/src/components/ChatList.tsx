@@ -1,18 +1,43 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import type { Addr, ThreadSummary } from '../api';
+import { errorMessage, type Addr, type ThreadSummary } from '../api';
 import { t } from '../locales';
-import { chatAccount, chats } from '../lib/chats';
+import { chatAccount, chats, nameChat } from '../lib/chats';
 import { smartDate } from '../lib/format';
 import { chatsAccount, selectedThreadId, selectThread } from '../state';
+import { promptDialog } from './Actions';
 import { Avatar } from './Avatar';
+import { openContextMenu } from './ContextMenu';
 import { selectedRowVars } from './MessageList';
 
 // Chats (#131): every conversation shown as a chat, from every account (or the one picked in the
 // sidebar), the newest first, in place of the folder's list. A chat is a conversation: several
-// with the same people are told apart by their subjects. They stay in their folders too.
+// with the same people are told apart by their subjects, or the user's own names for them. They
+// stay in their folders too.
 
 /** A subject without its "Re:", "Fwd:" (and other languages'), which every reply adds. */
 export const bareSubject = (s: string) => s.replace(/^\s*(?:(?:re|fw|fwd|aw|sv|vs|antw|wg|tr)\s*(?:\[\d+\])?\s*:\s*)+/i, '').trim();
+
+/** Ask for the user's own name for a chat. Its subject, or nothing: no name, so its subject shows. */
+export function renameChat(c: Pick<ThreadSummary, 'id' | 'subject' | 'chatName'>): void {
+  const subject = bareSubject(c.subject);
+  promptDialog({
+    title: t('chat.renameTitle'),
+    text: t('chat.renameText'),
+    label: t('folderMenu.name'),
+    ok: t('folderMenu.renameButton'),
+    value: c.chatName || subject,
+    whenEmpty: subject || t('common.noSubject'),
+    submit: async (v) => {
+      const name = v.trim();
+      try {
+        await nameChat(c.id, name === subject ? '' : name);
+        return null;
+      } catch (err) {
+        return errorMessage(err);
+      }
+    },
+  });
+}
 
 const nameOf = (a: Addr) => a.name || a.addr;
 const firstName = (a: Addr) => (a.name || a.addr).split(/[\s@]/)[0];
@@ -88,13 +113,17 @@ export function ChatList(props: { aside?: boolean }) {
               aria-selected={selectedThreadId() === c.id}
               onClick={() => pick(c)}
               onDblClick={() => opener()}
+              onContextMenu={(e) => openContextMenu(e, [{ label: t('chat.rename'), run: () => renameChat(c) }], e.currentTarget)}
             >
               <ChatPics c={c} />
               <div class="chat-list-text">
-                {/* What it's about first, then who it's with, then what was said last (and by
-                    whom: the user, or which of the others when there are several). */}
+                {/* What it's about first (the user's own name for it, if it has one), then who
+                    it's with, then what was said last (and by whom: the user, or which of the
+                    others when there are several). */}
                 <div class="chat-list-top">
-                  <span class="chat-list-subject">{bareSubject(c.subject) || t('common.noSubject')}</span>
+                  <span class="chat-list-subject" title={c.chatName ? t('chat.subjectIs', { subject: bareSubject(c.subject) || t('common.noSubject') }) : undefined}>
+                    {c.chatName || bareSubject(c.subject) || t('common.noSubject')}
+                  </span>
                   <span class="chat-list-date">{smartDate(c.date)}</span>
                 </div>
                 <div class="chat-list-people">{c.members.map(nameOf).join(', ') || nameOf(c.latestFrom)}</div>

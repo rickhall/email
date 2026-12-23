@@ -168,8 +168,8 @@ export function uiTextProblems() {
   for (const f of files(join(ROOT, 'app/src'), ['.ts', '.tsx'])) if (!translation(f)) checkTs(f, problems);
   for (const dir of ['crates', 'app/src-tauri/src']) {
     for (const f of files(join(ROOT, dir), ['.rs'])) {
-      // (SQL comments in the schema aren't read by anyone using the app.)
-      for (const [s, line] of rustStrings(readFileSync(f, 'utf8'))) spelling(s.replace(/--[^\n]*/g, ''), `${relative(ROOT, f)}:${line}`, problems);
+      // (SQL comments in the schema aren't read by anyone using the app; CANCELLED is iCalendar's word.)
+      for (const [s, line] of rustStrings(readFileSync(f, 'utf8'))) spelling(s.replace(/--[^\n]*|\bCANCELLED\b/g, ''), `${relative(ROOT, f)}:${line}`, problems);
     }
   }
   return problems;

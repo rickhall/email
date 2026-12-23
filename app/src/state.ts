@@ -5,6 +5,7 @@ import { accountMarks, type AccountMark } from './lib/accountMarks';
 import { loadPref, savePref } from './lib/format';
 import { localSetting, onChanged, onUnlessOff, tellChanged } from './lib/settings';
 import { isComposeWindow } from './lib/windows';
+import { googleStatus, syncGoogle } from './lib/googleContacts';
 import { showToast } from './components/Toast';
 import { t } from './locales';
 
@@ -148,9 +149,18 @@ const VIEW_KEY = 'ui.view';
 const [mainView, setMainViewSig] = createSignal<MainView>(
   ((v) => (v === 'contacts' || v === 'chats' ? v : 'mail'))(loadPref<string>(VIEW_KEY, 'mail')),
 );
+/** The view the address book was opened from, for its shortcut to go back to. */
+let beforeContacts: MainView = 'mail';
 function setMainView(v: MainView): void {
+  const from = untrack(mainView);
+  if (v === 'contacts' && from !== 'contacts') beforeContacts = from;
   setMainViewSig(v);
   savePref(VIEW_KEY, v);
+}
+/** The address book's shortcut (and menu item): to it, or back to the view it was opened from.
+ *  (The views' buttons only go to their view.) */
+export function toggleContacts(): void {
+  setMainView(untrack(mainView) === 'contacts' ? beforeContacts : 'contacts');
 }
 /** Mail's conversation while Chats is open (Chats has a selection of its own), for going back:
  *  the one selected on going there, or the folder's remembered one when the app opens on Chats. */
@@ -796,18 +806,26 @@ export async function initApp(): Promise<void> {
   }
 }
 
-// ------------------------------------------------------------- checking for new mail now
+// ------------------------------------------------------------- checking for new mail, or contacts, now
 
-const [checking, setChecking] = createSignal(false);
+const [checkingMail, setCheckingMail] = createSignal(false);
+const [checkingContacts, setCheckingContacts] = createSignal(false);
+/** Whether the sync status, its refresh button and F5 are about the contacts: in the address
+ *  book, when an account's contacts are linked. Elsewhere they're about mail. */
+export const contactsStatus = () => mainView() === 'contacts' && (googleStatus()?.links.length ?? 0) > 0;
 /** A check asked for (the refresh button, F5) is under way: the button spins. */
-export { checking };
-/** Check every account for new mail now: "Updating…" (and the button spins) until every account
- *  has, and at least briefly, so a check that finds nothing still visibly happened. */
+export const checking = () => (contactsStatus() ? checkingContacts() : checkingMail());
+/** Check every account for new mail now, or in the address book sync all linked contacts:
+ *  "Updating…" (and the button spins) until every account has, and at least briefly, so a
+ *  check that finds nothing still visibly happened. */
 export function checkNow(): void {
-  if (checking()) return;
-  setChecking(true);
+  if (untrack(checking)) return;
+  const contacts = untrack(contactsStatus);
+  const set = contacts ? setCheckingContacts : setCheckingMail;
+  set(true);
   const shown = new Promise((r) => setTimeout(r, 800));
-  void Promise.all([api.checkNow().catch((e) => console.warn('check_now failed', e)), shown]).then(() => setChecking(false));
+  const check = contacts ? syncGoogle() : api.checkNow();
+  void Promise.all([check.catch((e) => console.warn('check failed', e)), shown]).then(() => set(false));
 }
 
 // ------------------------------------------------------------- per-folder remembered selection

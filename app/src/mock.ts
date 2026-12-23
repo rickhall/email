@@ -4,7 +4,9 @@
 // Append `?auth` to simulate the server rejecting the second account's saved password,
 // or `?limited` for a connection-limit refusal.
 
+import { joinName, splitName } from './lib/contactNames';
 import type {
+  ContactDetails,
   Addr,
   SenderCheck,
   Identity,
@@ -27,10 +29,13 @@ import type {
   SignatureDefaults,
   Card,
   UpdateStatus,
+  ContactGroup,
   GoogleStatus,
   ListFilter,
   TagDef,
   UnsubscribeOffer,
+  Invite,
+  InviteAnswer,
   Action,
   ActionResult,
   MenuActionId,
@@ -438,6 +443,51 @@ const LONG_HISTORY_HTML = `<p>Hi Elena,</p>
 <p>Here's the first draft of the plan. Option A is cheaper but slower; option B gets us to launch three weeks earlier.</p></blockquote>
 <p>Best,<br>John</p>`;
 
+/** `?invites`: messages with a meeting invitation, by what's in it. `day`: days from now. */
+interface MockInvite {
+  subject: string;
+  from: Addr;
+  day: number;
+  invite: Omit<Invite, 'start' | 'end' | 'answered'>;
+}
+const JOHN = { name: 'John Doe', addr: 'john.doe@example.com', answer: null, optional: false };
+const JANE = { name: 'Jane Doe', addr: 'jane.doe@example.net' };
+const INVITES: MockInvite[] = [
+  {
+    subject: 'Invitation: Roadmap review',
+    from: JANE,
+    day: 2,
+    invite: {
+      kind: 'request',
+      summary: 'Roadmap review',
+      location: 'Room 4, second floor',
+      organizer: JANE,
+      guests: [JOHN, { name: 'Jim Doe', addr: 'jim.doe@example.net', answer: 'accepted', optional: false }, { name: null, addr: 'ann@example.net', answer: null, optional: true }],
+      repeats: 'weekly',
+      oneOfSeries: false,
+      answerable: true,
+    },
+  },
+  {
+    subject: 'Canceled: Budget planning',
+    from: JANE,
+    day: 3,
+    invite: { kind: 'cancel', summary: 'Budget planning', location: null, organizer: JANE, guests: [JOHN], repeats: null, oneOfSeries: false, answerable: false },
+  },
+  {
+    subject: 'Accepted: Team lunch',
+    from: JANE,
+    day: 4,
+    invite: { kind: 'reply', summary: 'Team lunch', location: null, organizer: JOHN, guests: [{ ...JANE, answer: 'accepted', optional: false }], repeats: null, oneOfSeries: false, answerable: false },
+  },
+  {
+    subject: 'Invitation: Garden tour',
+    from: JANE,
+    day: -5,
+    invite: { kind: 'request', summary: 'Garden tour', location: null, organizer: JANE, guests: [JOHN], repeats: null, oneOfSeries: false, answerable: true },
+  },
+];
+
 /** `?newsletters`: lists with List-Unsubscribe headers (#117), each by its method. Invented
  *  senders on reserved domains. Example Weekly has a signed one-click (and a mailto:), the
  *  Garden Club only a mailto:, Example Deals only its page. */
@@ -751,9 +801,51 @@ export function createMockBackend(): Backend {
       return { clientId: null, builtIn: false, links: [] };
     }
   };
-  /** The made-up photo Google has of one contact (Olivia Hart): a coloured circle. */
+  /** Pictures chosen here for contacts (null: taken away), by card. */
+  const cardPhotos = (): Record<number, string | null> => JSON.parse(localStorage.getItem('mock.cardPhotos') ?? '{}');
+  const noDetails: ContactDetails = { photo: null, title: '', department: '', nicknames: [], addresses: [], birthday: null, events: [], websites: [], relations: [], chat: [], link: null };
+  /** The groups of contacts kept only here. */
+  const localGroups = (): ContactGroup[] => JSON.parse(localStorage.getItem('mock.localGroups') ?? '[]');
+  /** The accounts whose company directory is searched. */
+  const directoryOn = (): number[] => JSON.parse(localStorage.getItem('mock.directory') ?? '[]');
+  /** What Google or Outlook has for a contact. */
+  async function googleDetails(cardId: number): Promise<ContactDetails | null> {
+    await sleep(10);
+    const c = cardsLoad().find((x) => x.id === cardId);
+    if (!c || c.google == null) return null;
+    if (googleLoad().links.some((l) => l.accountId === c.google && l.kind === 'outlook')) {
+      const link = 'https://outlook.office.com/people/';
+      if (c.name !== 'Mary Major') return { ...noDetails, title: localStorage.getItem('mock.contactTitle') ?? '', link };
+      return {
+        ...noDetails,
+        photo: contactPhoto(c),
+        title: 'Purchasing',
+        department: 'Operations',
+        addresses: [{ value: '4 Sample Rd\nPortland, ME 04101\nUSA', label: 'Business' }],
+        birthday: { year: 1980, month: 3, day: 9 },
+        link,
+      };
+    }
+    if (c.name !== 'Olivia Hart') return { ...noDetails, link: `https://contacts.google.com/person/c${cardId}` };
+    // A made-up photo, and the rest of what Google might have.
+    return {
+      ...noDetails,
+      photo: contactPhoto(c),
+      title: 'Head of Design',
+      department: 'Studio',
+      nicknames: ['Liv'],
+      addresses: [{ value: '12 Harbor St\nPortland, ME 04101\nUSA', label: 'Work' }],
+      birthday: { year: null, month: 5, day: 14 },
+      events: [[{ year: 2019, month: 9, day: 7 }, 'Anniversary']],
+      websites: [{ value: 'https://fabrikam.example/olivia', label: 'Work' }],
+      relations: [{ value: 'Sam Hart', label: 'Spouse' }],
+      chat: [{ value: 'olivia.hart', label: 'Skype' }],
+      link: `https://contacts.google.com/person/c${cardId}`,
+    };
+  }
+  /** The made-up photo Google has of one contact (Olivia Hart), and Outlook of another: a coloured circle. */
   const contactPhoto = (c: Card): string | null =>
-    c.google != null && c.name === 'Olivia Hart'
+    c.google != null && (c.name === 'Olivia Hart' || c.name === 'Mary Major')
       ? 'data:image/svg+xml;base64,' +
         btoa('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="#c2410c"/><circle cx="48" cy="38" r="18" fill="#fde7d9"/><rect x="20" y="62" width="56" height="40" rx="28" fill="#fde7d9"/></svg>')
       : null;
@@ -875,6 +967,9 @@ export function createMockBackend(): Backend {
   const SETTINGS_UI: Record<string, unknown> = { 'ui.theme': 'dark', 'ui.keyPreset': 'thunderbird' };
   /** message id -> the list it came from (`?newsletters`, #117) */
   const listOf = new Map<number, MockList>();
+  /** message id -> its invitation (`?invites`), and the answers sent to them, oldest first */
+  const inviteOf = new Map<number, MockInvite>();
+  const inviteAnswers: { message: number; qid: number; answer: InviteAnswer }[] = [];
   /** "account id:list key" -> when it was unsubscribed from (Unix seconds) */
   const unsubscribedLists = new Map<string, number>();
   /** Last search result set; any messages-changed invalidates it. */
@@ -1067,6 +1162,8 @@ export function createMockBackend(): Backend {
   /** The messages marked as a chat (the core's `$chat` keyword, not a tag): one per chat (#131).
    *  Kept as the server keeps them: across reloads. */
   const chatMarks = new Set<number>(JSON.parse(localStorage.getItem('mock.chatMarks') ?? '[]') as number[]);
+  /** The user's names for chats: by the first message's id (the core: its Message-ID). */
+  const chatNames = new Map<number, string>(JSON.parse(localStorage.getItem('mock.chatNames') ?? '[]') as [number, string][]);
   const saveChatMarks = () => localStorage.setItem('mock.chatMarks', JSON.stringify([...chatMarks]));
   const live = (m: MessageSummary) => !['trash', 'junk'].includes(folders.get(m.folderId)?.role ?? '');
   /** As the core's NOT_DRAFT: a chat's order, newest message and mark leave drafts out (#164). */
@@ -1763,6 +1860,7 @@ export function createMockBackend(): Backend {
       spam: own ? null : folders.get(m.folderId)?.role === 'junk' ? 'folder' : spamFlagged(m.fromAddr) ? 'filter' : null,
       fromVouched: vouchedFor(m),
       unsubscribe: unsubscribeOffer(m),
+      invite: inviteIn(m),
     };
   }
 
@@ -1770,6 +1868,18 @@ export function createMockBackend(): Backend {
   function listKey(m: MessageSummary): string {
     const id = listOf.get(m.id)?.listId;
     return id ? `<${id}>` : m.fromAddr.toLowerCase();
+  }
+
+  /** The invitation in a message, an hour from 10 on its day, with the user's last answer. */
+  function inviteIn(m: MessageSummary): Invite | null {
+    const i = inviteOf.get(m.id);
+    if (!i) return null;
+    const d = new Date();
+    d.setDate(d.getDate() + i.day);
+    d.setHours(10, 0, 0, 0);
+    const at = (ms: number) => ({ date: null, at: ms / 1000, local: null, zone: null });
+    const answered = inviteAnswers.filter((a) => a.message === m.id).pop()?.answer ?? null;
+    return { ...i.invite, start: at(d.getTime()), end: at(d.getTime() + 3_600_000), answered };
   }
 
   /** The Unsubscribe button's offer, as the core's: none for the user's own mail or mail in
@@ -2023,6 +2133,26 @@ export function createMockBackend(): Backend {
             m.date = (list[0]?.date ?? m.date) - (i + 1) * 30;
           },
         );
+      }
+      if (new URLSearchParams(location.search).has('invites')) {
+        const rest = free.slice(samples.length + 14);
+        INVITES.forEach((i, n) => {
+          const m = rest[n];
+          const md = m && meta.get(m.id);
+          if (!m || !md) return;
+          inviteOf.set(m.id, i);
+          m.fromName = i.from.name ?? '';
+          m.fromAddr = i.from.addr;
+          m.subject = i.subject;
+          m.snippet = i.invite.summary;
+          m.hasAttachments = true;
+          m.answered = false;
+          m.forwarded = false;
+          md.attachments = [{ name: 'invite.ics', mime: 'text/calendar', size: 1_240, index: 0, downloaded: true, openable: true }];
+          downloaded.add(m.id);
+          m.hasBody = true;
+          m.date = (list[0]?.date ?? m.date) - (n + 1) * 50;
+        });
       }
       if (new URLSearchParams(location.search).has('newsletters')) {
         // (After the settings samples' two, so both flags can be on.)
@@ -2678,7 +2808,8 @@ export function createMockBackend(): Backend {
       // A Google contact's own photo comes first.
       const a = addr.trim().toLowerCase();
       for (const c of cardsLoad()) {
-        const photo = c.emails.some((e) => e.toLowerCase() === a) ? contactPhoto(c) : null;
+        const own = cardPhotos()[c.id];
+        const photo = c.emails.some((e) => e.toLowerCase() === a) ? (own === undefined ? contactPhoto(c) : own) : null;
         if (photo) return photo;
       }
       // Contacts' photos only: no logos. (The demo has no "written to" bookkeeping: its
@@ -2955,7 +3086,7 @@ export function createMockBackend(): Backend {
         .sort((a, b) => b.newest.date - a.newest.date || b.tid - a.tid);
       return {
         total: rows.length,
-        threads: rows.slice(offset, offset + limit).map((r) => ({ ...threadSummary(r.tid, r.folderId, r.newest, 'all', false, said), date: r.newest.date })),
+        threads: rows.slice(offset, offset + limit).map((r) => ({ ...threadSummary(r.tid, r.folderId, r.newest, 'all', false, said), date: r.newest.date, chatName: chatNames.get(threadMembers(r.tid)[0]!.id) ?? null })),
       };
     },
     async set_chat({ threadId, on }) {
@@ -2969,6 +3100,14 @@ export function createMockBackend(): Backend {
       } else members.forEach((m) => chatMarks.delete(m.id));
       saveChatMarks();
       emit('messages-changed', { folderIds: [...new Set(members.map((m) => m.folderId))] });
+    },
+    async set_chat_name({ threadId, name }) {
+      await sleep(4);
+      const first = threadMembers(threadId)[0];
+      if (!first) throw "This chat can't be renamed: a name is kept by a message's Message-ID, and none of its messages has one, or they're no longer on this computer.";
+      if (name.trim()) chatNames.set(first.id, name.trim());
+      else chatNames.delete(first.id);
+      localStorage.setItem('mock.chatNames', JSON.stringify([...chatNames]));
     },
     async get_message({ id, allowRemote }) {
       bodiesRead.add(id);
@@ -3076,7 +3215,32 @@ export function createMockBackend(): Backend {
     },
     async google_status() {
       await sleep(3);
-      return googleLoad();
+      const on = directoryOn();
+      const directories = accounts.filter((a) => a.auth === 'microsoft' && a.sharedOf == null && !/@(outlook|hotmail|live|msn)\./.test(a.email)).map((a) => ({ accountId: a.id, on: on.includes(a.id) }));
+      return { ...googleLoad(), directories, localGroups: localGroups().sort((a, b) => a.name.localeCompare(b.name)) };
+    },
+    async directory_connect({ accountId }) {
+      await sleep(300); // the browser sign-in
+      if (localStorage.getItem('mock.directoryRefused'))
+        throw "The company directory isn't turned on: Microsoft: access_denied. If you didn't turn it down yourself, your organization may need its administrator to approve Email's access to it (Microsoft Graph's User.ReadBasic.All), or may keep its directory closed. Your mail and contacts aren't affected.";
+      localStorage.setItem('mock.directory', JSON.stringify([...directoryOn(), accountId]));
+    },
+    async directory_disconnect({ accountId }) {
+      await sleep(3);
+      localStorage.setItem('mock.directory', JSON.stringify(directoryOn().filter((id) => id !== accountId)));
+    },
+    async directory_search({ accountId, query, limit }) {
+      await sleep(60);
+      if (!directoryOn().includes(accountId)) throw "The company directory isn't turned on.";
+      const error = localStorage.getItem('mock.directoryError');
+      if (error) throw error;
+      // Made up: the company's staff.
+      const staff = ['Alice Example', 'Anna Sample', 'Bob Example', 'Jane Doe', 'Janet Roe', 'Janet Sample', 'Mary Major', 'Peter Poe'].map((name, i) => {
+        const [first, last] = name.split(' ') as [string, string];
+        return { id: `staff-${i}`, name, first, last, email: `${first}.${last}@example.net`.toLowerCase() };
+      });
+      const q = query.toLowerCase();
+      return staff.filter((p) => p.email.startsWith(q) || q.split(' ').every((w) => p.name.toLowerCase().split(' ').some((x) => x.startsWith(w)))).slice(0, limit);
     },
     async set_google_client({ id }) {
       await sleep(3);
@@ -3108,9 +3272,30 @@ export function createMockBackend(): Backend {
       ];
       const added = people.map(([name, email, company, groups]) => ({ id: next++, name, emails: [email], phones: [], company, notes: '', google: accountId, groups }));
       localStorage.setItem('mock.cards', JSON.stringify([...all, ...added]));
-      st.links = [...st.links.filter((l) => l.accountId !== accountId), { accountId, googleEmail: email, synced: Math.floor(Date.now() / 1000), error: null, count: added.length, groups }];
+      st.links = [...st.links.filter((l) => l.accountId !== accountId), { accountId, kind: 'google', googleEmail: email, synced: Math.floor(Date.now() / 1000), error: null, count: added.length, groups }];
       localStorage.setItem('mock.google', JSON.stringify(st));
       return email;
+    },
+    async outlook_contacts_connect({ accountId }) {
+      await sleep(300); // the browser sign-in
+      const acc = accounts.find((a) => a.id === accountId);
+      if (acc?.auth !== 'microsoft' || acc.sharedOf != null) throw 'Only an account signed in with Microsoft has Outlook contacts to connect.';
+      if (localStorage.getItem('mock.outlookRefused'))
+        throw "Outlook contacts aren't connected: Microsoft: access_denied. If you didn't turn it down yourself, your organization may need its administrator to approve Email's access to contacts (Microsoft Graph's Contacts.ReadWrite). Your mail isn't affected.";
+      const st = googleLoad();
+      // Made up: Outlook's, in its categories.
+      const all = cardsLoad().filter((c) => c.google !== accountId);
+      let next = Math.max(0, ...all.map((c) => c.id)) + 1;
+      const groups = ['Customers', 'Suppliers'].map((name) => ({ resource: `category/${name}`, name }));
+      const people: [string, string[], string, string[]][] = [
+        ['Mary Major', ['mary.major@example.com', 'mary@example.org'], 'Example Tools', ['category/Customers']],
+        ['Richard Roe', ['richard.roe@example.net'], 'Example Freight', ['category/Suppliers']],
+        ['Jim Doe', ['jim.doe@example.org'], '', []],
+      ];
+      const added = people.map(([name, emails, company, groups]) => ({ id: next++, name, emails, phones: [], company, notes: '', google: accountId, groups }));
+      localStorage.setItem('mock.cards', JSON.stringify([...all, ...added]));
+      st.links = [...st.links.filter((l) => l.accountId !== accountId), { accountId, kind: 'outlook', googleEmail: acc.email, photos: localStorage.getItem('mock.personalOutlook') ? 'none' : 'change', synced: Math.floor(Date.now() / 1000), error: null, count: added.length, groups }];
+      localStorage.setItem('mock.google', JSON.stringify(st));
     },
     async google_disconnect({ accountId }) {
       await sleep(3);
@@ -3120,28 +3305,15 @@ export function createMockBackend(): Backend {
       localStorage.setItem('mock.cards', JSON.stringify(cardsLoad().filter((c) => c.google !== accountId)));
     },
     async contact_details({ cardId }) {
-      await sleep(10);
-      const c = cardsLoad().find((x) => x.id === cardId);
-      if (!c || c.google == null) return null;
-      const none = { photo: null, title: '', department: '', nicknames: [], emails: [], phones: [], addresses: [], birthday: null, events: [], websites: [], relations: [], chat: [], link: null };
-      if (c.name !== 'Olivia Hart') return { ...none, link: `https://contacts.google.com/person/c${cardId}` };
-      // A made-up photo, and the rest of what Google might have.
-      return {
-        ...none,
-        photo: contactPhoto(c),
-        title: 'Head of Design',
-        department: 'Studio',
-        nicknames: ['Liv'],
-        emails: c.emails.map((value) => ({ value, label: 'Work' })),
-        phones: [{ value: '+1 503 555 0142', label: 'Mobile' }],
-        addresses: [{ value: '12 Harbor St\nPortland, ME 04101\nUSA', label: 'Work' }],
-        birthday: { year: null, month: 5, day: 14 },
-        events: [[{ year: 2019, month: 9, day: 7 }, 'Anniversary']],
-        websites: [{ value: 'https://fabrikam.example/olivia', label: 'Work' }],
-        relations: [{ value: 'Sam Hart', label: 'Spouse' }],
-        chat: [{ value: 'olivia.hart', label: 'Skype' }],
-        link: `https://contacts.google.com/person/c${cardId}`,
-      };
+      const own = cardPhotos()[cardId];
+      const d = await googleDetails(cardId);
+      return own === undefined ? d : { ...(d ?? noDetails), photo: own };
+    },
+    async set_card_photo({ cardId, dataUrl }) {
+      await sleep(3);
+      const all = cardPhotos();
+      all[cardId] = dataUrl;
+      localStorage.setItem('mock.cardPhotos', JSON.stringify(all));
     },
     async google_sync() {
       await sleep(20);
@@ -3151,13 +3323,37 @@ export function createMockBackend(): Backend {
       const all = cardsLoad();
       let sent = false;
       for (const c of all) {
-        if (c.google != null && st.links.some((l) => l.accountId === c.google) && !(c.groups ?? []).includes('contactGroups/myContacts')) {
+        if (c.google != null && st.links.some((l) => l.accountId === c.google && l.kind !== 'outlook') && !(c.groups ?? []).includes('contactGroups/myContacts')) {
           c.groups = ['contactGroups/myContacts', ...(c.groups ?? [])];
           sent = true;
         }
       }
+      // For the tests: a category given to a contact in Outlook since the last sync.
+      const there = JSON.parse(localStorage.getItem('mock.categoryThere') ?? 'null') as { name: string; category: string } | null;
+      const theirs = there && all.find((c) => c.name === there.name);
+      if (there && theirs) {
+        localStorage.removeItem('mock.categoryThere');
+        const resource = `category/${there.category}`;
+        theirs.groups = [...(theirs.groups ?? []), resource];
+        const l = st.links.find((x) => x.accountId === theirs.google);
+        if (l) l.groups = [...l.groups, { resource, name: there.category }];
+        sent = true;
+      }
+      // And a contact edited there: its fields (`set`), and its title.
+      const edit = JSON.parse(localStorage.getItem('mock.contactThere') ?? 'null') as { name: string; set: Partial<Card>; title?: string } | null;
+      const edited = edit && all.find((c) => c.name === edit.name);
+      if (edit && edited) {
+        localStorage.removeItem('mock.contactThere');
+        Object.assign(edited, edit.set);
+        if (edit.title) localStorage.setItem('mock.contactTitle', edit.title);
+        sent = true;
+      }
       if (sent) localStorage.setItem('mock.cards', JSON.stringify(all));
+      // For the tests: why an account's contacts can't sync.
+      const wrong = JSON.parse(localStorage.getItem('mock.contactsError') ?? 'null') as { accountId: number; error: string } | null;
       for (const l of st.links) {
+        l.error = wrong?.accountId === l.accountId ? wrong.error : null;
+        if (l.error) continue;
         l.synced = Math.floor(Date.now() / 1000);
         l.count = cardsLoad().filter((c) => c.google === l.accountId).length;
       }
@@ -3425,8 +3621,6 @@ export function createMockBackend(): Backend {
       if (!ctx || !target || !target.selectable) throw "The folder it's moved to isn't there any more.";
       if (target.accountId === ctx.accountId) return applyAction({ kind: 'move', targetFolderId }, messageIds, folderId);
       const to = accounts.find((a) => a.id === target.accountId)!;
-      const from = accounts.find((a) => a.id === ctx.accountId)!;
-      if (from.mailGraph) throw `Mail can't be moved out of ${from.email} to another account yet: its mail goes through Microsoft Graph.`;
       if (to.mailGraph) throw `Mail can't be moved to ${to.email} yet: its mail goes through Microsoft Graph, which only takes drafts.`;
       const ms = messageIds.map((id) => byId.get(id)).filter((m): m is MessageSummary => !!m);
       if (ms.some((m) => meta.get(m.id)?.accountId !== ctx.accountId)) throw 'Move to another account takes the mail of one account at a time.';
@@ -3449,8 +3643,6 @@ export function createMockBackend(): Backend {
       if (!ctx || !target || !target.selectable) throw "The folder it's copied to isn't there any more.";
       if (target.accountId === ctx.accountId) throw 'Copy to… is for another account’s folders.';
       const to = accounts.find((a) => a.id === target.accountId)!;
-      const from = accounts.find((a) => a.id === ctx.accountId)!;
-      if (from.mailGraph) throw `Mail can't be copied out of ${from.email} to another account yet: its mail goes through Microsoft Graph.`;
       if (to.mailGraph) throw `Mail can't be copied to ${to.email} yet: its mail goes through Microsoft Graph, which only takes drafts.`;
       const ms = messageIds.map((id) => byId.get(id)).filter((m): m is MessageSummary => !!m);
       if (ms.some((m) => meta.get(m.id)?.accountId !== ctx.accountId)) throw 'Copy to another account takes the mail of one account at a time.';
@@ -3538,6 +3730,31 @@ export function createMockBackend(): Backend {
       done();
       return { ok: true, failure: null, status: null, detail: null, link: nl.https };
     },
+    async answer_invite({ id, answer, delaySecs }) {
+      const m = byId.get(id);
+      const i = m && inviteIn(m);
+      if (!m || !i?.answerable || !i.organizer) throw "This message has no invitation to answer: it names no organizer, it's your own, it was canceled, or it's in Spam.";
+      const word = { accepted: 'Accepted', tentative: 'Tentative', declined: 'Declined' }[answer];
+      const q = await handlers.send_message({
+        request: {
+          accountId: meta.get(id)?.accountId ?? 0,
+          to: [i.organizer],
+          cc: [],
+          bcc: [],
+          subject: `${word}: ${i.summary}`,
+          html: `<p>John Doe: ${word}: ${i.summary}</p>`,
+          attachments: [],
+          replyingTo: id,
+          forwarding: null,
+          forwardAttachments: [],
+          draft: null,
+          draftId: null,
+          delaySecs,
+        },
+      });
+      inviteAnswers.push({ message: id, qid: q.id, answer });
+      return q;
+    },
     async unsubscribe_counts({ id }) {
       await sleep(15);
       const m = byId.get(id);
@@ -3586,31 +3803,68 @@ export function createMockBackend(): Backend {
     },
     async list_cards() {
       await sleep(3);
-      return cardsLoad().sort((a, b) => (a.name || a.company || a.emails[0] || '').localeCompare(b.name || b.company || b.emails[0] || ''));
+      return cardsLoad()
+        // (One the tests put there may have only a whole name.)
+        .map((c) => {
+          const [first, last] = splitName(c.name);
+          // (Labels as Google and Outlook have them.)
+          const emailLabels = c.emails.map((_, i) => c.emailLabels?.[i] ?? (c.google != null && c.name === 'Olivia Hart' ? 'work' : ''));
+          const phoneLabels = c.phones.map((_, i) => c.phoneLabels?.[i] ?? (c.google != null ? 'mobile' : ''));
+          return { ...c, first: c.first ?? first, last: c.last ?? last, emailLabels, phoneLabels };
+        })
+        .sort((a, b) => (a.name || a.company || a.emails[0] || '').localeCompare(b.name || b.company || b.emails[0] || ''));
     },
     async save_card({ card }) {
       await sleep(3);
       const c = {
         ...card,
         name: card.name.trim(),
+        first: card.first.trim(),
+        last: card.last.trim(),
         company: card.company.trim(),
         emails: card.emails.map((e) => e.trim()).filter(Boolean),
         phones: card.phones.map((p) => p.trim()).filter(Boolean),
       };
+      // As Card::with_name: the first and last name say what the whole name is.
+      const named = cardsLoad().find((x) => x.id === c.id);
+      const [first, last] = named ? [named.first ?? splitName(named.name)[0], named.last ?? splitName(named.name)[1]] : ['', ''];
+      if (!named || first !== c.first || last !== c.last) c.name = joinName(c.first, c.last);
       if (!c.name && !c.company && !c.emails.length) throw 'Give the contact a name, a company or an address.';
+      if (c.emails.length > 3 && googleLoad().links.some((l) => l.accountId === c.google && l.kind === 'outlook')) throw 'Outlook has room for three email addresses in a contact. Remove one, or save it on this computer instead.';
+      if (googleLoad().links.some((l) => l.accountId === c.google && l.kind === 'outlook') && c.phoneLabels.filter((l) => l === 'mobile').length > 1)
+        throw 'Outlook has room for one mobile number, two work numbers and two home numbers in a contact. Give one of them another label.';
       const all = cardsLoad();
       if (c.id === 0) {
         c.id = Math.max(0, ...all.map((x) => x.id)) + 1;
-        // As Core::save_card: a new Google contact in the group it was made in; others none.
-        c.groups = c.google != null ? (card.groups ?? []) : [];
+        // As Core::save_card: a new one in the group it was made in.
+        c.groups = card.groups ?? [];
       } else {
         const was = all.find((x) => x.id === c.id);
         if (!was) throw 'That contact no longer exists.';
-        // Groups change in Google, not here.
+        // (Groups change in Google or Outlook, or by set_card_group.)
         c.groups = was.groups ?? [];
       }
       localStorage.setItem('mock.cards', JSON.stringify([...all.filter((x) => x.id !== c.id), c]));
       return c.id;
+    },
+    async save_local_group({ resource, name }) {
+      await sleep(3);
+      const all = localGroups();
+      name = name.trim();
+      if (all.some((g) => g.resource !== resource && g.name.toLowerCase() === name.toLowerCase())) throw `There's already a group named ${name}.`;
+      const id = resource ?? `local/${Math.max(0, ...all.map((g) => Number(g.resource.slice(6)))) + 1}`;
+      localStorage.setItem('mock.localGroups', JSON.stringify([...all.filter((g) => g.resource !== id), { resource: id, name }]));
+      return id;
+    },
+    async delete_local_group({ resource }) {
+      await sleep(3);
+      localStorage.setItem('mock.localGroups', JSON.stringify(localGroups().filter((g) => g.resource !== resource)));
+      localStorage.setItem('mock.cards', JSON.stringify(cardsLoad().map((c) => ({ ...c, groups: (c.groups ?? []).filter((g) => g !== resource) }))));
+    },
+    async set_card_group({ cardId, resource, on }) {
+      await sleep(3);
+      const change = (c: Card) => ({ ...c, groups: [...(c.groups ?? []).filter((g) => g !== resource), ...(on ? [resource] : [])] });
+      localStorage.setItem('mock.cards', JSON.stringify(cardsLoad().map((c) => (c.id === cardId ? change(c) : c))));
     },
     async delete_card({ id }) {
       await sleep(3);
@@ -4206,6 +4460,7 @@ export function createMockBackend(): Backend {
       return true;
     },
     async settings_shown() {},
+    async open_print() {},
     async open_compose() {
       // The preview opens compose popups itself (lib/windows.ts).
     },
@@ -4254,6 +4509,8 @@ export function createMockBackend(): Backend {
     async cancel_send({ id }) {
       await sleep(10);
       const o = outgoing.get(id);
+      const answer = inviteAnswers.findIndex((a) => a.qid === id);
+      if (o && answer >= 0) inviteAnswers.splice(answer, 1);
       let stored: { draft: unknown; sendAt: number } | undefined;
       try {
         const q = JSON.parse(localStorage.getItem('mock.outgoing') ?? '{}') as Record<number, { draft: unknown; sendAt: number }>;

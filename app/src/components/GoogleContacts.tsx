@@ -5,8 +5,8 @@ import { reloadCards } from '../lib/addressBook';
 import { googleLink, googleReady, googleStatus, reloadGoogleStatus, syncGoogle } from '../lib/googleContacts';
 import { confirmDialog } from './Actions';
 
-// Settings › Accounts › Google Contacts: connect a Gmail (or Workspace) account's contacts to
-// the address book. Needs an OAuth client of the user's own the first time (docs/GOOGLE.md), the
+// Settings › Accounts › Google Contacts or Outlook contacts: connect a Gmail (or Workspace) or
+// Microsoft account's contacts to the address book. Google's needs an OAuth client of the user's own the first time (docs/GOOGLE.md), the
 // same one that signs in to Gmail (`GoogleClientForm`, also in the add-account form).
 
 const ago = (when: number) => {
@@ -61,23 +61,24 @@ export function GoogleClientForm(props: { onDone: () => void; onCancel?: () => v
   );
 }
 
-/** The account card's Google Contacts row (Gmail accounts). */
+/** The account card's Google Contacts row (Gmail accounts), or Outlook contacts (Microsoft's). */
 export function GoogleContactsField(props: { account: Account }) {
   const [busy, setBusy] = createSignal<string | null>(null);
   const [msg, setMsg] = createSignal<string | null>(null);
   const [askClient, setAskClient] = createSignal(false);
   if (!googleStatus()) void reloadGoogleStatus(false);
   const link = () => googleLink(props.account.id);
+  const outlook = () => props.account.auth === 'microsoft';
 
   async function connect() {
-    if (!googleReady()) {
+    if (!outlook() && !googleReady()) {
       setAskClient(true);
       return;
     }
     setBusy(t('googleContacts.waiting'));
     setMsg(null);
     try {
-      const email = await api.googleConnect(props.account.id);
+      const email = outlook() ? await api.outlookContactsConnect(props.account.id).then(() => props.account.email) : await api.googleConnect(props.account.id);
       await reloadCards();
       await reloadGoogleStatus();
       if (email.toLowerCase() !== props.account.email.toLowerCase()) setMsg(t('googleContacts.connectedAs', { email, account: props.account.email }));
@@ -91,7 +92,7 @@ export function GoogleContactsField(props: { account: Account }) {
     const l = link();
     if (!l) return;
     const ok = await confirmDialog(
-      t('googleContacts.disconnectConfirm', { email: l.googleEmail, count: l.count }),
+      t(outlook() ? 'googleContacts.disconnectOutlook' : 'googleContacts.disconnectConfirm', { email: l.googleEmail, count: l.count }),
       t('googleContacts.disconnect'),
     );
     if (!ok) return;
@@ -177,6 +178,10 @@ export function GoogleContactsField(props: { account: Account }) {
             <button class="link-btn" onClick={() => void api.cancelSignIn()}>
               {t('common.cancel')}
             </button>
+            <Show when={outlook()}>
+              <br />
+              {t('googleContacts.outlookApproval')}
+            </Show>
           </Show>
         </span>
       </Show>

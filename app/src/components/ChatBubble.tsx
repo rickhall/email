@@ -7,6 +7,7 @@ import { t } from '../locales';
 import { ChevronIcon, MoreIcon, ReplyIcon, RoleIcon, SmileIcon } from './Icons';
 import type { ActionTarget, useRowMenu } from './Actions';
 import type { BarCommand } from '../lib/actions';
+import type { Shown } from '../lib/chatTexts';
 import { messageItems, pointItems } from './BodyMenu';
 import { openContextMenu, type MenuItem } from './ContextMenu';
 import { Avatar, AttachmentChips } from './Reader';
@@ -20,13 +21,6 @@ const LEFT_OUT: BarCommand[] = ['reply', 'replyAll', 'forwardAttachment', 'move'
 
 /** The folder a message is in, named as the cards' rows name it. */
 export type Where = { name: string; role: FolderRole | null };
-
-/** What each message's bubble shows, worked out from the whole conversation. */
-export interface Shown {
-  text: string;
-  full: string;
-  cut: boolean;
-}
 
 /** A message not shown as a bubble (a reaction, or one that may be): its body fetched and its
  *  text read all the same; read once it's in, as its badge is then in sight. */

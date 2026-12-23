@@ -78,6 +78,12 @@ impl MailSession for FakeSession {
     fn add_whole<'a>(&'a mut self, _: &'a str, _: &'a [u8], _: &'a str, _: i64, _: Option<&'a str>) -> BoxFuture<'a, Result<()>> {
         unimplemented!()
     }
+    fn put_draft<'a>(&'a mut self, folder: &'a str, _: Option<&'a str>, new: Option<(&'a str, &'a [u8])>, stale: &'a [String]) -> BoxFuture<'a, Result<Option<String>>> {
+        let op = ServerOp::Draft { draft: 0, folder: folder.into(), trash: None, message_id: new.map(|(id, _)| id.into()), body: None, stale: stale.to_vec() };
+        let r = (self.answers)(&op, self.asked);
+        self.asked += 1;
+        Box::pin(async move { r.map(|()| None) })
+    }
     fn open_folder<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<OpenFolder>> {
         unimplemented!()
     }
@@ -295,4 +301,94 @@ fn giving_up_on_a_whole_action_undoes_it() {
     assert_eq!(f.places(), (vec![0, 1], vec![]));
     let told = f.told();
     assert!(told.len() == 1 && told[0].contains("so it was undone"), "{told:?}");
+}
+
+/// A draft (#24) in the Inbox of the fixture, being uploaded as `v1@example.com`: the draft and
+/// the queued upload.
+fn uploading_draft(f: &Fixture) -> (i64, i64) {
+    let (store, account) = (&f.shared.store, f.shared.account.id);
+    let raw = b"Message-ID: <v1@example.com>\r\nSubject: Plans\r\n\r\nPlans\r\n";
+    let id = store.create_draft(account, "{}", "local@example.com").unwrap();
+    store.upsert_draft_copy(id, account, f.inbox, raw).unwrap();
+    store.draft_changed(id, "{}", 0, 0, 0).unwrap();
+    store.begin_draft_upload(id, "v1@example.com", 1).unwrap().unwrap();
+    let body = store.stage_transfer_body(raw).unwrap();
+    let op = ServerOp::Draft { draft: id, folder: "drafts".into(), trash: None, message_id: Some("v1@example.com".into()), body: Some(body), stale: vec![] };
+    let ops = serde_json::to_string(&[op]).unwrap();
+    (id, store.enqueue_draft_upload(id, account, "v1@example.com", &ops, f.inbox, body).unwrap().unwrap())
+}
+
+fn removal(f: &Fixture, draft: i64) -> i64 {
+    let op = ServerOp::Draft { draft, folder: "drafts".into(), trash: None, message_id: None, body: None, stale: vec!["v1@example.com".into()] };
+    let snapshot = serde_json::to_string(&crate::store::Snapshot::default()).unwrap();
+    f.shared.store.enqueue_ops(f.shared.account.id, &serde_json::to_string(&[op]).unwrap(), &snapshot, &format!("[{}]", f.inbox), 0).unwrap()
+}
+
+/// Sent while its upload was failing: the upload isn't tried again after the removal, which would
+/// bring the sent draft back.
+#[test]
+fn a_draft_gone_while_its_upload_failed_isnt_uploaded_again() {
+    let mut f = Fixture::new("draft-gone", 0);
+    let (draft, upload) = uploading_draft(&f);
+    let store = f.shared.store.clone();
+    // (It leaves while the upload is under way.)
+    let queued = Arc::new(Mutex::new(0));
+    {
+        let (store, queued, account, inbox) = (store.clone(), queued.clone(), f.shared.account.id, f.inbox);
+        assert!(
+            f.run(upload, move |_, _| {
+                let stale = store.take_draft_server_ids(draft).unwrap();
+                assert_eq!(stale, ["v1@example.com"]);
+                let op = ServerOp::Draft { draft, folder: "drafts".into(), trash: None, message_id: None, body: None, stale };
+                let snapshot = serde_json::to_string(&crate::store::Snapshot::default()).unwrap();
+                *queued.lock().unwrap() = store.enqueue_ops(account, &serde_json::to_string(&[op]).unwrap(), &snapshot, &format!("[{inbox}]"), 0).unwrap();
+                Err(dropped())
+            })
+            .is_err()
+        );
+    }
+    let gone = *queued.lock().unwrap();
+    f.run(upload, |op, _| panic!("uploaded again: {op:?}")).unwrap();
+    let removed = Arc::new(Mutex::new(vec![]));
+    let seen = removed.clone();
+    f.run(gone, move |op, _| {
+        let ServerOp::Draft { message_id: None, stale, .. } = op else { panic!("{op:?}") };
+        seen.lock().unwrap().extend(stale.clone());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(*removed.lock().unwrap(), ["v1@example.com"], "it may have got there all the same");
+    assert!(!store.has_pending_ops(f.shared.account.id).unwrap() && f.told().is_empty());
+}
+
+/// Thrown away with the connection failing: its removal waits however long that takes. Refused,
+/// the user is told that it's still there.
+#[test]
+fn a_drafts_removal_isnt_given_up_quietly() {
+    let mut f = Fixture::new("draft-removal", 0);
+    let op = removal(&f, 7);
+    for _ in 0..12 {
+        assert!(f.run(op, |_, _| Err(dropped())).is_err());
+    }
+    assert!(f.shared.store.draft_op_after(0, 7).unwrap(), "still queued");
+    assert!(!f.shared.store.has_pending_ops(f.shared.account.id).unwrap(), "holding nothing back");
+    assert!(f.told().is_empty());
+    let _ = f.run(op, |_, _| Err(crate::graph::GraphRejected("Microsoft Graph refused (403): no".into()).into()));
+    assert!(!f.shared.store.draft_op_after(0, 7).unwrap());
+    let told = f.told();
+    assert!(told.len() == 1 && told[0].contains("still in Drafts"), "{told:?}");
+}
+
+/// An upload that can't get through or is refused: the draft stays, and nothing is said.
+#[test]
+fn a_draft_that_wasnt_uploaded_stays_and_counts_as_not_there() {
+    let mut f = Fixture::new("draft-upload", 0);
+    let (draft, op) = uploading_draft(&f);
+    let store = f.shared.store.clone();
+    for _ in 0..6 {
+        let _ = f.run(op, |_, _| Err(dropped()));
+    }
+    assert!(!store.has_pending_ops(f.shared.account.id).unwrap() && f.told().is_empty());
+    assert_eq!(store.drafts_to_upload().unwrap().len(), 1, "later");
+    assert!(store.draft(draft).unwrap().is_some() && !store.draft_is_on_server(draft).unwrap());
 }

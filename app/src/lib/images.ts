@@ -57,7 +57,7 @@ export function keepImageShapes(html: string): string {
  * other mail apps). `proxy` gives the app's address for it, or null (the browser preview).
  * Only for a message allowed to load remote pictures. Call on each load of the frame.
  */
-export function rescueHttpImages(doc: Document, proxy: (url: string) => string | null): void {
+export function rescueHttpImages(doc: { images: ArrayLike<HTMLImageElement> }, proxy: (url: string) => string | null): void {
   // The address as the browser reads it (`src`, not the attribute's raw text): resolved, with
   // tabs and line breaks taken out and spaces encoded. One that still has a control character
   // or a space isn't tried: the app writes the address into its request as it is.

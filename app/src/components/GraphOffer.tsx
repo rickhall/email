@@ -77,7 +77,11 @@ export function GraphOfferHost() {
       const next = toSwitch ?? list.find((a) => needsGraph(a) && !asked().includes(a.email.toLowerCase()));
       if (next)
         setTimeout(() => {
-          if (!asking()) offerGraph(next, toSwitch ? 'switch' : 'startup');
+          // As it is by now: switched to Graph (or removed) meanwhile, there's nothing to offer;
+          // nor if it was asked meanwhile (just added: this began before that question).
+          const now = (accounts() ?? []).find((a) => a.id === next.id);
+          const done = asked(toSwitch ? SWITCH_ASKED_KEY : ASKED_KEY).includes(next.email.toLowerCase());
+          if (now && !done && !asking()) offerGraph(now, toSwitch ? 'switch' : 'startup');
         }, 3000);
     }),
   );

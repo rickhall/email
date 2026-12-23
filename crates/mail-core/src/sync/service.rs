@@ -168,6 +168,10 @@ pub trait MailSession: Send {
     /// Adds a whole message of another account to `folder` (#107; see `ImapClient::add_whole`).
     fn add_whole<'a>(&'a mut self, folder: &'a str, raw: &'a [u8], flags: &'a str, date: i64, look_first: Option<&'a str>) -> BoxFuture<'a, Result<()>>;
 
+    /// Puts a draft's new version in `folder` and takes the ones before it away (#24; see
+    /// `actions::ServerOp::Draft`). Returns the Message-ID the server gave it, if not its own.
+    fn put_draft<'a>(&'a mut self, folder: &'a str, trash: Option<&'a str>, new: Option<(&'a str, &'a [u8])>, stale: &'a [String]) -> BoxFuture<'a, Result<Option<String>>>;
+
     /// Opens `folder` to watch it.
     fn open_folder<'a>(&'a mut self, folder: &'a str) -> BoxFuture<'a, Result<OpenFolder>>;
 
@@ -446,6 +450,10 @@ impl MailSession for ImapSession {
 
     fn add_whole<'a>(&'a mut self, folder: &'a str, raw: &'a [u8], flags: &'a str, date: i64, look_first: Option<&'a str>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { self.c()?.add_whole(folder, raw, flags, date, look_first).await })
+    }
+
+    fn put_draft<'a>(&'a mut self, folder: &'a str, trash: Option<&'a str>, new: Option<(&'a str, &'a [u8])>, stale: &'a [String]) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(async move { self.c()?.put_draft(folder, trash, new, stale).await.map(|()| None) })
     }
 
     fn open_folder<'a>(&'a mut self, folder: &'a str) -> BoxFuture<'a, Result<OpenFolder>> {

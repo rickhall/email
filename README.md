@@ -44,7 +44,7 @@ doesn't update itself: install the newer one the same way.
   talks to your own mail servers and GitHub (for updates), plus only the services you turn on.
 - **Senders can't see that you opened their mail** until you allow its pictures and other web
   content, which are blocked by default. Messages are cleaned of scripts before they're shown.
-- **You choose what's looked up.** Sender pictures, Google Contacts, writing help and the rest are
+- **You choose what's looked up.** Sender pictures, Google and Outlook contacts, writing help and the rest are
   off until you turn them on, and each says what it contacts.
 - **Updates are signed** and checked before they're installed. The code is open, and the builds
   are made from it in public.
@@ -93,7 +93,7 @@ mail in the background; you can read and write while it runs.
   ordinary mail, so the others can answer from any mail program.
 - **Everything from a sender** in a panel, to clear out at once, and **Unsubscribe** from a
   newsletter with one button.
-- **An address book**, synced both ways with Google Contacts if you like.
+- **An address book**, synced both ways with Google Contacts and Outlook contacts if you like.
 - **Writing help** from Claude with your own API key, no subscription, and **AI apps** (Claude
   Desktop, Claude Code or another MCP app) that can read and tidy your mail when you allow it.
 - **A keyboard shortcut for everything**, Gmail's or Thunderbird's, each one yours to change.

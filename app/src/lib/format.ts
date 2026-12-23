@@ -34,6 +34,7 @@ const longFmt = new Intl.DateTimeFormat(
     minute: '2-digit',
   }),
 );
+const longDayFmt = new Intl.DateTimeFormat(intlLocale, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 
 function startOfToday(): number {
   const d = new Date();
@@ -67,6 +68,11 @@ export function smartDate(ts: number): string {
   if (cache.size > 20_000) cache = new Map();
   cache.set(ts, out);
   return out;
+}
+
+/** A day, written out whichever it is (on paper "Today" says nothing). */
+export function longDay(ts: number): string {
+  return longDayFmt.format(new Date(ts * 1000));
 }
 
 export function longDate(ts: number): string {

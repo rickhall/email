@@ -186,8 +186,8 @@ fn sound_names(category: &str) -> (&'static str, &'static str) {
     if category == CHAT_CATEGORY { ("message-new-instant", "IM") } else { ("message-new-email", "Mail") }
 }
 
-/// A chat message's notification, title and text: who wrote it and in which chat, and the start
-/// of what they wrote; with the details hidden (Settings › Notifications), only that it's one.
+/// A chat message's notification, title and text: who wrote it and in which chat (by the user's
+/// own name for it, if it has one), and the start of what they wrote; with the details hidden (Settings › Notifications), only that it's one.
 fn chat_text(sender: &str, note: &ChatNote, details: bool) -> (String, String) {
     if !details {
         return ("New chat message".to_string(), String::new());
@@ -200,6 +200,7 @@ fn chat_text(sender: &str, note: &ChatNote, details: bool) -> (String, String) {
     {
         subject = subject[p.len()..].trim_start();
     }
+    let subject = note.name.as_deref().unwrap_or(subject);
     let summary = if subject.is_empty() { sender.to_string() } else { format!("{sender} · {subject}") };
     let text: String = match &note.reaction {
         Some(emoji) => format!("Reacted {emoji}"),
@@ -628,10 +629,13 @@ mod tests {
 
     #[test]
     fn a_chat_message_says_who_in_which_chat_and_what() {
-        let note = ChatNote { subject: "Re: RE: Saturday".into(), text: Some("  Running late, ten minutes\n".into()), reaction: None };
+        let note = ChatNote { subject: "Re: RE: Saturday".into(), name: None, text: Some("  Running late, ten minutes\n".into()), reaction: None };
         assert_eq!(chat_text("Jane Doe", &note, true), ("Jane Doe · Saturday".to_string(), "Running late, ten minutes".to_string()));
         assert_eq!(chat_text("Jane Doe", &note, false), ("New chat message".to_string(), String::new()));
-        assert_eq!(chat_text("Jane Doe", &ChatNote { subject: "Re:".into(), text: None, reaction: None }, true).0, "Jane Doe");
+        assert_eq!(chat_text("Jane Doe", &ChatNote { subject: "Re:".into(), name: None, text: None, reaction: None }, true).0, "Jane Doe");
+        let named = ChatNote { name: Some("Farmers market".into()), ..note.clone() };
+        assert_eq!(chat_text("Jane Doe", &named, true).0, "Jane Doe · Farmers market");
+        assert_eq!(chat_text("Jane Doe", &named, false).0, "New chat message");
         let reacted = ChatNote { reaction: Some("👍".into()), ..note.clone() };
         assert_eq!(chat_text("Jane Doe", &reacted, true).1, "Reacted 👍");
         assert_eq!(sound_names(CHAT_CATEGORY), ("message-new-instant", "IM"));

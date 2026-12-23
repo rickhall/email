@@ -206,9 +206,9 @@ function AccountSetup(props: { d: AccountDetails; onClose: () => void }) {
               <MarkField account={a()} onError={setMsg} />
               <h3 class="ob-title ob-next">{t('onboarding.account.notifications')}</h3>
               <AccountNotificationsTab d={props.d} onError={setMsg} />
-              <Show when={a().provider === 'gmail'}>
+              <Show when={a().provider === 'gmail' || (a().auth === 'microsoft' && a().sharedOf == null)}>
                 <h3 class="ob-title ob-next">{t('onboarding.account.contacts')}</h3>
-                <Field label={t('settings.account.googleContacts')}>
+                <Field label={a().auth === 'microsoft' ? t('settings.account.outlookContacts') : t('settings.account.googleContacts')}>
                   <GoogleContactsField account={a()} />
                 </Field>
               </Show>

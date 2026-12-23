@@ -92,6 +92,11 @@ pub fn wake_watch() -> tokio::sync::watch::Receiver<u64> {
     wake_signal().subscribe()
 }
 
+/// The computer woke: every connection made before is given up on.
+pub fn woke() {
+    wake_signal().send_modify(|g| *g += 1);
+}
+
 /// Watch for sleep: the wall clock keeps running while the computer sleeps, the monotonic
 /// clock doesn't (macOS and Linux alike), so a sleep shows up as the wall clock jumping ahead.
 /// Call from inside the runtime; only the first call starts the watcher.
@@ -107,7 +112,7 @@ pub fn spawn_wake_detector() {
                 let (dw, dm) = (w.duration_since(wall).unwrap_or_default(), m - mono);
                 if dw > dm + Duration::from_secs(20) {
                     tracing::info!(slept_s = (dw - dm).as_secs(), "woke from sleep; reconnecting");
-                    wake_signal().send_modify(|g| *g += 1);
+                    woke();
                 }
                 (wall, mono) = (w, m);
             }
@@ -935,11 +940,68 @@ impl Connection {
                 self.session.append(folder, Some("(\\Seen)"), None, &raw).await?;
             }
             // Sent with its message, by `add_whole`.
-            ServerOp::Transfer { .. } => return Err(anyhow!("a transfer sent without its message")),
+            ServerOp::Transfer { .. } | ServerOp::Draft { .. } => return Err(anyhow!("a transfer or a draft sent without its message")),
             ServerOp::Find { .. } | ServerOp::FindByMessageId { .. } => return Err(anyhow!("nested Find")),
             // Sent by the outbox through Graph, never over IMAP.
             ServerOp::Graph { .. } | ServerOp::GraphReport { .. } => return Err(anyhow!("a Graph change sent over IMAP")),
         }
+        Ok(())
+    }
+
+    /// Drafts of the selected folder we saved with one of these Message-IDs (`compose::DRAFT_HEADER`:
+    /// not another app's version of one).
+    async fn with_message_ids(&mut self, ids: &[String]) -> Result<Vec<u32>> {
+        let mut found: Vec<u32> = Vec::new();
+        for id in ids {
+            found.extend(self.session.uid_search(format!("HEADER Message-ID {}", crate::actions::quote(&format!("<{id}>")))).await?);
+        }
+        if found.is_empty() {
+            return Ok(found);
+        }
+        // (Read, not searched for: not every server searches a header it doesn't know.)
+        let query = format!("(UID BODY.PEEK[HEADER.FIELDS ({})])", crate::compose::DRAFT_HEADER);
+        let marks: Vec<Fetch> = self.session.uid_fetch(uid_set(&found), query).await?.try_collect().await?;
+        Ok(marks
+            .iter()
+            .filter(|f| {
+                let mark = f.header().map(String::from_utf8_lossy).unwrap_or_default();
+                mark.split_once(':').is_some_and(|(_, v)| ids.contains(&v.split_whitespace().collect::<String>()))
+            })
+            .filter_map(|f| f.uid)
+            .collect())
+    }
+
+    /// Put a draft's version `new` (its Message-ID and message) in `folder`, unless it's there,
+    /// then take the versions before it away (see `ServerOp::Draft`). The new one first, so
+    /// a connection lost between the two leaves both, never neither.
+    pub async fn put_draft(&mut self, folder: &str, trash: Option<&str>, new: Option<(&str, &[u8])>, stale: &[String]) -> Result<()> {
+        // Without UIDPLUS a plain EXPUNGE could remove other clients' \Deleted messages in Drafts.
+        if !self.caps.uidplus {
+            return Err(OpRejected("this server can't take one message out of Drafts (it has no UIDPLUS), so drafts stay on this computer".into()).into());
+        }
+        self.ensure_selected(folder).await?;
+        if let Some((id, raw)) = new
+            && self.with_message_ids(&[id.to_string()]).await?.is_empty()
+        {
+            self.session.append(folder, Some("(\\Draft \\Seen)"), None, raw).await?;
+        }
+        let mut old = self.with_message_ids(stale).await?;
+        if old.is_empty() {
+            return Ok(());
+        }
+        if let Some(trash) = trash.filter(|_| self.caps.gmail) {
+            self.move_uids(folder, &old, trash).await?;
+            self.ensure_selected(trash).await?;
+            old = self.with_message_ids(stale).await?;
+            if old.is_empty() {
+                return Ok(());
+            }
+        }
+        let set = uid_set(&old);
+        let r: Vec<_> = self.session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?.try_collect().await?;
+        drop(r);
+        let r: Vec<_> = self.session.uid_expunge(set).await?.try_collect().await?;
+        drop(r);
         Ok(())
     }
 

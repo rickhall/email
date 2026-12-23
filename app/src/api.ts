@@ -26,6 +26,7 @@ import type {
   ListSort,
   ListFilter,
   SelectionInfo,
+  DirectoryPerson,
   GoogleStatus,
   ContactDetails,
   McpStatus,
@@ -57,6 +58,7 @@ import type {
   ExportPlan,
   ExportStatus,
   ListCounts,
+  InviteAnswer,
   UnsubscribeMethod,
   UnsubscribeOutcome,
 } from './types';
@@ -176,11 +178,21 @@ export const api = {
   setGoogleClient: (id: string | null, secret: string | null): Promise<void> => call('set_google_client', { id, secret }),
   /** Browser sign-in, then a first sync; the Google address signed in with. */
   googleConnect: (accountId: number): Promise<string> => call('google_connect', { accountId }),
+  /** Stop syncing an account's contacts, Google's or Outlook's: they leave the address book. */
   googleDisconnect: (accountId: number): Promise<void> => call('google_disconnect', { accountId }),
-  /** Sync one account's Google contacts (null: all); whether anything changed here. */
+  /** A Microsoft account's Outlook contacts: browser sign-in for them alone, then a first sync. */
+  outlookContactsConnect: (accountId: number): Promise<void> => call('outlook_contacts_connect', { accountId }),
+  /** Search a work account's company directory from now on: a browser sign-in of its own. */
+  directoryConnect: (accountId: number): Promise<void> => call('directory_connect', { accountId }),
+  directoryDisconnect: (accountId: number): Promise<void> => call('directory_disconnect', { accountId }),
+  /** The coworkers whose name or address starts with what's typed, by name. */
+  directorySearch: (accountId: number, query: string, limit: number): Promise<DirectoryPerson[]> => call('directory_search', { accountId, query, limit }),
+  /** Sync one account's Google or Outlook contacts (null: all); whether anything changed here. */
   googleSync: (accountId: number | null): Promise<boolean> => call('google_sync', { accountId }),
-  /** A Google contact's photo, title, addresses, birthday…; null for one kept only here. */
+  /** A Google or Outlook contact's photo, title, addresses, birthday…; null for one kept only here. */
   contactDetails: (cardId: number): Promise<ContactDetails | null> => call('contact_details', { cardId }),
+  /** Choose a contact's picture (a JPEG as a data: URL; null: take it away). */
+  setCardPhoto: (cardId: number, dataUrl: string | null): Promise<void> => call('set_card_photo', { cardId, dataUrl }),
   setAccountLogo: (accountId: number, dataUrl: string | null): Promise<void> => call('set_account_logo', { accountId, dataUrl }),
   /** A sender's picture (data: URL) from their domain; null when there's none. */
   /** `scope`: whose pictures may be looked up (Settings › General › Sender pictures). */
@@ -270,6 +282,8 @@ export const api = {
     call('list_chats', { accountId, extra, offset, limit }),
   /** Show a conversation as a chat on every device, or not: a keyword on one of its messages. */
   setChat: (threadId: number, on: boolean): Promise<void> => call('set_chat', { threadId, on }),
+  /** The user's own name for a chat, kept on this computer; empty: its subject again. */
+  setChatName: (threadId: number, name: string): Promise<void> => call('set_chat_name', { threadId, name }),
   getSyncStatus: (): Promise<SyncStatus[]> => call('get_sync_status', undefined),
   /** Check every account for new mail now (the refresh button, F5). */
   checkNow: (): Promise<void> => call('check_now', undefined),
@@ -315,6 +329,8 @@ export const api = {
   /** Open (or focus) the compose window of draft `draftId` (at the last compose window's size). */
   openCompose: (draftId: number): Promise<void> => call('open_compose', { draftId }),
   /** Open Settings' window at `at` (a section) and `accountId`'s page; false: it was open, only brought forward. */
+  /** Print a message, or a conversation: in a window of its own. */
+  openPrint: (target: { ids: number[] } | { threadId: number; folderId: number; name?: string | null }): Promise<void> => call('open_print', { target }),
   openSettings: (at: string | null, accountId: number | null): Promise<boolean> => call('open_settings', { at, accountId }),
   /** Settings' window has drawn itself: the core logs how long it took (the proof of concept). */
   settingsShown: (): Promise<void> => call('settings_shown', {}),
@@ -371,6 +387,11 @@ export const api = {
   listCards: (): Promise<Card[]> => call('list_cards', undefined),
   /** Save a contact (new when its id is 0); returns its id. */
   saveCard: (card: Card): Promise<number> => call('save_card', { card }),
+  /** Make (null) or rename a group of contacts kept only here; its resource. */
+  saveLocalGroup: (resource: string | null, name: string): Promise<string> => call('save_local_group', { resource, name }),
+  deleteLocalGroup: (resource: string): Promise<void> => call('delete_local_group', { resource }),
+  /** Put a contact kept only here in one of those groups (or star it: `LOCAL_STARRED`), or take it out. */
+  setCardGroup: (cardId: number, resource: string, on: boolean): Promise<void> => call('set_card_group', { cardId, resource, on }),
   deleteCard: (id: number): Promise<void> => call('delete_card', { id }),
   aiStatus: (): Promise<AiStatus> => call('ai_status', undefined),
   /** Keep the Anthropic API key in the keychain (null: forget it). */
@@ -418,6 +439,8 @@ export const api = {
   unsubscribe: (id: number, method: UnsubscribeMethod): Promise<UnsubscribeOutcome> => call('unsubscribe', { id, method }),
   /** How much of that list's mail is here, and read (nothing is contacted). */
   unsubscribeCounts: (id: number): Promise<ListCounts> => call('unsubscribe_counts', { id }),
+  /** Answer the invitation in message `id`: an email to its organizer (Undo: `cancelSend`). */
+  answerInvite: (id: number, answer: InviteAnswer, delaySecs: number): Promise<SendQueued> => call('answer_invite', { id, answer, delaySecs }),
   /** Whether "Always load…" can cover everyone at a domain (Settings › General › Privacy). */
   domainRules: (): Promise<boolean> => call('domain_rules', undefined),
   setDomainRules: (on: boolean): Promise<void> => call('set_domain_rules', { on }),

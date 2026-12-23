@@ -332,7 +332,7 @@ pub fn mail_image_url(path: &str) -> Option<String> {
 }
 
 /// The image type its first bytes say.
-fn sniff(b: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"\x89PNG") {
         Some("image/png")
     } else if b.starts_with(b"\xff\xd8\xff") {

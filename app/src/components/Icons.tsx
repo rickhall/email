@@ -316,6 +316,12 @@ export const ArrowUpIcon = (p: P) => (
     <path d="M8 13V3.5M3.75 7.5 8 3.25l4.25 4.25" />
   </Svg>
 );
+/** Rename: a pencil. */
+export const PencilIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="m11.1 2.9 2 2-7.6 7.6-2.75.75.75-2.75zM9.6 4.4l2 2" />
+  </Svg>
+);
 export const ComposeIcon = (p: P) => (
   <Svg {...p}>
     <path d="M7.5 2.75H4A1.75 1.75 0 0 0 2.25 4.5v7.5A1.75 1.75 0 0 0 4 13.75h7.5A1.75 1.75 0 0 0 13.25 12V8.5" />

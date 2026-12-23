@@ -595,3 +595,232 @@ export function rememberEmoji(e: string): void {
     /* storage full or off: not remembered */
   }
 }
+
+// ---- by name, as it's typed (`:wink`, `:wink:`)
+
+/** Names to type, where an emoji's first word isn't its own or there's a better known one (as in
+ *  other chat apps): its name, then others it's known by. The rest go by their first word. */
+const NAMES = `
+😅 sweat_smile
+😂 joy lol
+🙂 slightly_smiling
+🙃 upside_down
+🥰 smiling_hearts
+😍 heart_eyes
+🤩 star_struck
+😘 kissing_heart kiss
+😜 winking_tongue
+🤑 money_mouth
+🤭 hand_over_mouth oops
+🤐 zipper_mouth
+🤨 raised_eyebrow
+😶 no_mouth
+🙄 rolling_eyes eye_roll
+🤧 sneezing achoo
+🥵 hot_face
+🥶 cold_face
+😵 dizzy_face
+🤯 exploding_head mind_blown
+🥳 partying party
+😎 sunglasses cool
+🙁 slightly_frowning frown
+😮 open_mouth wow
+🥺 pleading puppy_eyes
+😈 smiling_devil
+💩 poop
+😺 smiley_cat
+🙈 see_no_evil
+🙉 hear_no_evil
+🙊 speak_no_evil
+❤️ heart red_heart
+🧡 orange_heart
+💛 yellow_heart
+💚 green_heart
+💙 blue_heart
+💜 purple_heart
+🖤 black_heart
+🤍 white_heart
+💔 broken_heart
+💕 two_hearts
+💯 100 hundred
+💥 boom
+💫 dizzy
+💬 speech_bubble
+👋 wave
+🤚 raised_back_of_hand
+✋ raised_hand high_five
+👌 ok_hand ok
+🤌 pinched_fingers
+✌️ victory peace
+🤞 crossed_fingers fingers_crossed
+🤟 love_you
+🤘 rock_on
+🤙 call_me
+👈 point_left
+👉 point_right
+👆 point_up
+👇 point_down
+☝️ index_up
+👍 thumbsup thumbs_up +1
+👎 thumbsdown thumbs_down -1
+✊ raised_fist
+👊 fist_bump punch
+🙌 raised_hands hooray
+👐 open_hands
+🤲 palms_up
+🙏 pray thanks please
+✍️ writing_hand
+💪 muscle
+🧓 older_person
+👴 old_man
+👵 old_woman
+🙋 raising_hand
+💁 tipping_hand
+🧑‍⚕️ health_worker doctor
+👮 police_officer
+🕺 man_dancing
+🐾 paw_prints
+🎄 christmas_tree
+🌲 evergreen_tree
+🌴 palm_tree
+🍀 four_leaf_clover
+🍁 maple_leaf
+🍂 fallen_leaves
+🌸 cherry_blossom
+🌞 sun_face
+⛅ partly_cloudy
+🌊 ocean
+🌟 glowing_star
+🍳 fried_egg
+🌭 hot_dog
+🍦 ice_cream
+🎂 birthday_cake birthday
+☕ coffee
+🏈 american_football
+🏓 ping_pong
+🏋️ weight_lifting
+🥇 gold_medal
+🥈 silver_medal
+🥉 bronze_medal
+🎉 tada party_popper
+🎃 jack_o_lantern pumpkin
+🎮 video_game
+🧩 puzzle_piece
+🎯 target bullseye
+🎵 music_note
+🚒 fire_engine
+🚂 locomotive
+🚦 traffic_light
+🏡 house_with_garden
+🏢 office
+🗽 statue_of_liberty
+🌉 bridge_at_night
+🌃 night_city
+🎡 ferris_wheel
+🖥️ desktop_computer
+🖱️ computer_mouse
+💾 floppy_disk
+🎥 movie_camera
+💸 money_with_wings
+💰 money_bag
+💳 credit_card
+🧪 test_tube
+🧻 toilet_paper
+🛒 shopping_cart
+📨 incoming_envelope
+📩 envelope_with_arrow
+📍 round_pushpin
+📆 tear_off_calendar
+🗓️ spiral_calendar
+📊 bar_chart
+📈 chart_up
+📉 chart_down
+📖 open_book
+🔍 magnifying_glass search
+🔕 no_bell
+⏰ alarm_clock
+🗑️ wastebasket trash
+✅ check white_check_mark done
+✔️ check_mark
+☑️ ballot_box
+❌ x cross_mark
+❎ cross_button
+❓ question
+❗ exclamation important
+‼️ double_exclamation
+⛔ no_entry
+🛑 stop_sign
+🆕 new
+🆗 ok_button
+🆒 cool_button
+🆓 free
+🔴 red_circle
+🟠 orange_circle
+🟡 yellow_circle
+🟢 green_circle
+🔵 blue_circle
+🟣 purple_circle
+⚫ black_circle
+⚪ white_circle
+⬆️ up_arrow
+⬇️ down_arrow
+⬅️ left_arrow
+➡️ right_arrow
+↩️ reply_arrow
+🔄 arrows refresh
+™️ tm trademark
+🅰️ a_button
+🏁 checkered_flag chequered_flag
+🚩 red_flag
+🏳️ white_flag
+🏳️‍🌈 rainbow_flag
+`;
+const NAMED = new Map(
+  NAMES.trim()
+    .split('\n')
+    .map((l) => l.split(' '))
+    .map(([e, ...names]) => [e!, names]),
+);
+const namesOf = (x: Emoji): string[] => NAMED.get(x.e) ?? [x.w.split(' ')[0]!];
+const BY_NAME = new Map(ALL.flatMap((x) => namesOf(x).map((n) => [n, x.e] as const)));
+const NAME_OF = new Map(ALL.map((x) => [x.e, namesOf(x)[0]!]));
+
+/** What to type for `e`, without the colons. */
+export const emojiName = (e: string): string | undefined => NAME_OF.get(e);
+
+/** The name being typed at the end of `before` (the text up to the cursor), and where its colon
+ *  is. The colon starts a word, so a time, a link or "Note:" isn't one, and there are two
+ *  characters after it with a letter among them (or +1, -1), so ":)", ":D" and ":30" aren't. */
+export function typedEmoji(before: string): { name: string; at: number } | null {
+  const m = /(?:^|[\s([{"'“‘«\u2013\u2014])(:([a-z0-9_+-]{2,30}))$/i.exec(before);
+  if (!m || !/[a-z]|^[+-]1$/i.test(m[2]!)) return null;
+  return { name: m[2]!.toLowerCase(), at: before.length - m[1]!.length };
+}
+
+/** The emoji whose whole name, between colons, ends `before`, and where its first colon is. */
+export function namedEmoji(before: string): { e: string; at: number } | null {
+  const m = /(?:^|[\s([{"'“‘«\u2013\u2014]|\p{Extended_Pictographic}\ufe0f?)(:([a-z0-9_+-]{1,30}):)$/iu.exec(before);
+  const e = m && BY_NAME.get(m[2]!.toLowerCase());
+  return e ? { e, at: before.length - m[1]!.length } : null;
+}
+
+/** At most `max` emoji for a name being typed: the one it names, then those whose names start
+ *  with it (the shortest first), those with a part that does, and those found by another word. */
+export function suggestEmoji(name: string, max = 6): { e: string; name: string }[] {
+  const q = name.toLowerCase();
+  const words = q.split('_').filter(Boolean);
+  if (!words.length) return [];
+  const rank = (x: Emoji): [number, string] | null => {
+    const names = namesOf(x);
+    if (names.includes(q)) return [0, q];
+    const starts = names.find((n) => n.startsWith(q));
+    if (starts) return [1, starts];
+    if (names.some((n) => words.every((w) => n.split('_').some((p) => p.startsWith(w))))) return [2, names[0]!];
+    return words.every((w) => x.w.split(' ').some((o) => o.startsWith(w))) ? [3, names[0]!] : null;
+  };
+  return ALL.map((x) => ({ e: x.e, r: rank(x) }))
+    .filter((x): x is { e: string; r: [number, string] } => !!x.r)
+    .sort((a, b) => a.r[0] - b.r[0] || (a.r[0] === 1 ? a.r[1].length - b.r[1].length : 0))
+    .slice(0, max)
+    .map((x) => ({ e: x.e, name: x.r[1] }));
+}

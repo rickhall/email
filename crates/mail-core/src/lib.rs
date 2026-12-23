@@ -1,9 +1,11 @@
 //! Mail core: local store, IMAP sync engine and MIME rendering, independent of any UI.
 
 pub mod imap;
+pub mod invite;
 pub mod actions;
 pub mod addressbook;
 pub mod ai;
+pub mod directory;
 pub mod gcontacts;
 pub mod icons;
 pub mod identities;
@@ -14,6 +16,7 @@ pub mod graph;
 pub mod mime;
 pub mod net;
 pub mod oauth;
+pub mod ocontacts;
 pub mod model;
 pub mod partial;
 pub mod pdf_helper;
@@ -451,15 +454,27 @@ pub struct GoogleStatus {
     /// sign-in works without one of the user's.
     pub built_in: bool,
     pub links: Vec<gcontacts::GoogleLink>,
+    /// The work accounts, and whether their company directory is searched.
+    pub directories: Vec<directory::Directory>,
+    /// The groups of contacts kept only here (`local/…`).
+    pub local_groups: Vec<gcontacts::ContactGroup>,
 }
 
 /// A picture found is looked up again after this long; a domain without one, sooner.
 const ICON_KEEP_SECS: i64 = 30 * 24 * 3600;
 const ICON_MISS_SECS: i64 = 7 * 24 * 3600;
 
+/// One that couldn't be built (an attachment not downloaded, a file gone) is tried again.
+const DRAFT_AGAIN_MS: i64 = 5 * 60_000;
+/// Larger ones stay here: servers refuse them, as they would the message.
+const DRAFT_UPLOAD_MAX: usize = 30 * 1024 * 1024;
+
 pub struct Core {
     /// One Google Contacts sync per account at a time.
     google_locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    /// The sign-in of each account's Outlook contacts, kept for its access token.
+    outlook_sessions: Mutex<HashMap<i64, Arc<oauth::Session>>>,
+    directory_sessions: Mutex<HashMap<i64, Arc<oauth::Session>>>,
     /// Sender pictures being looked up (one lookup per domain), and at most a few at a time.
     icon_lookups: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Option<String>>>>>,
     icon_slots: tokio::sync::Semaphore,
@@ -484,6 +499,8 @@ pub struct Core {
     /// Held while a shared mailbox is saved and while an account is removed, so that one being
     /// added as its account is removed is either removed with it or not saved at all.
     accounts_change: Mutex<()>,
+    /// A draft was saved: when the next is to be uploaded may have changed (`upload_drafts`).
+    drafts_changed: tokio::sync::Notify,
 }
 
 /// A Microsoft account's refresh token lives in the keychain entry a password would use.
@@ -533,6 +550,8 @@ impl Core {
         Self::mark_list_ids(store.clone());
         Ok(Core {
             google_locks: Mutex::new(HashMap::new()),
+            outlook_sessions: Mutex::new(HashMap::new()),
+            directory_sessions: Mutex::new(HashMap::new()),
             icon_lookups: Mutex::new(HashMap::new()),
             icon_slots: tokio::sync::Semaphore::new(4),
             store,
@@ -548,6 +567,7 @@ impl Core {
             sign_in_cancel: tokio::sync::Notify::new(),
             microsoft_sessions: Mutex::new(HashMap::new()),
             accounts_change: Mutex::new(()),
+            drafts_changed: tokio::sync::Notify::new(),
         })
     }
 
@@ -1223,7 +1243,12 @@ impl Core {
             code = redirect.code() => code?,
             _ = self.sign_in_cancel.notified() => bail!("Sign-in canceled."),
         };
-        let tokens = oauth::microsoft_exchange(&code, &pkce.verifier, &uri).await?;
+        // A code is traded for one resource's token: the mail's, unless only contacts or the directory were asked for.
+        let tokens = if [oauth::MICROSOFT_CONTACTS_SCOPES, oauth::MICROSOFT_DIRECTORY_SCOPES].contains(&scopes) {
+            oauth::microsoft_exchange_for(&code, &pkce.verifier, &uri, scopes).await?
+        } else {
+            oauth::microsoft_exchange(&code, &pkce.verifier, &uri).await?
+        };
         let email = tokens
             .id_token
             .as_deref()
@@ -1386,6 +1411,8 @@ impl Core {
         self.store.remove_google_link(account_id)?;
         self.secrets.delete(&google_key(account_id));
         self.secrets.delete(&google_contacts_client_key(account_id));
+        self.forget_outlook_contacts(account_id);
+        self.directory_disconnect(account_id);
         self.store.delete_account(account_id)?;
         tracing::info!(account_id, "account removed");
         // Its space is free inside the databases; the app offers to compact (`compact_storage`).
@@ -1739,15 +1766,16 @@ impl Core {
     /// the outbox (moves after the undo window). Returns the op id to pass to `undo_action`.
     pub fn apply_action(&self, action: actions::Action, message_ids: &[i64], folder_id: i64) -> Result<ActionResult> {
         let (account_id, _) = self.store.folder(folder_id)?.ok_or_else(|| anyhow!("unknown folder"))?;
-        // A draft written here (in the composer or by an AI app) is only here, never on the
-        // server: deleting its copy in Drafts deletes the draft. Not `discard_draft`: that's
+        // A draft written here (in the composer or by an AI app) that the server doesn't have as
+        // it is (not uploaded yet, #24): deleting its copy in Drafts deletes the draft. One it has
+        // goes to Trash like any message. Not `discard_draft`: that's
         // the composer's "never mind", which puts back a server draft this one replaced; one
         // deleted on purpose leaves that in Trash, or it would come back to Drafts. So is the
         // copy in Sent of a message the server refused to send: deleting it drops the message.
         let mut kept = Vec::with_capacity(message_ids.len());
         if matches!(action, actions::Action::Trash | actions::Action::DeleteForever) {
             for &id in message_ids {
-                if let Some(draft) = self.store.message_draft(id)? {
+                if let Some(draft) = self.store.message_draft(id)?.map(|d| Ok::<_, anyhow::Error>((d, self.store.draft_is_on_server(d)?))).transpose()?.and_then(|(d, there)| (!there).then_some(d)) {
                     self.delete_draft(draft)?;
                 } else if let Some(outgoing) = self.store.failed_send_of(id)? {
                     self.cancel_send(outgoing)?;
@@ -1798,9 +1826,6 @@ impl Core {
     /// those kept so far are dropped.
     async fn transfers(&self, message_ids: &[i64], account: &Account, target: &Account, target_folder: &str, copy: bool) -> Result<(Vec<actions::ServerOp>, Vec<i64>)> {
         let (moved, verb, moving, mv) = if copy { ("copied", "Copy to", "Copying", "copy") } else { ("moved", "Move to", "Moving", "move") };
-        if account.mail_graph {
-            bail!("Mail can't be {moved} out of {} to another account yet: its mail goes through Microsoft Graph.", account.email);
-        }
         if target.mail_graph {
             bail!("Mail can't be {moved} to {} yet: its mail goes through Microsoft Graph, which only takes drafts.", target.email);
         }
@@ -2016,6 +2041,11 @@ impl Core {
     /// The conversations shown as chats (see `Store::list_chats`).
     pub fn list_chats(&self, account_id: Option<i64>, extra: &[i64], offset: u32, limit: u32) -> Result<ThreadPage> {
         self.store.list_chats(account_id, extra, offset, limit)
+    }
+
+    /// The user's own name for a chat (see `Store::set_chat_name`).
+    pub fn set_chat_name(&self, thread_id: i64, name: &str) -> Result<()> {
+        self.store.set_chat_name(thread_id, name)
     }
 
     /// A new message's chat, for a notification that says it's one: None when its
@@ -2297,18 +2327,19 @@ impl Core {
     /// Queue a message: built now, sent after the undo window (`SEND_DELAY_MS`) unless taken
     /// back with `cancel_send`.
     pub async fn send_message(&self, req: SendRequest) -> Result<SendQueued> {
-        self.queue_message(req, true).await
+        self.queue_message(req, true, None).await
     }
 
     /// `send_message`; `suggest`: its recipients go to the top of the composer's suggestions
     /// (not a list's unsubscribe address).
-    async fn queue_message(&self, req: SendRequest, suggest: bool) -> Result<SendQueued> {
+    async fn queue_message(&self, req: SendRequest, suggest: bool, calendar_reply: Option<String>) -> Result<SendQueued> {
         let account = self.account(req.account_id)?;
         if account.smtp().is_none() {
             bail!("No outgoing (SMTP) server is set for {}: set one in Settings › Accounts › Connection.", account.email);
         }
         let draft_id = req.draft_id;
         let mut msg = self.outgoing_of(&account, &req)?;
+        msg.calendar_reply = calendar_reply;
         let recipients = msg.recipients();
         if recipients.is_empty() {
             bail!("Add at least one recipient.");
@@ -2316,22 +2347,7 @@ impl Core {
         if suggest {
             self.note_sent_to(&msg.to.iter().chain(&msg.cc).chain(&msg.bcc).cloned().collect::<Vec<_>>());
         }
-        if let Some(fwd) = req.forwarding {
-            for &index in &req.forward_attachments {
-                let (name, content_type, data) = self.attachment(fwd, index).await?;
-                msg.attachments.push(compose::OutAttachment { name, content_type, data });
-            }
-        }
-        for &id in &req.forward_messages {
-            let (data, subject) = self.whole_message(id).await?;
-            msg.attachments.push(compose::OutAttachment { name: eml_name(&subject), content_type: "message/rfc822".into(), data });
-        }
-        for path in &req.attachments {
-            let p = std::path::Path::new(path);
-            let data = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
-            msg.attachments.push(compose::OutAttachment { content_type: compose::content_type_for(&name).into(), name, data });
-        }
+        self.attach_files(&req, &mut msg).await?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
         let raw = compose::build(&msg, &compose::new_message_id(&account.email), now.as_secs() as i64)?;
         let delay = req.delay_secs.map_or(SEND_DELAY_MS, |s| (i64::from(s) * 1000).min(MAX_SEND_DELAY_MS));
@@ -2364,6 +2380,27 @@ impl Core {
             let _ = self.events.send(CoreEvent::FoldersChanged { account_id: account.id });
         }
         Ok(SendQueued { id, send_at })
+    }
+
+    /// Put a request's attachments in its message: files, a forwarded message's, whole messages.
+    async fn attach_files(&self, req: &SendRequest, msg: &mut compose::Outgoing) -> Result<()> {
+        if let Some(fwd) = req.forwarding {
+            for &index in &req.forward_attachments {
+                let (name, content_type, data) = self.attachment(fwd, index).await?;
+                msg.attachments.push(compose::OutAttachment { name, content_type, data });
+            }
+        }
+        for &id in &req.forward_messages {
+            let (data, subject) = self.whole_message(id).await?;
+            msg.attachments.push(compose::OutAttachment { name: eml_name(&subject), content_type: "message/rfc822".into(), data });
+        }
+        for path in &req.attachments {
+            let p = std::path::Path::new(path);
+            let data = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
+            msg.attachments.push(compose::OutAttachment { content_type: compose::content_type_for(&name).into(), name, data });
+        }
+        Ok(())
     }
 
     fn account(&self, id: i64) -> Result<Account> {
@@ -2407,8 +2444,15 @@ impl Core {
         let account = self.account(req.account_id)?;
         let state = req.draft.as_ref().map(|d| d.to_string()).unwrap_or_else(|| "{}".into());
         let (id, message_id) = match id.map(|i| self.store.draft(i)).transpose()?.flatten() {
-            Some((_, _, mid)) => {
+            Some((before, _, mid)) => {
                 let id = id.unwrap();
+                // Written from another account now: it leaves the one it was in, there and here.
+                if before != account.id {
+                    self.remove_draft_from_server(id)?;
+                    self.store.delete_draft_copy(id)?;
+                }
+                // Deleted or moved meanwhile: that stays where it went, this is another draft.
+                self.store.let_go_moved_draft(id)?;
                 self.store.update_draft(id, account.id, &state)?;
                 (id, mid)
             }
@@ -2417,11 +2461,7 @@ impl Core {
                 (self.store.create_draft(account.id, &state, &mid)?, mid)
             }
         };
-        // A draft from an address since removed is kept, as from the account's own.
-        let msg = match self.outgoing_of(&account, &req) {
-            Err(_) if req.from_identity.is_some() => self.outgoing_of(&account, &SendRequest { from_identity: None, ..req.clone() })?,
-            m => m?,
-        };
+        let msg = self.draft_message(&account, &req)?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
         let raw = compose::build(&msg, &message_id, now)?;
         // A just-opened, still empty composer isn't a draft worth listing.
@@ -2436,6 +2476,7 @@ impl Core {
         }
         if let Some(drafts) = self.store.folders(account.id)?.into_iter().find(|f| f.role == Some(FolderRole::Drafts)) {
             let folders = if empty {
+                self.remove_draft_from_server(id)?;
                 self.store.delete_draft_copy(id)?
             } else {
                 let (folders, rewritten) = self.store.upsert_draft_copy(id, account.id, drafts.id, &raw)?;
@@ -2447,8 +2488,115 @@ impl Core {
             };
             let _ = self.events.send(CoreEvent::MessagesChanged { folder_ids: folders });
             let _ = self.events.send(CoreEvent::FoldersChanged { account_id: account.id });
+            if !empty {
+                let request = serde_json::to_string(&SendRequest { draft: None, draft_id: None, replaces: None, ..req })?;
+                self.store.draft_changed(id, &request, chrono::Utc::now().timestamp_millis(), self.options.drafts_wait.as_millis() as i64, self.options.drafts_apart.as_millis() as i64)?;
+                self.drafts_changed.notify_one();
+            }
         }
         Ok(id)
+    }
+
+    /// The message a draft describes (without attachments). One from an address since removed is
+    /// kept, as from the account's own.
+    fn draft_message(&self, account: &Account, req: &SendRequest) -> Result<compose::Outgoing> {
+        match self.outgoing_of(account, req) {
+            Err(_) if req.from_identity.is_some() => self.outgoing_of(account, &SendRequest { from_identity: None, ..req.clone() }),
+            m => m,
+        }
+    }
+
+    /// Keep the server's Drafts up to date with the drafts written here (#24), for the app's
+    /// life: each a few seconds after its last change, and not more often than every
+    /// `SyncOptions::drafts_apart`. One for an account that isn't running waits for it.
+    pub async fn upload_drafts(&self) {
+        if let Err(e) = self.store.forget_gone_drafts() {
+            tracing::warn!("forgetting drafts that are gone: {e:#}");
+        }
+        if let Err(e) = self.store.resume_draft_uploads(chrono::Utc::now().timestamp_millis()) {
+            tracing::warn!("drafts still to upload: {e:#}");
+        }
+        loop {
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut next = 60_000;
+            for (id, account_id, due) in self.store.drafts_to_upload().unwrap_or_default() {
+                if !self.running.lock().unwrap().contains_key(&account_id) {
+                    continue;
+                }
+                if due > now {
+                    next = next.min(due - now);
+                    continue;
+                }
+                if let Err(e) = self.upload_draft(id, account_id).await {
+                    tracing::warn!(draft = id, "a draft wasn't uploaded: {e:#}");
+                    let _ = self.store.draft_upload_again(id, now + DRAFT_AGAIN_MS);
+                }
+            }
+            let wait = std::time::Duration::from_millis(next.max(200) as u64);
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = self.drafts_changed.notified() => {}
+            }
+        }
+    }
+
+    /// Queue draft `id` as it is now, with its attachments, for its account's Drafts.
+    async fn upload_draft(&self, id: i64, account_id: i64) -> Result<()> {
+        let account = self.account(account_id)?;
+        let now = chrono::Utc::now();
+        // A Message-ID for each version: which of them is there can be told apart.
+        let message_id = compose::new_message_id(&account.email);
+        let Some((request, stale)) = self.store.begin_draft_upload(id, &message_id, now.timestamp_millis())? else { return Ok(()) };
+        let req: SendRequest = serde_json::from_str(&request)?;
+        let mut msg = self.draft_message(&account, &req)?;
+        self.attach_files(&req, &mut msg).await?;
+        let raw = compose::build(&msg, &message_id, now.timestamp())?;
+        if raw.len() > DRAFT_UPLOAD_MAX {
+            tracing::info!(draft = id, bytes = raw.len(), "a draft this large stays on this computer");
+            return Ok(());
+        }
+        let raw = compose::marked_draft(&message_id, &raw);
+        self.queue_draft(id, account_id, Some((message_id, raw)), stale)
+    }
+
+    /// Take the versions of draft `id` on the server away, if there are any.
+    fn remove_draft_from_server(&self, id: i64) -> Result<()> {
+        let Some((account_id, _, _)) = self.store.draft(id)? else { return Ok(()) };
+        let stale = self.store.take_draft_server_ids(id)?;
+        if stale.is_empty() { Ok(()) } else { self.queue_draft(id, account_id, None, stale) }
+    }
+
+    fn queue_draft(&self, draft: i64, account_id: i64, new: Option<(String, Vec<u8>)>, stale: Vec<String>) -> Result<()> {
+        let folders = self.store.folders(account_id)?;
+        let role = |r: FolderRole| folders.iter().find(|f| f.role == Some(r));
+        let Some(drafts) = role(FolderRole::Drafts) else { return Ok(()) };
+        let body = new.as_ref().map(|(_, raw)| self.store.stage_transfer_body(raw)).transpose()?;
+        let uploads = new.as_ref().map(|(id, _)| id.clone());
+        let op = actions::ServerOp::Draft {
+            draft,
+            folder: drafts.raw_name.clone(),
+            trash: role(FolderRole::Trash).map(|f| f.raw_name.clone()),
+            message_id: new.map(|(id, _)| id),
+            body,
+            stale,
+        };
+        let ops = serde_json::to_string(&[op])?;
+        // (With its folder, so a sync started before it doesn't bring back what it takes away.)
+        match uploads.zip(body) {
+            Some((message_id, body)) => {
+                if self.store.enqueue_draft_upload(draft, account_id, &message_id, &ops, drafts.id, body)?.is_none() {
+                    return Ok(());
+                }
+            }
+            None => {
+                let snapshot = serde_json::to_string(&store::Snapshot::default())?;
+                self.store.enqueue_ops(account_id, &ops, &snapshot, &serde_json::to_string(&[drafts.id])?, 0)?;
+            }
+        }
+        if let Some(s) = self.running.lock().unwrap().get(&account_id) {
+            s.wake_outbox();
+        }
+        Ok(())
     }
 
     /// A server draft (written in another app) that a draft here was opened from: to Trash, so
@@ -2529,8 +2677,10 @@ impl Core {
         Ok(serde_json::from_str(&state)?)
     }
 
-    /// Discard a draft (and its copy in Drafts).
+    /// Discard a draft (and its copy in Drafts, here and on the server).
     pub fn delete_draft(&self, id: i64) -> Result<()> {
+        self.store.let_go_moved_draft(id)?;
+        self.remove_draft_from_server(id)?;
         let folders = self.store.delete_draft(id)?;
         if !folders.is_empty() {
             let _ = self.events.send(CoreEvent::MessagesChanged { folder_ids: folders.clone() });
@@ -2735,18 +2885,43 @@ impl Core {
         if let Some(acct) = new_in
             && self.store.google_link(acct)?.is_none()
         {
-            bail!("Google Contacts isn't connected for that account.");
+            bail!("Contacts aren't connected for that account.");
         }
-        let groups = card.groups.clone();
+        let account = match new_in {
+            Some(a) => Some(a),
+            None => self.store.card_link(card.id)?.map(|l| l.account_id),
+        };
+        if let Some(why) = account.filter(|a| self.is_outlook(*a)).and_then(|_| ocontacts::too_many(&card)) {
+            bail!("{why}");
+        }
+        let (groups, new) = (card.groups.clone(), card.id == 0);
         let id = self.store.save_card(card)?;
         if let Some(account_id) = new_in {
             // In the group it was made in (the one being looked at), here and there.
             self.store.save_card_link(&gcontacts::new_link(id, account_id, &groups))?;
+        } else if new {
+            for g in &groups {
+                self.store.set_card_group(id, g, true)?;
+            }
         } else {
             // One more edit to send (counted, so a sync running now doesn't take it as sent).
             self.store.mark_card_edited(id)?;
         }
         Ok(id)
+    }
+
+    /// Make (`resource` None) or rename a group of contacts kept only here; returns its resource.
+    pub fn save_local_group(&self, resource: Option<&str>, name: &str) -> Result<String> {
+        self.store.save_local_group(resource, name)
+    }
+
+    pub fn delete_local_group(&self, resource: &str) -> Result<()> {
+        self.store.delete_local_group(resource)
+    }
+
+    /// Put a contact kept only here in one of those groups (or star it), or take it out.
+    pub fn set_card_group(&self, card_id: i64, resource: &str, on: bool) -> Result<()> {
+        self.store.set_card_group(card_id, resource, on)
     }
 
     /// Delete a card; a Google contact is deleted there too at the next sync.
@@ -2793,6 +2968,8 @@ impl Core {
             client_id: self.own_google_client().map(|c| c.id),
             built_in: oauth::built_in_google_client().is_some(),
             links: self.store.google_links()?,
+            directories: self.directories()?,
+            local_groups: self.store.local_groups()?,
         })
     }
 
@@ -2823,25 +3000,226 @@ impl Core {
         self.store.remove_google_link(account_id)?;
         self.secrets.delete(&google_key(account_id));
         self.secrets.delete(&google_contacts_client_key(account_id));
+        self.forget_outlook_contacts(account_id);
         Ok(())
     }
 
-    /// What Google has for a contact beyond what the address book edits (None: not a Google
-    /// contact, or not synced yet). Its picture is fetched the first time (and again when it
+    // ---- Outlook contacts (`ocontacts`) ------------------------------------------------------
+
+    fn is_outlook(&self, account_id: i64) -> bool {
+        self.account(account_id).is_ok_and(|a| a.auth == AuthKind::Microsoft)
+    }
+
+    fn outlook_contacts(&self, account_id: i64) -> Result<graph::Graph> {
+        let email = self.account(account_id)?.email;
+        let store: Arc<dyn oauth::TokenStore> = self.secrets.clone();
+        let session = self.outlook_sessions.lock().unwrap().entry(account_id).or_insert_with(|| Arc::new(oauth::Session::contacts(&email, store))).clone();
+        Ok(graph::Graph::new(session))
+    }
+
+    fn forget_outlook_contacts(&self, account_id: i64) {
+        self.outlook_sessions.lock().unwrap().remove(&account_id);
+        if let Ok(a) = self.account(account_id) {
+            self.secrets.delete(&oauth::contacts_key(&a.email));
+        }
+    }
+
+    /// Connect a Microsoft account to its Outlook contacts: a browser sign-in of their own (the
+    /// mail's stays as it is, whatever comes of it).
+    pub async fn outlook_connect(&self, account_id: i64, open: impl FnOnce(String)) -> Result<()> {
+        let account = self.account(account_id)?;
+        if account.auth != AuthKind::Microsoft || account.shared_of.is_some() {
+            bail!("Only an account signed in with Microsoft has Outlook contacts to connect.");
+        }
+        let signed_in = self.microsoft_browser_for(Some(&account.email), open, oauth::MICROSOFT_CONTACTS_SCOPES).await;
+        let (email, refresh, _) = signed_in.map_err(|e| match e.to_string() {
+            why if why == "Sign-in canceled." => e,
+            why => anyhow!(
+                "Outlook contacts aren't connected: {why} If you didn't turn it down yourself, your organization may need its \
+                 administrator to approve Email's access to contacts (Microsoft Graph's Contacts.ReadWrite). Your mail isn't affected."
+            ),
+        })?;
+        if !email.eq_ignore_ascii_case(&account.email) {
+            bail!("You signed in as {email}, not {}. Sign in with that account instead.", account.email);
+        }
+        self.secrets.set(&oauth::contacts_key(&account.email), &refresh)?;
+        self.outlook_sessions.lock().unwrap().remove(&account_id);
+        self.store.set_google_link(account_id, &account.email)
+    }
+
+    // ---- The company directory (`directory`) -------------------------------------------------
+
+    fn directories(&self) -> Result<Vec<directory::Directory>> {
+        let work = |a: &model::Account| a.auth == AuthKind::Microsoft && a.shared_of.is_none() && !oauth::personal_address(&a.email);
+        let on = |a: &model::Account| self.secrets.get(&oauth::directory_key(&a.email)).is_ok();
+        Ok(self.store.accounts()?.iter().filter(|a| work(a)).map(|a| directory::Directory { account_id: a.id, on: on(a) }).collect())
+    }
+
+    fn directory(&self, account_id: i64) -> Result<graph::Graph> {
+        let email = self.account(account_id)?.email;
+        // (Without a sign-in of its own the session would try the mail's.)
+        if self.secrets.get(&oauth::directory_key(&email)).is_err() {
+            bail!("The company directory isn't turned on for {email}. Turn it on in Settings › Accounts, on the account's Services tab.");
+        }
+        let store: Arc<dyn oauth::TokenStore> = self.secrets.clone();
+        let session = self.directory_sessions.lock().unwrap().entry(account_id).or_insert_with(|| Arc::new(oauth::Session::directory(&email, store))).clone();
+        Ok(graph::Graph::new(session))
+    }
+
+    /// Turn on searching a work account's directory: a browser sign-in of its own, then a try.
+    pub async fn directory_connect(&self, account_id: i64, open: impl FnOnce(String)) -> Result<()> {
+        let account = self.account(account_id)?;
+        if !self.directories()?.iter().any(|d| d.account_id == account_id) {
+            bail!("Only a work or school account signed in with Microsoft has a company directory.");
+        }
+        let refused = |why: String| {
+            anyhow!(
+                "The company directory isn't turned on: {why} If you didn't turn it down yourself, your organization may need its \
+                 administrator to approve Email's access to it (Microsoft Graph's User.ReadBasic.All), or may keep its directory closed. \
+                 Your mail and contacts aren't affected."
+            )
+        };
+        let signed_in = self.microsoft_browser_for(Some(&account.email), open, oauth::MICROSOFT_DIRECTORY_SCOPES).await;
+        let (email, refresh, _) = signed_in.map_err(|e| match e.to_string() {
+            why if why == "Sign-in canceled." => e,
+            why => refused(why),
+        })?;
+        if !email.eq_ignore_ascii_case(&account.email) {
+            bail!("You signed in as {email}, not {}. Sign in with that account instead.", account.email);
+        }
+        // (Removed while signing in: nothing to keep it for.)
+        self.account(account_id)?;
+        self.secrets.set(&oauth::directory_key(&account.email), &refresh)?;
+        self.directory_sessions.lock().unwrap().remove(&account_id);
+        if let Err(e) = directory::check(&self.directory(account_id)?).await {
+            self.directory_disconnect(account_id);
+            return Err(refused(format!("{e:#}.")));
+        }
+        Ok(())
+    }
+
+    pub fn directory_disconnect(&self, account_id: i64) {
+        self.directory_sessions.lock().unwrap().remove(&account_id);
+        if let Ok(a) = self.account(account_id) {
+            self.secrets.delete(&oauth::directory_key(&a.email));
+        }
+    }
+
+    /// The coworkers matching what's typed, by name.
+    pub async fn directory_search(&self, account_id: i64, query: &str, limit: usize) -> Result<Vec<directory::Person>> {
+        directory::search(&self.directory(account_id)?, query, limit.clamp(1, 100)).await.map_err(|e| match e.downcast_ref::<oauth::SignInNeeded>() {
+            Some(why) => anyhow!("Microsoft wants you to sign in again ({}). Turn Company directory off and on in Settings › Accounts, on the account's Services tab.", why.0),
+            None => e,
+        })
+    }
+
+    /// An Outlook contact's picture: asked for once for each version of the contact, and that
+    /// there is none kept too (`card_photos` with no data).
+    async fn outlook_photo(&self, l: &gcontacts::CardLink, contact: &serde_json::Value) -> Result<Option<icons::Icon>> {
+        let (Some(resource), Some(version)) = (&l.resource, ocontacts::photo_version(contact)) else { return Ok(None) };
+        if let Some((v, mime, data)) = self.store.card_photo(l.card_id)?
+            && v == version
+        {
+            return Ok((!data.is_empty()).then_some(icons::Icon { mime, data }));
+        }
+        let graph = self.outlook_contacts(l.account_id)?;
+        let _slot = self.icon_slots.acquire().await.ok();
+        let (path, activity) = (ocontacts::photo_path(resource), Default::default());
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(25), graph.request("GET", &path, None, &activity)).await;
+        let data = match asked {
+            Ok(Ok(data)) => data,
+            Ok(Err(e)) if e.downcast_ref::<graph::GraphGone>().is_some() => Vec::new(),
+            Ok(Err(e)) => {
+                tracing::warn!(card_id = l.card_id, "contact photo: {e:#}");
+                return Ok(None);
+            }
+            Err(_) => {
+                tracing::warn!(card_id = l.card_id, "contact photo: timed out");
+                return Ok(None);
+            }
+        };
+        let icon = icons::sniff(&data).map(|mime| icons::Icon { mime: mime.to_string(), data });
+        let (mime, data) = icon.as_ref().map_or(("", &[][..]), |i| (i.mime.as_str(), i.data.as_slice()));
+        self.store.save_card_photo(l.card_id, &version, mime, data)?;
+        Ok(icon)
+    }
+
+    /// What Google (or Outlook) has for a contact beyond what the address book edits (None: not
+    /// one of theirs, or not synced yet). Its picture is fetched the first time (and again when it
     /// changes there), then kept.
     pub async fn contact_details(&self, card_id: i64) -> Result<Option<gcontacts::Details>> {
-        let Some(raw) = self.store.card_link(card_id)?.and_then(|l| l.raw) else {
-            return Ok(None);
+        let l = self.store.card_link(card_id)?;
+        let Some((l, raw)) = l.as_ref().and_then(|l| Some((l, l.raw.as_ref()?))) else {
+            // Kept only here (or not sent yet): only a picture chosen for it.
+            let photo = self.photo_of(card_id).await?.map(|i| i.data_url());
+            return Ok(photo.map(|p| gcontacts::Details { photo: Some(p), ..Default::default() }));
         };
-        let person: serde_json::Value = serde_json::from_str(&raw)?;
-        let mut d = gcontacts::details(&person);
-        d.photo = self.card_photo(card_id, &person).await?.map(|i| i.data_url());
+        let person: serde_json::Value = serde_json::from_str(raw)?;
+        let mut d = if self.is_outlook(l.account_id) {
+            ocontacts::details(&person, oauth::personal_address(&self.account(l.account_id)?.email))
+        } else {
+            gcontacts::details(&person)
+        };
+        d.photo = self.photo_of(card_id).await?.map(|i| i.data_url());
         Ok(Some(d))
+    }
+
+    /// A contact's picture: the one chosen here, until Google or Outlook has another; else theirs.
+    async fn photo_of(&self, card_id: i64) -> Result<Option<icons::Icon>> {
+        let link = self.store.card_link(card_id)?;
+        let person: Option<serde_json::Value> = link.as_ref().and_then(|l| serde_json::from_str(l.raw.as_deref()?).ok());
+        if let Some((data, sent)) = self.store.own_photo(card_id)? {
+            let there = match (&link, &person) {
+                (Some(l), Some(p)) if self.is_outlook(l.account_id) => ocontacts::photo_version(p).unwrap_or_default(),
+                (Some(_), Some(p)) => gcontacts::photo_url(p).unwrap_or_default(),
+                _ => String::new(),
+            };
+            if link.is_none() || sent.is_none_or(|s| s == there) {
+                return Ok((!data.is_empty()).then(|| icons::Icon { mime: "image/jpeg".into(), data }));
+            }
+        }
+        match (&link, &person) {
+            (Some(l), Some(p)) => self.card_photo(l, p).await,
+            _ => Ok(None),
+        }
+    }
+
+    /// Choose a contact's picture (a JPEG as a data: URL), or None to take it away; a linked
+    /// contact's goes to Google or Outlook at the next sync.
+    pub fn set_card_photo(&self, card_id: i64, data_url: Option<&str>) -> Result<()> {
+        let link = self.store.card_link(card_id)?;
+        if let Some(l) = &link
+            && self.is_outlook(l.account_id)
+        {
+            match gcontacts::PhotoEdits::of(gcontacts::LinkKind::Outlook, &self.account(l.account_id)?.email) {
+                gcontacts::PhotoEdits::None => bail!("Microsoft doesn't let other apps change the pictures of contacts in a personal account. Change it in Outlook."),
+                gcontacts::PhotoEdits::Change if data_url.is_none() => bail!("Outlook doesn't let other apps take a contact's picture away. Remove it in Outlook, or choose another."),
+                _ => {}
+            }
+        }
+        let Some(url) = data_url else {
+            // Nothing to tell anyone where there's no contact but this one.
+            let there = link.is_some_and(|l| l.resource.is_some());
+            return self.store.set_own_photo(card_id, there.then_some(&[][..]));
+        };
+        let data = url
+            .strip_prefix("data:image/jpeg;base64,")
+            .and_then(|b| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).ok())
+            .filter(|d| icons::sniff(d) == Some("image/jpeg"))
+            .ok_or_else(|| anyhow!("That isn't a picture the app can use."))?;
+        if data.len() > 2 * 1024 * 1024 {
+            bail!("That picture is too big.");
+        }
+        self.store.set_own_photo(card_id, Some(&data))
     }
 
     /// A Google contact's own picture: kept once fetched (`card_photos`), fetched again when
     /// Google's address for it changes. None: no picture of their own, or it can't be had now.
-    async fn card_photo(&self, card_id: i64, person: &serde_json::Value) -> Result<Option<icons::Icon>> {
+    async fn card_photo(&self, l: &gcontacts::CardLink, person: &serde_json::Value) -> Result<Option<icons::Icon>> {
+        if self.is_outlook(l.account_id) {
+            return self.outlook_photo(l, person).await;
+        }
+        let card_id = l.card_id;
         let Some(url) = gcontacts::photo_url(person) else { return Ok(None) };
         if let Some((u, mime, data)) = self.store.card_photo(card_id)?
             && u == url
@@ -2865,12 +3243,10 @@ impl Core {
         }
     }
 
-    /// The picture of the Google contact with this address, if they have one of their own.
+    /// The picture of the Google (or Outlook) contact with this address, if they have one of their own.
     async fn contact_photo(&self, addr: &str) -> Result<Option<String>> {
-        for card_id in self.store.google_cards_with_email(addr)? {
-            let Some(raw) = self.store.card_link(card_id)?.and_then(|l| l.raw) else { continue };
-            let person: serde_json::Value = serde_json::from_str(&raw)?;
-            if let Some(icon) = self.card_photo(card_id, &person).await? {
+        for card_id in self.store.pictured_cards_with_email(addr)? {
+            if let Some(icon) = self.photo_of(card_id).await? {
                 return Ok(Some(icon.data_url()));
             }
         }
@@ -2891,25 +3267,35 @@ impl Core {
         Some(c)
     }
 
-    /// Sync one account's Google contacts (one sync per account at a time); what it did.
+    /// Sync one account's Google (or Outlook) contacts (one sync per account at a time); what it did.
     pub async fn google_sync(&self, account_id: i64) -> Result<gcontacts::SyncReport> {
         let lock = self.google_locks.lock().unwrap().entry(account_id).or_default().clone();
         let _held = lock.lock().await;
+        let service = if self.is_outlook(account_id) { "Outlook" } else { "Google" };
         let result = async {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+            if self.is_outlook(account_id) {
+                return gcontacts::sync(&self.store, account_id, &ocontacts::OutlookApi(self.outlook_contacts(account_id)?), now).await;
+            }
             let client = self.google_contacts_client(account_id).ok_or_else(|| anyhow!("Add your Google client ID and secret first."))?;
             let refresh = self.secrets.get(&google_key(account_id)).map_err(|_| anyhow!(gcontacts::PeopleError::SignIn("no saved sign-in".into())))?;
             let tokens = oauth::google_refresh(&client, &refresh).await?;
             let api = gcontacts::GoogleApi { access_token: tokens.access_token };
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
             gcontacts::sync(&self.store, account_id, &api, now).await
         }
         .await;
         match &result {
-            Ok(r) => tracing::info!(account_id, sent = r.sent, added = r.added, changed = r.changed, removed = r.removed, "google contacts synced"),
+            Ok(r) => {
+                if let Some(why) = &r.photo_error {
+                    tracing::warn!(account_id, service, "contacts: {why}");
+                    let _ = self.store.set_google_sync(account_id, None, None, Some(why));
+                }
+                tracing::info!(account_id, sent = r.sent, added = r.added, changed = r.changed, removed = r.removed, service, "contacts synced")
+            }
             Err(e) => {
-                tracing::warn!(account_id, "google contacts: {e:#}");
+                tracing::warn!(account_id, service, "contacts: {e:#}");
                 let why = if e.downcast_ref::<gcontacts::PeopleError>().is_some_and(|p| matches!(p, gcontacts::PeopleError::SignIn(_))) {
-                    "Google needs you to connect again.".to_string()
+                    format!("{service} needs you to connect again.")
                 } else {
                     format!("{e:#}")
                 };
@@ -3282,6 +3668,7 @@ impl Core {
                         }
                         d.unsubscribe = self.unsubscribe_offer(id, &raw)?.map(|(offer, _)| offer);
                     }
+                    d.invite = self.invite_in(id, &raw)?;
                     d.tags = self.store.message_tags(id)?;
                     d.from_vouched = self.store.is_from_vouched(id)?;
                 }
@@ -3489,7 +3876,7 @@ impl Core {
                     replaces: None,
                     delay_secs: None,
                 };
-                self.queue_message(req, false).await?;
+                self.queue_message(req, false, None).await?;
                 UnsubscribeOutcome { ok: true, ..Default::default() }
             }
             UnsubscribeMethod::Link => {
@@ -3507,6 +3894,90 @@ impl Core {
             self.store.set_unsubscribed(account_id, &unsubscribe::list_key(h.list_id.as_deref(), &from), how, now)?;
         }
         Ok(outcome)
+    }
+
+    /// The invitation in message `id`, with what the user answered: their newest reply to it in
+    /// Sent (so an answer from another computer counts, and one undone doesn't), else what the
+    /// organizer had when sending it. Not to be answered: the user's own, and mail in Spam (it
+    /// would tell a spammer the address is read).
+    fn invite_in(&self, id: i64, raw: &[u8]) -> Result<Option<invite::Invite>> {
+        let Some(mut inv) = invite::of_message(raw) else { return Ok(None) };
+        let Some(account_id) = self.store.message_account(id)? else { return Ok(None) };
+        let mut mine: Vec<String> = self.store.identities()?.into_iter().filter(|i| i.account_id == account_id).map(|i| i.email).collect();
+        mine.push(self.account(account_id)?.email);
+        let organizer = inv.organizer.as_ref().map(|o| o.addr.clone()).unwrap_or_default();
+        inv.answerable = inv.answerable
+            && !mine.iter().any(|a| a.eq_ignore_ascii_case(&organizer))
+            && !self.store.in_sent_or_drafts(id)?
+            && !self.store.in_junk(id)?;
+        if inv.answerable {
+            for reply in self.store.own_replies_to(id)? {
+                let Some(raw) = self.store.body(reply)? else { continue };
+                inv.answered = invite::answer_in(&raw, &inv);
+                if inv.answered.is_some() {
+                    break;
+                }
+            }
+            inv.answered = inv.answered.or_else(|| inv.answer_of(&mine));
+        }
+        Ok(Some(inv))
+    }
+
+    /// Answer the invitation in message `id`: a reply to its organizer, from the address that
+    /// was invited, with the answer for their calendar program. It goes through the outbox (Undo
+    /// takes it back) and shows in Sent. Nothing is put in a calendar of the user's.
+    pub async fn answer_invite(&self, id: i64, answer: invite::InviteAnswer, delay_secs: Option<u32>) -> Result<SendQueued> {
+        let raw = self.store.body(id)?.ok_or_else(|| anyhow!("This message isn't downloaded yet."))?;
+        let inv = self.invite_in(id, &raw)?.filter(|i| i.answerable).ok_or_else(|| {
+            anyhow!("This message has no invitation to answer: it names no organizer, it's your own, it was canceled, or it's in Spam.")
+        })?;
+        let organizer = inv.organizer.clone().ok_or_else(|| anyhow!("This invitation names no organizer to answer."))?;
+        let account = self.account(self.store.message_account(id)?.ok_or_else(|| anyhow!("no such message"))?)?;
+        let ids: Vec<identities::Identity> = self.store.identities()?.into_iter().filter(|i| i.account_id == account.id).collect();
+        // The guest it's for, else the address it came to (a forwarded one, or a group's).
+        let came_to: Vec<String> = mail_parser::MessageParser::default()
+            .parse_headers(&raw)
+            .map(|m| [m.to(), m.cc()].into_iter().flatten().flat_map(|a| a.iter()).filter_map(|a| a.address().map(str::to_string)).collect())
+            .unwrap_or_default();
+        let to: Vec<String> = came_to.into_iter().chain(mime::delivered_to(&raw)).collect();
+        let is_guest = |a: &str| inv.guests.iter().any(|g| g.addr.eq_ignore_ascii_case(a));
+        let from_identity = match ids.iter().find(|i| is_guest(&i.email)) {
+            _ if is_guest(&account.email) => None,
+            Some(i) => Some(i.id),
+            None => identities::for_reply(&account.email, &ids, &to),
+        };
+        let me = identities::sender(&account.email, &account.display_name, &ids, from_identity)
+            .ok_or_else(|| anyhow!("The address to send from is no longer one of {}'s.", account.email))?;
+        let ics = inv.reply(&me, answer, chrono::Utc::now().timestamp());
+        let (word, says) = match answer {
+            invite::InviteAnswer::Accepted => ("Accepted", "has accepted this invitation"),
+            invite::InviteAnswer::Tentative => ("Tentative", "might attend"),
+            invite::InviteAnswer::Declined => ("Declined", "has declined this invitation"),
+        };
+        let what = if inv.summary.is_empty() { "invitation".to_string() } else { inv.summary.clone() };
+        let name = me.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| me.addr.clone());
+        let req = SendRequest {
+            account_id: account.id,
+            to: vec![organizer],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: format!("{word}: {}", what.split_whitespace().collect::<Vec<_>>().join(" ")),
+            html: format!("<p>{} {says}: {}</p>", compose::escape_html(&name), compose::escape_html(&what)),
+            attachments: Vec::new(),
+            replying_to: Some(id),
+            reaction: None,
+            edit: false,
+            forwarding: None,
+            forward_attachments: Vec::new(),
+            forward_messages: Vec::new(),
+            draft: None,
+            draft_id: None,
+            from_identity,
+            listed: true,
+            replaces: None,
+            delay_secs,
+        };
+        self.queue_message(req, false, Some(ics)).await
     }
 
     /// How much of the list message `id` came from is in its account, and how much of it was
@@ -4498,7 +4969,7 @@ mod local_draft_tests {
     use super::*;
     use crate::store::ListedFolder;
 
-    /// A draft written here is only here: Delete on its copy in Drafts discards it, rather than
+    /// A draft not uploaded yet is only here: Delete on its copy in Drafts discards it, rather than
     /// failing for want of a server copy ("isn't on the server yet").
     #[test]
     fn deleting_a_local_draft_discards_it() {
@@ -4866,6 +5337,91 @@ mod unsubscribe_tests {
 }
 
 #[cfg(test)]
+mod invite_tests {
+    use super::*;
+    use crate::invite::{InviteAnswer, InviteKind};
+    use crate::store::{HeaderRecord, ListedFolder};
+
+    fn invitation(message_id: &str, guest: &str, method: &str) -> String {
+        format!(
+            "From: Jane Doe <jane.doe@example.net>\r\nTo: {guest}\r\nSubject: Roadmap\r\nMessage-ID: <{message_id}>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nPlease come\r\n\
+             --b\r\nContent-Type: text/calendar; charset=utf-8; method={method}\r\n\r\nBEGIN:VCALENDAR\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:{message_id}\r\n\
+             SUMMARY:Roadmap & plans\r\nDTSTART:20261224T150000Z\r\nDTEND:20261224T160000Z\r\nORGANIZER;CN=Office:mailto:office@example.net\r\n\
+             ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{guest}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--b--\r\n"
+        )
+    }
+
+    /// Answering an invitation: a reply to its organizer (not whoever sent it on), from the
+    /// address that was invited, with the answer for their calendar; read back from Sent, so
+    /// Undo takes it back and the newest counts. The user's own and Spam aren't answered.
+    #[tokio::test]
+    async fn an_answer_goes_to_the_organizer_and_is_read_back_from_sent() {
+        let dir = std::env::temp_dir().join(format!("mail-core-invite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let acc = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "imap.gmail.com", 993).unwrap();
+        let lf = |raw: &str, role| ListedFolder { raw_name: raw.into(), path: vec![raw.into()], role: Some(role), selectable: true };
+        core.store.sync_folder_list(acc.id, &[lf("INBOX", FolderRole::Inbox), lf("Sent", FolderRole::Sent), lf("Spam", FolderRole::Junk)]).unwrap();
+        core.save_identity(identities::Identity { id: 0, account_id: acc.id, email: "jd@example.org".into(), name: "J. Doe".into(), new_signature_id: None, reply_signature_id: None, is_default: false }).unwrap();
+        let folder = |role| core.store.folders(acc.id).unwrap().into_iter().find(|f| f.role == Some(role)).unwrap().id;
+        let put = |role, uid: u32, mid: &str, raw: String| {
+            let f = folder(role);
+            let rec = HeaderRecord { uid, subject: "Roadmap".into(), message_id: Some(mid.into()), date: 1_800_000_000 + uid as i64, ..Default::default() };
+            core.store.upsert_headers(acc.id, f, &[rec], &std::collections::HashMap::new()).unwrap();
+            let id = core.store.message_ids_for_uids(f, &[uid]).unwrap()[0];
+            core.store.store_body(id, raw.as_bytes(), None, false, None).unwrap();
+            id
+        };
+        let invite = |id| core.get_message(id).unwrap().unwrap().invite.unwrap();
+
+        let id = put(FolderRole::Inbox, 1, "one@example.net", invitation("one@example.net", "john.doe@example.com", "REQUEST"));
+        let i = invite(id);
+        assert_eq!((i.kind, i.answerable, i.answered), (InviteKind::Request, true, None));
+
+        let first = core.answer_invite(id, InviteAnswer::Accepted, Some(60)).await.unwrap();
+        assert_eq!(invite(id).answered, Some(InviteAnswer::Accepted));
+        let raw = core.store.outgoing_raw(first.id).unwrap().unwrap();
+        let msg = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(msg.to().unwrap().first().unwrap().address(), Some("office@example.net"));
+        assert_eq!(msg.from().unwrap().first().unwrap().address(), Some("john.doe@example.com"));
+        assert_eq!(msg.subject(), Some("Accepted: Roadmap & plans"));
+        assert_eq!(msg.in_reply_to().as_text(), Some("one@example.net"));
+        assert!(msg.body_text(0).unwrap().contains("John Doe has accepted this invitation: Roadmap & plans"));
+        assert!(String::from_utf8_lossy(&raw).contains("text/calendar; method=\"REPLY\""), "{}", String::from_utf8_lossy(&raw));
+        let reply = invite::of_message(&raw).unwrap();
+        assert_eq!((reply.kind, reply.guests[0].addr.as_str(), reply.guests[0].answer), (InviteKind::Reply, "john.doe@example.com", Some(InviteAnswer::Accepted)));
+
+        // Undone, it wasn't answered; answered again, that one counts.
+        core.cancel_send(first.id).unwrap();
+        assert_eq!(invite(id).answered, None);
+        core.answer_invite(id, InviteAnswer::Declined, Some(60)).await.unwrap();
+        assert_eq!(invite(id).answered, Some(InviteAnswer::Declined));
+
+        // From the address that was invited.
+        let other = put(FolderRole::Inbox, 2, "two@example.net", invitation("two@example.net", "jd@example.org", "REQUEST"));
+        assert_eq!(invite(other).answered, None, "another event");
+        let q = core.answer_invite(other, InviteAnswer::Tentative, Some(60)).await.unwrap();
+        let raw = String::from_utf8(core.store.outgoing_raw(q.id).unwrap().unwrap()).unwrap();
+        assert!(raw.lines().any(|l| l.starts_with("From:") && l.contains("jd@example.org")), "{raw}");
+
+        // Not one that's off, in Spam, or the user's own.
+        for (uid, role, raw) in [
+            (3, FolderRole::Inbox, invitation("three@example.net", "john.doe@example.com", "CANCEL")),
+            (4, FolderRole::Junk, invitation("four@example.net", "john.doe@example.com", "REQUEST")),
+            (5, FolderRole::Inbox, invitation("five@example.net", "ann@example.net", "REQUEST").replace("office@example.net", "jd@example.org")),
+        ] {
+            let id = put(role, uid, &format!("m{uid}@example.net"), raw);
+            assert!(!invite(id).answerable, "{uid}");
+            assert!(core.answer_invite(id, InviteAnswer::Accepted, None).await.is_err(), "{uid}");
+        }
+        // Its part opens in the calendar app by its name.
+        assert!(core.get_message(id).unwrap().unwrap().attachments.iter().all(|a| a.name == "invite.ics" && a.openable));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod reaction_tests {
     use super::*;
     use crate::store::{HeaderRecord, ListedFolder};
@@ -4904,7 +5460,7 @@ mod transfer_tests {
     /// Moved to another account (#107): one action on its own account, the message added there
     /// first (whole, kept apart, with its flags, tags where that server is known to keep them,
     /// and its date), then taken out here; gone from here at once, and Undo puts it back. Not
-    /// into or out of a Graph account, and not more than a move takes at a time.
+    /// into a Graph account, and not more than a move takes at a time.
     #[tokio::test]
     async fn a_message_moved_to_another_account_is_added_there_before_it_leaves_here() {
         let dir = std::env::temp_dir().join(format!("mail-core-transfer-{}", std::process::id()));
@@ -4977,11 +5533,7 @@ mod transfer_tests {
         assert_eq!(core.store.message_folder_ids(big).unwrap(), [inbox], "still here");
         assert_eq!(core.store.ops_touching(main.id, &[inbox, trash]).unwrap(), queued, "nothing more queued");
 
-        // Not out of an account whose mail goes through Graph, nor into one.
-        core.store.set_mail_graph(main.id, true).unwrap();
-        let err = core.move_to_account(&[id], trash, old).await.unwrap_err();
-        assert!(format!("{err:#}").contains("moved out of john.doe@example.com"), "{err:#}");
-        core.store.set_mail_graph(main.id, false).unwrap();
+        // Not into an account whose mail goes through Graph (out of one: `tests/server.rs`).
         core.store.set_mail_graph(archive.id, true).unwrap();
         let err = core.move_to_account(&[id], trash, old).await.unwrap_err();
         assert!(format!("{err:#}").contains("Microsoft Graph, which only takes drafts"), "{err:#}");

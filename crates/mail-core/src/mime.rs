@@ -498,6 +498,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
         spam,
         tags: Vec::new(),
         unsubscribe: None,
+        invite: None,
     })
 }
 
@@ -726,6 +727,8 @@ fn attachment_name(part: &mail_parser::MessagePart) -> String {
     match part.attachment_name() {
         Some(n) => n.to_string(),
         None if matches!(part.body, mail_parser::PartType::Message(_)) => "forwarded message.eml".into(),
+        // (With its ending, so it opens in the calendar app.)
+        None if part_mime(part).eq_ignore_ascii_case("text/calendar") => "invite.ics".into(),
         None => "attachment".into(),
     }
 }

@@ -19,6 +19,7 @@ import {
   listFilter,
   multiPicked,
   readerMessageId,
+  readerThread,
   selectedMessageId,
   selectedSummary,
   selectedThread,
@@ -30,6 +31,7 @@ import {
   setSenderPane,
   mainView,
   setMainView,
+  toggleContacts,
   selectThread,
   setViewSort,
   searchFilter,
@@ -80,6 +82,7 @@ import { LinkPeek } from './components/LinkPeek';
 import { startGoogleSync } from './lib/googleContacts';
 import { MultiPane } from './components/MultiPane';
 import { openSource, SourceHost } from './components/SourceView';
+import { printConversation, printMessage } from './components/BodyMenu';
 import { DRAG, platform } from './lib/platform';
 import { t } from './locales';
 
@@ -144,6 +147,14 @@ export function App() {
   // The folders slid out over the list are Mail's: another view closes them.
   createEffect(on(mainView, () => setFlyout(false), { defer: true }));
 
+  /** Print the open conversation, or message (not with several picked: none is open). */
+  const printOpen = () => {
+    if (multiPicked() || mainView() === 'contacts') return;
+    const thread = readerThread();
+    if (thread && thread.messageCount > 1) printConversation(thread);
+    else printMessage(thread?.latestMessageId ?? readerMessageId());
+  };
+
   // Ctrl/⌘+1: full ↔ rail · Ctrl/⌘+Shift+1: folder flyout · Ctrl/⌘+G: folder switcher ·
   // Ctrl/⌘+,: settings — plus any single keys given to these in Settings.
   onMount(() => {
@@ -153,6 +164,18 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('.modal-backdrop')) return;
       const ready = (accounts()?.length ?? 0) > 0;
+      // Ctrl/⌘+P from a text field too: left alone, the webview would print the window.
+      if (commandFor(e) === 'print' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        if (ready) printOpen();
+        return;
+      }
+      // The address book and back, from its own fields too (its search has the cursor at first).
+      if (ready && commandFor(e) === 'contacts' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        toggleContacts();
+        return;
+      }
       // ⌥⌘U / Ctrl+Alt+U: the message's source (by the key, not the character Option makes).
       if (ready && e.altKey && (platform === 'macos' ? e.metaKey : e.ctrlKey) && e.code === 'KeyU') {
         e.preventDefault();
@@ -182,7 +205,8 @@ export function App() {
           flyout: ready ? flyoutKey : undefined,
           goto: ready ? openFolderSwitcher : undefined,
           sender: ready ? () => setSenderPane(!senderPane()) : undefined,
-          contacts: ready ? () => setMainView(mainView() === 'contacts' ? 'mail' : 'contacts') : undefined,
+          contacts: ready ? toggleContacts : undefined,
+          print: ready ? printOpen : undefined,
           source: ready ? () => openSource(readerMessageId() ?? selectedMessageId() ?? selectedThread()?.latestMessageId) : undefined,
           'mark-all-read': ready
             ? () => {
@@ -250,11 +274,14 @@ export function App() {
         case 'show-source':
           openSource(readerMessageId() ?? selectedMessageId() ?? selectedThread()?.latestMessageId);
           break;
+        case 'print':
+          printOpen();
+          break;
         case 'sender-panel':
           setSenderPane(!senderPane());
           break;
         case 'address-book':
-          if ((accounts()?.length ?? 0) > 0) setMainView(mainView() === 'contacts' ? 'mail' : 'contacts');
+          if ((accounts()?.length ?? 0) > 0) toggleContacts();
           break;
         case 'toggle-scope':
           setConversationScope(conversationScope() === 'all' ? 'folder' : 'all');

@@ -269,7 +269,7 @@ fn literal(s: &str) -> String {
 }
 
 /// Percent-encode a query value (spaces as %20, which Graph wants).
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>().replace('+', "%20")
 }
 
@@ -353,7 +353,7 @@ impl Graph {
     /// [`Graph::call`], recording on `activity` as the answer comes in.
     pub(crate) async fn call_tracked(&self, method: &str, path: &str, body: Option<&Value>, activity: &Activity) -> Result<Value> {
         let body = body.map(|b| ("application/json", b.to_string()));
-        let text = self.request(method, path, body.as_ref().map(|(t, b)| (*t, b.as_str())), activity).await?;
+        let text = self.request(method, path, body.as_ref().map(|(t, b)| (*t, b.as_bytes())), activity).await?;
         Ok(if text.iter().all(u8::is_ascii_whitespace) { Value::Null } else { serde_json::from_slice(&text)? })
     }
 
@@ -366,7 +366,7 @@ impl Graph {
     /// it waits as long as asked, up to `BUSY_WAIT` and `BUSY_TRIES` times, then gives up
     /// (`GraphBusy`; at once for a message being sent that may have gone, `can_go_again`). 400, 403 and 404 are refusals (`GraphRejected`; 404 also `GraphGone`),
     /// and 410 an expired delta link (`DeltaExpired`).
-    pub(crate) async fn request(&self, method: &str, path: &str, body: Option<(&str, &str)>, activity: &Activity) -> Result<Vec<u8>> {
+    pub(crate) async fn request(&self, method: &str, path: &str, body: Option<(&str, &[u8])>, activity: &Activity) -> Result<Vec<u8>> {
         let mut renewed = false;
         let mut busy = 0;
         let asked = path;
@@ -377,10 +377,14 @@ impl Graph {
             if let Some((kind, _)) = body {
                 headers.push(("Content-Type", kind));
             }
+            // Searching the directory works only with this.
+            if path.starts_with("/v1.0/users?") {
+                headers.push(("ConsistencyLevel", "eventual"));
+            }
             // A space ends the request line: Microsoft's front end answers 400 (in HTML).
             let path = self.in_mailbox(path).replace(' ', "%20");
             let (status, head, text) =
-                crate::oauth::https_raw(HOST, method, &path, &headers, body.map_or("", |b| b.1), Some(activity)).await?;
+                crate::oauth::https_raw(HOST, method, &path, &headers, body.map_or(&[][..], |b| b.1), Some(activity)).await?;
             if (200..300).contains(&status) {
                 return Ok(text);
             }
@@ -643,7 +647,7 @@ impl Graph {
             return Ok(false);
         }
         let body = base64::engine::general_purpose::STANDARD.encode(&raw);
-        match self.request("POST", SEND_MAIL, Some(("text/plain", &body)), &Activity::default()).await {
+        match self.request("POST", SEND_MAIL, Some(("text/plain", body.as_bytes())), &Activity::default()).await {
             // Accepted, as its status says, though the rest of the answer didn't come: sending it
             // again would deliver it twice.
             Err(e) if e.downcast_ref::<crate::oauth::CutOff>().is_some_and(|c| (200..300).contains(&c.status)) => Ok(true),

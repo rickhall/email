@@ -98,6 +98,7 @@ export const COMMANDS: CommandSection[] = [
       c('sender', t('shortcuts.sender'), ['Mod+2']),
       c('contacts', t('shortcuts.contacts'), ['Mod+Shift+B']),
       c('source', t('shortcuts.source'), ['Mod+Alt+U']),
+      c('print', t('shortcuts.print'), ['Mod+P']),
       c('scope', t('shortcuts.scope'), ['Mod+Shift+A']),
       c('check-mail', t('shortcuts.checkMail')),
       c('shortcuts', t('shortcuts.shortcuts'), ['?']),

@@ -31,6 +31,15 @@ export const CHATS_MAX = 500;
 /** Every chat, the newest first (each as its newest message's folder shows it). */
 const [chats, setChats] = createSignal<ThreadSummary[]>([]);
 export { chats };
+/** The user's own name for a chat, if it has one: shown in its subject's place, here only. */
+export const chatName = (threadId: number): string | null => chats().find((c) => c.id === threadId)?.chatName || null;
+/** Name a chat (empty: its subject again): in the list at once, then as the core has it. */
+export async function nameChat(threadId: number, name: string): Promise<void> {
+  await api.setChatName(threadId, name);
+  setChats(chats().map((c) => (c.id === threadId ? { ...c, chatName: name || null } : c)));
+  if (kept?.id === threadId) kept = { ...kept, chatName: name || null };
+  reload();
+}
 /** The account a chat is in. */
 export const chatAccount = (t: ThreadSummary) => folderById(t.folderId)?.accountId ?? null;
 /** The accounts that have chats, in the accounts' order. */

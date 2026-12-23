@@ -13,6 +13,7 @@ import { graphMissing, offerGraph } from './GraphOffer';
 import { ArchiveIcon, ClockIcon, DeleteForeverIcon, ForwardIcon, InboxIcon, JunkIcon, MoreIcon, MoveIcon, ReadIcon, ReplyAllIcon, ReplyIcon, RoleIcon, StarFilledIcon, StarIcon, TagIcon, TrashIcon, UnreadIcon } from './Icons';
 import { forwardAsAttachments, startReply } from '../lib/compose';
 import { openContextMenu, type MenuItem } from './ContextMenu';
+import { printMessage } from './BodyMenu';
 import { t } from '../locales';
 
 // ------------------------------------------------------------- popover placement
@@ -26,12 +27,14 @@ export function placeNear(anchor: HTMLElement, w: number, h: number) {
   return { left, top: up ? Math.max(8, r.top - 6 - h) : r.bottom + 6, up };
 }
 
-/** Close on outside mousedown / a scroll that moves the anchor / resize while mounted. */
+/** Close on outside mousedown / a scroll that moves the anchor / resize while mounted. A press on
+ *  the anchor is left to it, as the button that opened it closes it too; but not on a message
+ *  (a list row, a chat's bubble), whose right-click menu opened it by it: that's outside. */
 export function useDismiss(el: () => HTMLElement | undefined, anchor: HTMLElement, close: () => void, reposition: () => void) {
   onMount(() => {
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
-      if (el()?.contains(t) || anchor.contains(t)) return;
+      if (el()?.contains(t) || (anchor.contains(t) && !anchor.matches('.row, .chat-bubble'))) return;
       if ((t as Element).closest?.('.modal-backdrop')) return;
       close();
     };
@@ -122,6 +125,8 @@ export interface PromptReq {
   ok: string;
   /** What the field starts with (selected, to type over). */
   value?: string;
+  /** It may be left empty, which means this (shown in the empty field). */
+  whenEmpty?: string;
   submit: (value: string) => Promise<string | null>;
 }
 const [promptReq, setPromptReq] = createSignal<PromptReq | null>(null);
@@ -133,6 +138,7 @@ export function PromptHost() {
   createEffect(() => setValue(promptReq()?.value ?? ''));
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
+  const ready = () => promptReq()?.whenEmpty != null || !!value().trim();
   const close = () => {
     if (busy()) return;
     setPromptReq(null);
@@ -142,7 +148,7 @@ export function PromptHost() {
   const submit = async (e: Event) => {
     e.preventDefault();
     const r = promptReq();
-    if (!r || busy() || !value().trim()) return;
+    if (!r || busy() || !ready()) return;
     setBusy(true);
     setError(null);
     const why = await r.submit(value()).catch((err) => String(err?.message ?? err));
@@ -164,6 +170,7 @@ export function PromptHost() {
               <input
                 type="text"
                 spellcheck={false}
+                placeholder={r().whenEmpty}
                 value={value()}
                 onInput={(e) => {
                   setValue(e.currentTarget.value);
@@ -187,7 +194,7 @@ export function PromptHost() {
               <button type="button" class="btn secondary" onClick={close} disabled={busy()}>
                 {t('common.cancel')}
               </button>
-              <button type="submit" class="btn primary" disabled={busy() || !value().trim()}>
+              <button type="submit" class="btn primary" disabled={busy() || !ready()}>
                 <Show when={busy()} fallback={r().ok}>
                   <span class="spinner small on-accent" /> {r().ok}
                 </Show>
@@ -254,10 +261,7 @@ export function MovePicker(props: {
   /** The other accounts (#107), in the sidebar's order: not those whose mail goes through
    *  Microsoft Graph, which takes only drafts. */
   const others = createMemo(() => {
-    const all = accounts() ?? [];
-    // None out of an account whose mail goes through Graph either.
-    if (all.find((a) => a.id === props.accountId)?.mailGraph) return [];
-    return all.filter((a) => a.id !== props.accountId && !a.mailGraph);
+    return (accounts() ?? []).filter((a) => a.id !== props.accountId && !a.mailGraph);
   });
   const all = createMemo(() => {
     const targets = props.copy ? [] : moveTargets(props.accountId, props.excludeFolderId);
@@ -455,10 +459,7 @@ function useActions(target: () => ActionTarget | null) {
    *  Microsoft Graph). */
   const canCopy = () => {
     const f = folderById(target()?.folderId ?? -1);
-    const all = accounts() ?? [];
-    // Nor out of an account whose mail goes through Graph.
-    if (!f || all.find((a) => a.id === f.accountId)?.mailGraph) return false;
-    return all.some((a) => a.id !== f.accountId && !a.mailGraph);
+    return !!f && (accounts() ?? []).some((a) => a.id !== f.accountId && !a.mailGraph);
   };
 
   async function command(c: BarCommand, anchor?: HTMLElement) {
@@ -631,8 +632,7 @@ function useActions(target: () => ActionTarget | null) {
       />
     );
   };
-  /** Move to…, Tag… and Snooze… closed, as when a list row's menu opens again over the row
-   *  they're by (a press on that row doesn't close them: it's their anchor). */
+  /** Move to…, Tag… and Snooze… closed, as when a list row's menu opens (from the keyboard too). */
   const closePickers = () => {
     setPicker(null);
     setTagMenu(null);
@@ -900,6 +900,17 @@ function CardMenu(props: {
             </button>
           )}
         </For>
+        {/* This message alone (Ctrl/⌘+P prints the conversation). */}
+        <button
+          role="menuitem"
+          class="vm-item"
+          onClick={() => {
+            props.onClose(true);
+            printMessage(props.target.ids[0]);
+          }}
+        >
+          <span class="vm-label">{t('messageMenu.print')}</span>
+        </button>
       </div>
     </Portal>
   );

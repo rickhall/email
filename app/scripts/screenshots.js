@@ -105,6 +105,25 @@ const SCENES = [
     },
   },
   {
+    // An emoji by its name, offered as it's typed.
+    name: 'emoji-names',
+    async run({ page, context, shot }) {
+      const popup = context.waitForEvent('page');
+      await page.focus('.list-scroll');
+      await page.keyboard.press('c');
+      const w = await popup;
+      await w.setViewportSize({ width: 760, height: 560 });
+      await w.waitForSelector('.addr-input');
+      await w.waitForTimeout(400);
+      await w.fill('.cmp-subject input, input.cmp-subject', 'We did it').catch(() => {});
+      await w.click('.ProseMirror');
+      await w.keyboard.type('Hi Jane,\nThe release is out :tada: Thanks for all the help :hea');
+      await w.waitForSelector('.emoji-suggest');
+      await w.waitForTimeout(200);
+      await shot(w);
+    },
+  },
+  {
     // A table in a message, and what its button does with it.
     name: 'table',
     async run({ page, context, shot }) {
@@ -274,6 +293,19 @@ const SCENES = [
     },
   },
   {
+    // A meeting invitation, accepted.
+    name: 'invitation',
+    query: '&invites',
+    async run({ page, shot }) {
+      await openRow(page, '.row:has-text("Invitation: Roadmap review") >> nth=0');
+      await bodyShown(page);
+      await page.click('.reader .invite-answers .btn >> nth=0');
+      await page.waitForSelector('.reader .invite-answers .btn.on');
+      await page.waitForTimeout(300);
+      await shot(page);
+    },
+  },
+  {
     // Who a message is from (#104): a forged one, marked in the list, its shield's explanation open.
     name: 'sender-check',
     async run({ page, shot }) {
@@ -314,23 +346,77 @@ const SCENES = [
     },
   },
   {
-    // The address book (the people icon, or Ctrl/⌘+Shift+B).
+    // The address book (the people icon, or Ctrl/⌘+Shift+B), with Google and Outlook contacts.
     name: 'contacts',
+    query: '&shared',
     async run({ page, shot }) {
-      await page.evaluate(() =>
+      await page.evaluate(() => {
+        // (tags and snooze already asked about: no offer over the shot)
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+        const [google, outlook] = [1, 3]; // john.doe@example.com, john@example.net
+        const g = (r) => `contactGroups/${r}`;
+        const link = (accountId, kind, googleEmail, count, groups) => ({ accountId, kind, googleEmail, synced: 1, error: null, count, groups });
+        localStorage.setItem(
+          'mock.google',
+          JSON.stringify({
+            clientId: null,
+            builtIn: true,
+            links: [
+              link(google, 'google', 'john.doe@example.com', 3, [
+                { resource: g('myContacts'), name: 'My Contacts' },
+                { resource: g('starred'), name: 'Starred' },
+                { resource: g('family1'), name: 'Family' },
+              ]),
+              link(outlook, 'outlook', 'john@example.net', 3, [
+                { resource: 'category/Customers', name: 'Customers' },
+                { resource: 'category/Suppliers', name: 'Suppliers' },
+              ]),
+            ],
+          }),
+        );
+        const card = (id, name, email, google, groups, more) => ({ id, name, emails: [email], phones: [], company: '', notes: '', google, groups, ...more });
         localStorage.setItem(
           'mock.cards',
           JSON.stringify([
-            { id: 1, name: 'Hannah Müller', emails: ['hannah@example.com'], phones: ['+49 30 1234 5678'], company: 'Northwind', notes: 'Hiking group. Prefers Signal.' },
-            { id: 2, name: 'Sarah Chen', emails: ['sarah@example.com', 'sarah.chen@gmail.com'], phones: [], company: 'Northwind', notes: '' },
-            { id: 3, name: 'Priya Raman', emails: ['priya@example.com'], phones: ['+44 20 7946 0000'], company: 'Fabrikam', notes: '' },
-            { id: 4, name: 'Ben Carter', emails: ['ben@example.com'], phones: [], company: '', notes: '' },
+            card(1, 'Jane Doe', 'jane.doe@example.com', google, [g('myContacts'), g('starred'), g('family1')]),
+            card(2, 'Jim Doe', 'jim.doe@example.com', google, [g('myContacts'), g('family1')]),
+            card(3, 'Joan Roe', 'joan.roe@example.org', google, [g('myContacts')]),
+            card(4, 'Mary Major', 'mary.major@example.org', outlook, ['category/Customers'], { emails: ['mary.major@example.org', 'orders@example.org'], phones: ['+1 503 555 0171'], company: 'Example Tools' }),
+            card(5, 'Paul Poe', 'paul.poe@example.net', outlook, ['category/Customers']),
+            card(6, 'Richard Roe', 'richard.roe@example.net', outlook, ['category/Suppliers'], { company: 'Example Freight' }),
+            card(7, 'Sam Sample', 'sam.sample@example.com', null, ['local/starred', 'local/1']),
           ]),
-        ),
-      );
+        );
+        localStorage.setItem('mock.localGroups', JSON.stringify([{ resource: 'local/1', name: 'Neighbors' }]));
+      });
+      await page.reload();
+      await page.waitForSelector('.row');
       await page.click('[aria-label="Address book"]');
       await page.waitForSelector('.ct-row');
-      await page.click('.ct-row:has-text("Hannah")');
+      await page.click('.ct-row:has-text("Mary Major")');
+      await page.waitForSelector('.ct-photo');
+      await page.waitForTimeout(300);
+      await shot(page);
+    },
+  },
+  {
+    // A work account's company directory, searched in the address book.
+    name: 'directory',
+    query: '&shared',
+    async run({ page, shot }) {
+      await page.evaluate(() => {
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('mock.directory', '[3]');
+      });
+      await page.reload();
+      await page.waitForSelector('.row');
+      await page.click('[aria-label="Address book"]');
+      await page.click('.ct-source:has-text("Directory")');
+      await page.fill('.ct-search', 'jan');
+      await page.click('.ct-row:has-text("Janet Roe")');
+      await page.waitForTimeout(300);
       await shot(page);
     },
   },
@@ -401,6 +487,22 @@ const SCENES = [
       await page.waitForTimeout(300);
       await bodyShown(page);
       await shot(page);
+    },
+  },
+  {
+    // Print… on a conversation: its window, as it prints.
+    name: 'print',
+    async run({ page, context, shot }) {
+      await context.addInitScript(() => (window.print = () => (window.printed = true)));
+      await openRow(page, '.row:has-text("Morning Brief")');
+      const popup = context.waitForEvent('page');
+      await page.click('.folder-layer .row:has-text("Morning Brief")', { button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: /^Print…/ }).click();
+      const w = await popup;
+      await w.setViewportSize({ width: 760, height: 640 });
+      await w.waitForFunction(() => window.printed);
+      await w.waitForTimeout(300);
+      await shot(w, await w.title());
     },
   },
   {
@@ -500,6 +602,28 @@ const SCENES = [
     },
   },
   {
+    // A chat as it prints: a transcript, under the user's own name for it.
+    name: 'chat-print',
+    query: '&chat',
+    async run({ page, context, shot }) {
+      await context.addInitScript(() => (window.print = () => (window.printed = true)));
+      await openRow(page, '.row:has-text("Saturday")');
+      await page.locator('.chat-switch').click();
+      await page.locator('.chat-row.last.mine').last().waitFor();
+      await page.locator('.chat-rename').click();
+      await page.keyboard.type('Farmers market');
+      await page.keyboard.press('Enter');
+      await page.locator('.conv-head', { hasText: 'Farmers market' }).waitFor();
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('Meta+p');
+      const w = await popup;
+      await w.setViewportSize({ width: 760, height: 560 });
+      await w.waitForFunction(() => window.printed);
+      await w.waitForTimeout(300);
+      await shot(w, await w.title());
+    },
+  },
+  {
     // Reactions in a chat (#131): Jim's ❤️ under John's reply, and React's row over Jim's first.
     name: 'chat-reactions',
     query: '&chat',
@@ -571,6 +695,37 @@ const SCENES = [
       await page.locator('.chat-row.last.mine').last().waitFor();
       await page.waitForFunction(() => !document.querySelector('.chat-bubble.loading'));
       await page.waitForTimeout(700);
+      await shot(page);
+    },
+  },
+  {
+    // Chats with the user's own names, one of them open, and Rename chat… on another's menu.
+    name: 'chat-rename',
+    query: '&chat',
+    async run({ page, shot }) {
+      for (const subject of ['Hike on Sunday?', 'Seed library', 'Saturday']) {
+        await page.click(`.row:has-text("${subject}")`);
+        await page.locator('.conv-head .reader-subject', { hasText: subject }).waitFor();
+        await page.locator('.chat-switch').click();
+        await page.locator('.chat-row').first().waitFor();
+      }
+      await page.locator('.sidebar-top-btns button[aria-label^="Chats"]').click();
+      await page.waitForFunction(() => document.querySelectorAll('.chat-list-row').length === 3);
+      const rename = async (subject, name) => {
+        await page.click(`.chat-list-row:has-text("${subject}")`, { button: 'right' });
+        await page.click('.ctx-menu [role="menuitem"]:has-text("Rename chat")');
+        await page.fill('.modal.prompt input', name);
+        await page.keyboard.press('Enter');
+        await page.locator('.chat-list-row', { hasText: name }).waitFor();
+      };
+      await rename('Hike on Sunday?', 'Hiking group');
+      await rename('Saturday', 'Farmers market');
+      await page.click('.chat-list-row:has-text("Farmers market")');
+      await page.locator('.chat-row.last.mine').last().waitFor();
+      await page.waitForFunction(() => !document.querySelector('.chat-bubble.loading'));
+      await page.waitForTimeout(700);
+      await page.click('.chat-list-row:has-text("Seed library")', { button: 'right' });
+      await page.locator('.ctx-menu').waitFor();
       await shot(page);
     },
   },
@@ -766,11 +921,11 @@ async function main() {
         await page.waitForSelector('.row');
         await page.waitForTimeout(600);
         const file = `${scene.name}${theme === 'dark' ? '-dark' : ''}.png`;
-        const shot = async (target) => {
+        const shot = async (target, title = 'New Message') => {
           await target.waitForTimeout(250);
           const raw = await target.screenshot({ animations: 'disabled', caret: 'hide' });
           const kind = target === page ? 'main' : 'compose';
-          await frame(browser, raw, target.viewportSize(), { kind, theme, title: 'New Message' }, join(OUT, file));
+          await frame(browser, raw, target.viewportSize(), { kind, theme, title }, join(OUT, file));
           console.log(`  ${file}`);
         };
         await scene.run({ page, context, shot, base });

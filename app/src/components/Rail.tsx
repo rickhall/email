@@ -1,5 +1,5 @@
 import { createMemo, For, Show } from 'solid-js';
-import { ChatsButton } from './Sidebar';
+import { ChatsButton, MailButton } from './Sidebar';
 import { accountLogo } from '../lib/accountLogos';
 import { folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
@@ -7,7 +7,7 @@ import type { Account, Folder } from '../api';
 import { flyout, setFlyout, toggleSidebar } from '../lib/layout';
 import { DRAG } from '../lib/platform';
 import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle, mutedAccount, chatsAccount, setChatsAccount } from '../state';
-import { BellOffIcon, ChatsIcon, FoldersIcon, MailIcon, PeopleIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
+import { BellOffIcon, ChatsIcon, FoldersIcon, PeopleIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
 import { ContactSources } from './ContactSources';
 import { sourcesToChoose } from '../lib/contactSources';
 import { accountsWithChats, chatsToChoose, unreadChats } from '../lib/chats';
@@ -209,16 +209,7 @@ export function Rail() {
         <button class="rail-btn" title={t('rail.expandKeys', { keys: hint('rail') })} aria-label={t('rail.expand')} onClick={() => toggleSidebar()}>
           <SidebarIcon size={17} />
         </button>
-        <button
-          class="rail-btn"
-          classList={{ on: mail() }}
-          title={t('sidebar.mail')}
-          aria-label={t('sidebar.mail')}
-          aria-pressed={mail()}
-          onClick={() => setMainView('mail')}
-        >
-          <MailIcon size={17} />
-        </button>
+        <MailButton class="rail-btn" size={17} />
         <ChatsButton class="rail-btn" size={17} />
         <button
           class="rail-btn"
@@ -226,7 +217,7 @@ export function Rail() {
           title={t('rail.addressBookKeys', { keys: hint('contacts') })}
           aria-label={t('sidebar.addressBook')}
           aria-pressed={contacts()}
-          onClick={() => setMainView(contacts() ? 'mail' : 'contacts')}
+          onClick={() => setMainView('contacts')}
         >
           <PeopleIcon size={17} />
         </button>

@@ -17,7 +17,7 @@ export const windowLabel: string = isTauri
   : (() => {
       const q = new URLSearchParams(location.search);
       const id = q.get('compose');
-      return id ? `compose-${id}` : q.has('settings') ? 'settings' : 'main';
+      return id ? `compose-${id}` : q.has('settings') ? 'settings' : q.has('print') ? 'print-0' : 'main';
     })();
 
 /** The draft this window edits (compose windows only). */
@@ -25,6 +25,31 @@ export const composeDraftId: number | null = windowLabel.startsWith('compose-') 
 export const isComposeWindow = composeDraftId != null;
 
 export const isSettingsWindow = windowLabel === 'settings';
+
+/** What a print window prints (components/PrintWindow.tsx): messages, or a whole conversation
+ *  (`name`: the user's own, for a chat that has one). */
+export type PrintTarget = { ids: number[] } | { threadId: number; folderId: number; name?: string | null };
+export const isPrintWindow = windowLabel.startsWith('print-');
+
+/** This print window's target. */
+export function printTarget(): PrintTarget | null {
+  const given = (window as unknown as { __PRINT?: PrintTarget }).__PRINT;
+  if (given) return given;
+  try {
+    return JSON.parse(new URLSearchParams(location.search).get('print') ?? 'null') as PrintTarget | null;
+  } catch {
+    return null;
+  }
+}
+
+/** Print it: its window opens, then the system's print dialog. */
+export async function openPrint(target: PrintTarget): Promise<void> {
+  if (isTauri) return api.openPrint(target);
+  // (The preview's own switches too: it's the same made-up mail there.)
+  const q = new URLSearchParams(location.search);
+  q.set('print', JSON.stringify(target));
+  window.open(`${location.pathname}?${q}`, '_blank', 'width=820,height=860');
+}
 
 // Linux and Windows: Ctrl+Q quits, from any of the app's windows, a dialog open or not (macOS:
 // the app menu's ⌘Q). There's no menu bar there; View options has Quit too. Ctrl+M minimizes
@@ -42,7 +67,7 @@ if (platform !== 'macos') {
   });
 }
 
-/** Where Settings opens: a section (null: where it was) and the account whose page is shown. */
+/** Where Settings opens: a section (null: where it was; `services`: the account's Services tab) and the account whose page is shown. */
 export interface SettingsAt {
   at: string | null;
   accountId: number | null;

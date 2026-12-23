@@ -2,7 +2,8 @@ import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMo
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Attachment, type FileInfo, type MessageSummary } from '../api';
 import { fencedParts, inCodeBlock } from '../lib/textParts';
-import { PICTURE, codeParts, commonTail, editText, formatHtml, formatMarks, marksFormat, mayBeReaction, newText, reactionEmoji, readsAsEdit, toggleMark, unformatted, withoutSignOff, withoutTail } from '../lib/chat';
+import { PICTURE, codeParts, editText, formatHtml, formatMarks, marksFormat, mayBeReaction, newText, readsAsEdit, ownText, toggleMark, unformatted } from '../lib/chat';
+import { chatEdits, chatReactions, chatTexts, chatVersions, type Shown } from '../lib/chatTexts';
 import { chatEnter, chatSends, GMAIL_LIMIT, QUOTE_STYLE, letGoChatDraft, reopen, saveChatDraft, sendingToast, sendReplyNow, undoSeconds, type ChatBox, type ComposeState } from '../lib/compose';
 import { MOD } from '../lib/shortcuts';
 import { onFileDropOn, pickFiles } from '../lib/windows';
@@ -14,9 +15,11 @@ import { t } from '../locales';
 import { showToast } from './Toast';
 import { ArrowUpIcon, CloseIcon, PaperclipIcon, SmileIcon } from './Icons';
 import { EmojiPicker } from './EmojiPicker';
+import { createEmojiSuggest } from './EmojiSuggest';
+import { namedEmoji, rememberEmoji } from '../lib/emoji';
 import { useRowMenu, type ActionTarget } from './Actions';
-import { htmlText, ownText, PictureView } from './ChatText';
-import { Bubble, Unseen, type Shown, type Where } from './ChatBubble';
+import { htmlText, PictureView } from './ChatText';
+import { Bubble, Unseen, type Where } from './ChatBubble';
 
 // A conversation as a chat (#131): the same messages, drawn as bubbles with only what each one
 // adds, and a box at the bottom that sends an ordinary reply. Nothing about the mail changes:
@@ -113,75 +116,16 @@ export function ChatView(props: {
     return list.filter((m) => ids.has(m.id));
   });
 
-  /** Every bubble's text: what's new against the messages before it, then without the closing
-   *  lines all of a sender's messages share (their signature, learned from what they wrote above
-   *  each quote). A message waits for the texts of those before it. */
+  /** Every bubble's text (`chatTexts`), and that of what's being sent. */
   const shown = createMemo(() => {
-    const out = new Map<number, Shown>();
-    const own = new Map<number, string>();
-    const bySender = new Map<string, number[]>();
-    const list = props.messages;
-    const index = new Map(list.map((m, i) => [m.id, i]));
-    for (let i = fromIdx(); i < list.length; i++) {
-      const m = list[i]!;
-      const full = texts[m.id];
-      if (full == null) continue;
-      // Compared with the message before it and the one it replies to: what it quotes is in
-      // them (each quoting those before), so the rest of the conversation needn't be read.
-      const earlier: string[] = [];
-      const r = m.repliesTo != null ? index.get(m.repliesTo) : undefined;
-      if (r != null && r < i - 1) {
-        const t = texts[m.repliesTo!];
-        if (t == null) continue;
-        earlier.push(t);
-      }
-      if (i > 0) {
-        const t = texts[list[i - 1]!.id];
-        if (t == null) continue;
-        earlier.push(t);
-      }
-      const n = newText(full, earlier);
-      out.set(m.id, { text: n.text, full, cut: n.cut });
-      own.set(m.id, n.own);
-      const k = m.fromAddr.toLowerCase();
-      bySender.set(k, [...(bySender.get(k) ?? []), m.id]);
-    }
-    for (const ids of bySender.values()) {
-      const tail = commonTail(ids.map((id) => own.get(id)!));
-      if (!tail.length) continue;
-      for (const id of ids) {
-        const s = out.get(id)!;
-        const text = withoutTail(s.text, tail);
-        if (text !== s.text) out.set(id, { ...s, text, cut: true });
-      }
-    }
-    // A signature under the writer's name and a sign-off, where it wasn't learned.
-    for (const m of props.messages) {
-      const s = out.get(m.id);
-      if (!s) continue;
-      const text = withoutSignOff(s.text, m.fromName);
-      if (text !== s.text) out.set(m.id, { ...s, text, cut: true });
-    }
+    const out = chatTexts(props.messages, (id) => texts[id], fromIdx());
     for (const p of pending()) out.set(p.m.id, { text: p.text, full: p.text, cut: false });
     return out;
   });
 
   // ---- reactions (#131): shown on the message they answer, not as bubbles of their own
-  /** Each reaction: the earlier message here it answers (its In-Reply-To; not a reaction itself)
-   *  and its emoji. One sent as a reaction (Gmail's format, RFC 9078's), or a reply that is only
-   *  an emoji (one to three, its quote and signature gone), as programs without reactions send. */
-  const reactions = createMemo(() => {
-    const out = new Map<number, { on: number; emoji: string }>();
-    const index = new Map(props.messages.map((m, i) => [m.id, i]));
-    props.messages.forEach((m, i) => {
-      const on = m.repliesTo;
-      if (on == null || (index.get(on) ?? i) >= i || out.has(on) || m.edits != null) return;
-      const s = shown().get(m.id);
-      const emoji = m.reaction || (s ? reactionEmoji(s.text) : null);
-      if (emoji) out.set(m.id, { on, emoji });
-    });
-    return out;
-  });
+  /** Each reaction: the message it answers, and its emoji. */
+  const reactions = createMemo(() => chatReactions(props.messages, shown()));
   /** Each bubble's reactions, in the order they came. */
   const reactionsOn = createMemo(() => {
     const out = new Map<number, { m: MessageSummary; emoji: string }[]>();
@@ -194,12 +138,7 @@ export function ChatView(props: {
   // ---- edits (#149): not bubbles of their own; the message edited shows its newest text, marked
   // "edited", the earlier ones a click away (the core says which count: the sender's own).
   /** Each message's edits here, oldest first. */
-  const editsOn = createMemo(() => {
-    const out = new Map<number, MessageSummary[]>();
-    for (const m of [...props.messages].sort((a, b) => a.date - b.date || a.id - b.id))
-      if (m.edits != null) out.set(m.edits, [...(out.get(m.edits) ?? []), m]);
-    return out;
-  });
+  const editsOn = createMemo(() => chatEdits(props.messages));
   /** Edits being sent, shown at once on the message they edit, until their copy's text is in. */
   const [editsSent, setEditsSent] = createSignal<{ key: number; on: number; text: string; known: Set<number> }[]>([]);
   createEffect(() => {
@@ -211,16 +150,8 @@ export function ChatView(props: {
   /** A message's versions, oldest first (with their dates): its own text, then each edit's; null
    *  until its text is in. */
   const versionsOf = (m: MessageSummary) => {
-    const first = shown().get(m.id);
-    if (!first) return null;
-    const out = [{ text: first.text, date: m.date }];
-    for (const e of editsOn().get(m.id) ?? []) {
-      // (One the server refused isn't: its bubble says so, with Edit.)
-      if (e.sendFailed) continue;
-      const s = shown().get(e.id);
-      const text = s ? editText(ownText(s.text)) : '';
-      if (text) out.push({ text, date: e.date });
-    }
+    const out = chatVersions(m, shown(), editsOn());
+    if (!out) return null;
     const sending = editsSent().filter((x) => x.on === m.id);
     if (sending.length) out.push({ text: sending[sending.length - 1]!.text, date: Math.floor(Date.now() / 1000) });
     return out;
@@ -254,7 +185,8 @@ export function ChatView(props: {
    *  until their body is in (at most a few seconds): one may turn out to be a reaction or an
    *  edit, so it isn't shown as a bubble first. */
   const [arriving, setArriving] = createSignal(new Set<number>());
-  /** Messages that came in while the chat is open: they slide in (older ones loaded above don't). */
+  /** Messages that came in while the chat is open: they slide in (older ones loaded above don't,
+   *  nor those in before it's `live`: they'd be there already when the slide began). */
   const cameIn = new Set<number>();
   {
     let seen: Set<number> | null = null;
@@ -262,7 +194,7 @@ export function ChatView(props: {
       on(
         () => props.messages,
         (list) => {
-          if (seen) for (const m of list) if (!seen.has(m.id)) cameIn.add(m.id);
+          if (seen && live()) for (const m of list) if (!seen.has(m.id)) cameIn.add(m.id);
           const fresh = (seen ? list.filter((m) => !seen!.has(m.id) && !m.hasBody) : list.filter(mayBeEdit)).map((m) => m.id);
           seen = new Set(list.map((m) => m.id));
           if (!fresh.length) return;
@@ -276,8 +208,12 @@ export function ChatView(props: {
   // queues it (that can wait for it a moment). Its copy in Sent takes its place once that copy's
   // text is in, so the bubble neither blanks nor moves.
   let pendingSeq = 0;
-  /** Copies that took a stand-in's place: they don't slide in again. */
-  const replaced = new Set<number>();
+  /** Copies that took a stand-in's place, by whose: they don't slide in again. */
+  const replaced = new Map<number, number>();
+  /** Whether a message is the copy a stand-in waits for: the user's, not there when it was sent.
+   *  (Not an edit sent meanwhile, #149: that's no bubble.) */
+  const copyOf = (p: Pending, m: MessageSummary) =>
+    p.real == null && m.id > 0 && mine(m) && m.edits == null && !p.known.has(m.id) && !replaced.has(m.id);
   function addPending(to: MessageSummary, body: string, files: FileInfo[]): number {
     const id = -++pendingSeq;
     const minesNow = props.messages.filter(mine);
@@ -297,7 +233,7 @@ export function ChatView(props: {
     };
     const image = (n: string) => /\.(png|jpe?g|gif|webp)$/i.exec(n)?.[1]?.toLowerCase().replace('jpg', 'jpeg');
     const atts = files.map((f, index) => ({ index, name: f.name, mime: image(f.name) ? `image/${image(f.name)}` : 'application/octet-stream', size: f.size, downloaded: true }) as Attachment);
-    cameIn.add(id);
+    if (live()) cameIn.add(id);
     setPending([...pending(), { m, text: newText(htmlText(body), []).text, files: atts, known: new Set(minesNow.map((x) => x.id)), real: null }]);
     return id;
   }
@@ -374,15 +310,11 @@ export function ChatView(props: {
       (msgs) => {
         const ps = untrack(pending);
         if (!ps.some((p) => p.real == null)) return;
-        const taken = new Set(ps.map((p) => p.real));
         let changed = false;
         const next = ps.map((p) => {
-          if (p.real != null) return p;
-          // (Not an edit sent meanwhile, #149: that's no bubble.)
-          const real = msgs.find((m) => m.id > 0 && mine(m) && m.edits == null && !p.known.has(m.id) && !taken.has(m.id));
+          const real = msgs.find((m) => copyOf(p, m));
           if (!real) return p;
-          taken.add(real.id);
-          replaced.add(real.id);
+          replaced.set(real.id, p.m.id);
           realOf.set(p.m.id, real.id);
           changed = true;
           return { ...p, real: real.id };
@@ -404,7 +336,9 @@ export function ChatView(props: {
    *  its text is read, so a reaction doesn't show as a bubble and then go; and one that may be
    *  an edit while its text is read, then, if that reads as one, until the core has said. */
   const hidden = (m: MessageSummary) => {
-    if (pending().some((p) => p.real === m.id)) return true;
+    // (Its copy from the moment it's in: shown even for an instant beside its stand-in, it would
+    // start their run, and the stand-in, made again, would slide in again.)
+    if (pending().some((p) => p.real === m.id || copyOf(p, m))) return true;
     if (m.edits != null) return true;
     if (mayBeEdit(m)) {
       const s = shown().get(m.id);
@@ -482,9 +416,11 @@ export function ChatView(props: {
     return out;
   });
   /** The runs by their first message: a run's bubbles stay as they are while runs come in above
-   *  it (older messages) or it grows (a new one). */
-  const runKeys = createMemo(() => runs().map((r) => r[0]!.id), [], { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) });
-  const runById = createMemo(() => new Map(runs().map((r) => [r[0]!.id, r])));
+   *  it (older messages) or it grows (a new one). By the stand-in whose place that one took, if it
+   *  did: they stay as its copy comes in too. */
+  const keyOf = (r: MessageSummary[]) => replaced.get(r[0]!.id) ?? r[0]!.id;
+  const runKeys = createMemo(() => runs().map(keyOf), [], { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) });
+  const runById = createMemo(() => new Map(runs().map((r) => [keyOf(r), r])));
 
   // ---- scrolling: opened at the newest; kept there while it is, as bodies load and replies come
   let scrollEl!: HTMLDivElement;
@@ -838,6 +774,39 @@ export function ChatView(props: {
     setDraft(box.value);
     closeEmoji();
   };
+
+  // Emoji by name (`:win`): offered over the box, and put in when typed in full (`:wink:`).
+  /** The box's text up to the cursor; null where there's none for emoji (code, a selection). */
+  const beforeCursor = (): string | null => {
+    if (box.selectionStart !== box.selectionEnd) return null;
+    const before = box.value.slice(0, box.selectionStart);
+    const line = before.slice(before.lastIndexOf('\n') + 1);
+    return inCodeBlock(before) || line.split('`').length % 2 === 0 ? null : before;
+  };
+  /** As typing, so the box's own undo gives the name back. */
+  const putEmoji = (e: string, at: number) => {
+    const end = box.selectionStart;
+    box.setSelectionRange(at, end);
+    if (!document.execCommand('insertText', false, e)) box.setRangeText(e, at, end, 'end');
+    setDraft(box.value);
+  };
+  const suggest = createEmojiSuggest({ field: () => box, put: putEmoji });
+  const onType = (e: InputEvent) => {
+    setDraft(box.value);
+    // Undone or pasted: not typed.
+    if (/^(history|insertFrom)/.test(e.inputType)) return suggest.close();
+    const before = beforeCursor();
+    const named = e.data === ':' && before !== null ? namedEmoji(before) : null;
+    if (named) {
+      suggest.close();
+      rememberEmoji(named.e);
+      putEmoji(named.e, named.at);
+    } else suggest.typed(before);
+  };
+  // Sent, or another chat's text: nothing being typed.
+  createEffect(() => {
+    if (!draft()) suggest.close();
+  });
 
   // ---- reactions (#131): React on a bubble's menu, a row of emoji over it (the picker for more)
   const [reacting, setReacting] = createSignal<{ m: MessageSummary; x: number; top: number; bottom: number; right: boolean; more: boolean } | null>(null);
@@ -1348,9 +1317,13 @@ export function ChatView(props: {
             value={draft()}
             placeholder={replyTo() ? (people() > 1 && !answered() ? t('chat.replyAll') : t('chat.replyTo', { name: firstName(replyTo()!) ?? '' })) : ''}
             aria-label={t('chat.box')}
-            onInput={(e) => setDraft(e.currentTarget.value)}
+            onInput={onType}
             onPaste={onPaste}
+            onBlur={() => suggest.close()}
+            onKeyUp={() => suggest.open() && suggest.moved(beforeCursor())}
+            onClick={() => suggest.open() && suggest.moved(beforeCursor())}
             onKeyDown={(e) => {
+              if (suggest.key(e)) return;
               // Enter sends and Shift+Enter is a new line, or Enter is a new line (Settings ›
               // General › Sending); ⌘↵ / Ctrl+Enter sends either way. (Not while an input method
               // is composing.)
@@ -1379,6 +1352,7 @@ export function ChatView(props: {
               }
             }}
           />
+          <suggest.List />
           <span class="chat-tools">
             <button
               type="button"

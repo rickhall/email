@@ -295,6 +295,18 @@ async function cardOpen(page, id, what) {
   assert.ok(box && box.y >= 0 && box.y < view.height - 40, `${what}: message ${id} isn't on screen (${JSON.stringify(box)})`);
 }
 
+/** The name on the contact's card, or in its form: first and last, together. */
+const nameIn = async (page) => (await page.locator('.ct-full-name').count()) ? page.locator('.ct-full-name').textContent() : [await page.locator('.ct-first').inputValue(), await page.locator('.ct-last').inputValue()].filter(Boolean).join(' ');
+/** From a contact's card to its form. */
+const editContact = async (page) => {
+  await page.locator('.ct-detail').getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.locator('.ct-first').waitFor();
+};
+const fillName = async (page, first, last) => {
+  await page.locator('.ct-first').fill(first);
+  await page.locator('.ct-last').fill(last);
+};
+
 describe('conversation view: the message asked for', () => {
   test('a notification click opens that message, not the newest of its conversation', async () => {
     const { page, errors, close } = await open({ threaded: true });
@@ -678,6 +690,87 @@ describe('compose', () => {
       await w.waitForFunction(() => document.activeElement?.closest('.ProseMirror'), null, { timeout: 2000 });
       await w.keyboard.type('!');
       await hasText(editor, 'Great work 👍🎉!', 'typing goes on in the message');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('an emoji by its name: `:win` offers it at the cursor, `:wink:` puts it in; Undo gives the name back', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('c');
+      const w = await popup;
+      w.on('pageerror', (e) => errors.push(e.message));
+      const editor = w.locator('.cmp-editor .ProseMirror');
+      await editor.waitFor();
+      await editor.click();
+      const list = w.locator('.emoji-suggest');
+      // Not a time, a link, a smiley or a label.
+      await w.keyboard.type('At 10:30, http://ex :) :D Note:wink ');
+      assert.equal(await list.count(), 0, 'no list for other colons');
+      await w.keyboard.type(':w');
+      assert.equal(await list.count(), 0, 'nor for one letter');
+      await w.keyboard.type('in');
+      await list.waitFor();
+      assert.equal(await list.locator('.emoji-option.on').textContent(), '😉:wink:');
+      // Just under the line, in the window, and still as more is typed.
+      const at = await list.boundingBox();
+      const line = await editor.locator('p').first().boundingBox();
+      assert.ok(at.y >= line.y + line.height - 6 && at.y < line.y + line.height + 12, `list ${at.y}, line ends ${line.y + line.height}`);
+      await w.keyboard.type('k');
+      const then = await list.boundingBox();
+      assert.deepEqual([then.x, then.y], [at.x, at.y], 'stays where it is');
+      // Enter puts it in, with no new line.
+      await w.keyboard.press('Enter');
+      await list.waitFor({ state: 'detached' });
+      await hasText(editor, 'At 10:30, http://ex :) :D Note:wink 😉', 'Enter');
+      assert.equal(await editor.locator('p').count(), 1, 'no new line');
+      await w.keyboard.press('ControlOrMeta+z');
+      await hasText(editor, 'At 10:30, http://ex :) :D Note:wink :wink', 'Undo');
+      assert.equal(await list.count(), 0, 'undone, not offered again');
+      // In full: at once.
+      await w.keyboard.press('ControlOrMeta+a');
+      await w.keyboard.type('Great :tada:');
+      await hasText(editor, 'Great 🎉', 'its whole name');
+      assert.equal(await list.count(), 0);
+      await w.keyboard.press('ControlOrMeta+z');
+      await hasText(editor, 'Great :tada:', 'Undo gives the name back');
+      // The arrows choose, Tab puts in; a click does too.
+      await w.keyboard.press('ControlOrMeta+a');
+      await w.keyboard.type(':thumbs');
+      await list.waitFor();
+      await w.keyboard.press('ArrowDown');
+      assert.equal(await list.locator('.emoji-option.on').textContent(), '👎:thumbsdown:');
+      await w.keyboard.press('Tab');
+      await hasText(editor, '👎', 'Tab');
+      await w.keyboard.type(' :hea');
+      await list.locator('.emoji-option', { hasText: ':heart:' }).click();
+      await hasText(editor, '👎 ❤️', 'a click');
+      await w.keyboard.type('!');
+      await hasText(editor, '👎 ❤️!', 'typing goes on after it');
+      // Esc closes the list, not the window, and it stays closed for that name.
+      await w.keyboard.type(' :smi');
+      await list.waitFor();
+      await w.keyboard.press('Escape');
+      await list.waitFor({ state: 'detached' });
+      await w.keyboard.type('l');
+      await w.waitForTimeout(150);
+      assert.equal(await list.count(), 0, 'closed for this name');
+      assert.equal(await w.locator('.modal-backdrop').count(), 0, 'the window isn’t closing');
+      await w.keyboard.type(' :smi');
+      await list.waitFor();
+      // The cursor elsewhere: gone.
+      await w.keyboard.press('Home');
+      await list.waitFor({ state: 'detached' });
+      // Not in code.
+      await w.keyboard.press('ControlOrMeta+a');
+      await w.keyboard.press('Backspace');
+      await w.keyboard.press('ControlOrMeta+e');
+      await w.keyboard.type('x :wink: :win');
+      await hasText(editor.locator('code'), 'x :wink: :win', 'code stays as typed');
+      assert.equal(await list.count(), 0, 'no list in code');
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -3360,8 +3453,40 @@ describe('mail through Microsoft Graph', () => {
 });
 
 describe('shared mailboxes through Microsoft Graph', () => {
+  test('an account switched to Microsoft Graph just after start isn’t offered it for tags and snooze', async () => {
+    const { page, errors, close } = await open({
+      threaded: false,
+      query: '&shared',
+      // The offer's wait (3 s) ends when the test says so.
+      init: () => {
+        const later = window.setTimeout;
+        window.offers = [];
+        window.setTimeout = (fn, ms, ...args) => (ms === 3000 ? window.offers.push(fn) : later(fn, ms, ...args));
+      },
+    });
+    try {
+      await page.waitForFunction(() => window.offers.length > 0);
+      await page.keyboard.press('ControlOrMeta+,');
+      const card = await accountCard(page, 'john@example.net', 'Connection');
+      await card.getByRole('button', { name: 'Use Microsoft Graph instead…' }).click();
+      await page.locator('.modal.confirm').getByRole('button', { name: 'Switch' }).click();
+      await card.locator('.st-mail-way', { hasText: 'Microsoft Graph' }).waitFor();
+      await page.evaluate(() => window.offers.forEach((fn) => fn()));
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('.graph-offer').count(), 0, 'tags and snooze came with the switch');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('a work account’s shared mailboxes switch with it, the confirmation naming them', async () => {
-    const { page, errors, close } = await open({ threaded: false, query: '&shared' });
+    const { page, errors, close } = await open({
+      threaded: false,
+      query: '&shared',
+      // Already asked about tags and snooze: that dialog would cover Settings on a slow computer.
+      init: () => localStorage.setItem('graph.offered', JSON.stringify(['john@example.net'])),
+    });
     try {
       await page.keyboard.press('ControlOrMeta+,');
       const card = await accountCard(page, 'john@example.net', 'Connection');
@@ -4120,6 +4245,9 @@ describe('accounts', () => {
       await offer.getByText('Keep tags and snooze for jane@outlook.com?').waitFor({ timeout: 15000 });
       await offer.getByRole('button', { name: 'Not now' }).click();
       await offer.waitFor({ state: 'detached' });
+      // Nor asked to switch its mail to Graph a while later: that would fail the same way.
+      await page.waitForTimeout(3500);
+      assert.equal(await page.locator('.modal-backdrop').count(), 0, 'asked no more');
       await page.waitForSelector('.folder-layer .row', { timeout: 15000 });
       await page.locator('.folder-layer .row').first().click();
       // Tags and snooze then offer it again, rather than refuse.
@@ -5121,6 +5249,97 @@ describe('sender check', () => {
   });
 });
 
+// `?invites` (src/mock.ts): an invitation to answer, one canceled, a guest's answer, one past.
+describe('meeting invitations', () => {
+  const row = (page, subject) => page.locator('.folder-layer .row').filter({ hasText: subject }).first();
+  const card = (page) => page.locator('.reader .invite');
+  const answer = (page, name) => card(page).getByRole('button', { name, exact: true });
+  const pressed = (page) => card(page).locator('.invite-answers [aria-pressed="true"]').allTextContents();
+  const sentSubjects = async (page, find) => {
+    await page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Sent/ }).first().click();
+    await page.waitForTimeout(300);
+    return page.locator('.folder-layer .row').filter({ hasText: find }).count();
+  };
+
+  test('its card says what, when and where, and Accept emails the organizer; Undo takes it back', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&invites' });
+    try {
+      await row(page, 'Invitation: Roadmap review').click();
+      await card(page).waitFor();
+      const text = await card(page).innerText();
+      for (const part of ['Jane Doe invited you', 'Roadmap review', 'repeats weekly', 'Room 4, second floor', '3 guests', 'Your answer is emailed to jane.doe@example.net'])
+        assert.ok(text.includes(part), `${part} in ${text}`);
+      assert.match(await card(page).locator('.invite-when').innerText(), /10:00.+11:00/);
+      assert.match(await card(page).locator('.invite-guests').getAttribute('title'), /Jim Doe <jim\.doe@example\.net> \(accepted\)/);
+      assert.deepEqual(await pressed(page), []);
+      const place = () => page.locator('.reader .invite, .reader .invite-answers .btn, .reader .reader-body').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width].map(Math.round).join(); }));
+      const before = await place();
+      await answer(page, 'Accept').click();
+      await hasTextWithin(card(page).locator('.invite-note'), 'You accepted', 2000, 'the note');
+      assert.deepEqual(await pressed(page), ['Accept']);
+      assert.deepEqual(await place(), before, 'nothing moved');
+      await page.locator('.toast').getByRole('button', { name: 'Undo' }).click();
+      await hasTextWithin(card(page).locator('.invite-note'), 'Your answer is emailed to jane.doe@example.net', 2000, 'undone');
+      assert.deepEqual(await pressed(page), []);
+      // Changed before the first has gone: only the last goes, and it's still there when read again.
+      await answer(page, 'Accept').click();
+      await hasTextWithin(card(page).locator('.invite-note'), 'You accepted', 2000, 'accepted again');
+      await page.waitForTimeout(200);
+      await answer(page, 'Decline').click();
+      await hasTextWithin(card(page).locator('.invite-note'), 'You declined', 2000, 'changed');
+      await page.waitForTimeout(200);
+      await row(page, 'Accepted: Team lunch').click();
+      await hasTextWithin(card(page).locator('.invite-label'), 'Jane Doe accepted', 2000, 'a guest’s answer');
+      await row(page, 'Invitation: Roadmap review').click();
+      await hasTextWithin(card(page).locator('.invite-note'), 'You declined', 2000, 'kept');
+      assert.equal(await sentSubjects(page, 'Declined: Roadmap review'), 1);
+      assert.equal(await sentSubjects(page, 'Accepted: Roadmap review'), 0, 'the one replaced never went');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('nothing to answer in one canceled, a guest’s answer or one that’s over; other mail has no card', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&invites' });
+    try {
+      for (const [subject, where, label] of [
+        ['Canceled: Budget planning', '.invite-label', 'Canceled by the organizer'],
+        ['Accepted: Team lunch', '.invite-label', 'Jane Doe accepted'],
+        ['Invitation: Garden tour', '.invite-note', 'This event is over'],
+      ]) {
+        await row(page, subject).click();
+        await hasTextWithin(card(page).locator(where), label, 3000, subject);
+        assert.equal(await card(page).locator('.invite-answers').count(), 0, subject);
+        assert.ok(await card(page).getByRole('button', { name: 'Open in calendar app' }).isVisible(), subject);
+      }
+      await page.locator('.folder-layer .row').filter({ hasNotText: /Invitation|Canceled|Accepted/ }).first().click();
+      await card(page).waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('one that can’t be sent says why and isn’t shown as answered; in a conversation too', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&invites' });
+    try {
+      await row(page, 'Invitation: Roadmap review').click();
+      await card(page).waitFor();
+      await page.evaluate(() => localStorage.setItem('mock.sendError', 'No outgoing (SMTP) server is set.'));
+      await answer(page, 'Maybe').click();
+      await hasTextWithin(page.locator('.toast'), 'No outgoing (SMTP) server is set.', 3000, 'why');
+      assert.deepEqual(await pressed(page), []);
+      await page.evaluate(() => localStorage.removeItem('mock.sendError'));
+      await answer(page, 'Maybe').click();
+      await hasTextWithin(card(page).locator('.invite-note'), 'You answered maybe', 2000, 'answered');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('unsubscribe', () => {
   // `?newsletters` (src/mock.ts): Example Weekly (one-click and a mailto:, 4 messages, 1 read),
   // the Garden Club (a mailto: only) and Example Deals (its page only, no List-Id).
@@ -5753,18 +5972,47 @@ describe('moving mail to another account (#107)', () => {
     }
   });
 
-  for (const [init, what] of [
-    [() => localStorage.setItem('mock.mailGraph', JSON.stringify(['john.doe@example.com'])), 'the only other account’s'],
-    [() => localStorage.setItem('mock.mailGraph', JSON.stringify(['john@example.org'])), 'its own account’s'],
+  test('Move to…, Copy to…, Tag… and Snooze… from a row’s menu close with a click on that row, as anywhere outside', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const { id } = await openFirst(page, 1);
+      const row = page.locator(`.folder-layer .row[data-id="${id}"]`);
+      for (const [item, picker] of [
+        ['Move to…', '.move-picker'],
+        ['Copy to…', '.move-picker'],
+        ['Tag…', '.tag-menu'],
+        ['Snooze…', '.snooze-menu'],
+      ]) {
+        await row.click({ button: 'right' });
+        await page.locator('.ctx-menu .vm-item', { hasText: item }).click();
+        await page.locator(picker).waitFor();
+        await row.click({ position: { x: 40, y: 10 } });
+        await page.locator(picker).waitFor({ state: 'detached', timeout: 3000 });
+        assert.equal(await row.count(), 1, `${item}: nothing done to it`);
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  // Microsoft Graph takes no mail from another account, but gives it (#178).
+  for (const [address, offered, what] of [
+    ['john.doe@example.com', false, 'isn’t offered when the only other account’s'],
+    ['john@example.org', true, 'is offered when its own account’s'],
   ]) {
-    test(`Copy to… isn’t offered when ${what} mail goes through Microsoft Graph`, async () => {
-      const { page, errors, close } = await open({ threaded: false, init });
+    test(`Copy to… ${what} mail goes through Microsoft Graph`, async () => {
+      const { page, errors, close } = await open({ threaded: false });
       try {
+        await page.evaluate((a) => localStorage.setItem('mock.mailGraph', JSON.stringify([a])), address);
+        await page.reload();
+        await page.locator('.folder-layer .row').first().waitFor();
         await openFirst(page, 1);
         await page.locator('.folder-layer .row').first().click({ button: 'right' });
         await page.locator('.ctx-menu').waitFor();
         const items = (await page.locator('.ctx-menu .vm-item .vm-label').allTextContents()).map((t) => t.trim());
-        assert.ok(items.includes('Move to…') && !items.includes('Copy to…'), items.join(' | '));
+        assert.ok(items.includes('Move to…'), items.join(' | '));
+        assert.equal(items.includes('Copy to…'), offered, items.join(' | '));
         assert.deepEqual(errors, []);
       } finally {
         await close();
@@ -7070,7 +7318,7 @@ describe('google contacts', () => {
       await page.locator('.ct-photo').waitFor();
       assert.match(await page.locator('.ct-photo').getAttribute('src'), /^data:image\//);
       assert.equal(await page.locator('.ct-role').textContent(), 'Head of Design · Studio · “Liv”');
-      assert.equal(await page.locator('.ct-line .ct-kind').first().textContent(), 'Work', 'the address\'s kind');
+      assert.equal(await page.locator('.ct-fact .ct-kind').first().textContent(), 'Work', 'the address\'s kind');
       const more = page.locator('.ct-google-more');
       assert.match(await more.textContent(), /12 Harbor St/);
       assert.match(await more.locator('.ct-field', { hasText: 'Birthday' }).textContent(), /14/);
@@ -7101,8 +7349,554 @@ describe('google contacts', () => {
   });
 });
 
+describe('outlook contacts', () => {
+  /** A Microsoft account of the mock's own, in Settings › its page › Services. */
+  const services = async (page) => (await accountCard(page, 'john@example.net', 'Services')).locator('.gc');
+  const start = () =>
+    open({
+      threaded: false,
+      query: '&shared',
+      init: () => {
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+      },
+    });
+
+  test('connect, their categories as groups, what Outlook has beyond the fields, room for three addresses, disconnect', async () => {
+    const { page, errors, close } = await start();
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      // Not on a shared mailbox's page: its contacts would be the account's.
+      const team = page.locator('.st-nav-acct', { hasText: 'team@example.net' });
+      await team.click();
+      await page.locator('.st-acct .st-tab').first().waitFor();
+      if (await page.locator('.st-acct .st-tab', { hasText: 'Services' }).count()) {
+        await accountCard(page, 'team@example.net', 'Services');
+        assert.equal(await page.locator('.st-acct .gc').count(), 0);
+      }
+      const field = await services(page);
+      await field.getByRole('button', { name: 'Connect…' }).click();
+      // While the browser has the question: what to do when it says an administrator has to approve.
+      await field.getByText('an administrator has to approve this').waitFor();
+      // No client of the user's own is asked for, as Google's needs.
+      await field.locator('.gc-linked').waitFor();
+      assert.equal(await field.locator('.gc-client').count(), 0);
+      assert.match(await field.locator('.gc-linked').textContent(), /3 contacts/);
+      await page.keyboard.press('Escape');
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      // Under the account in the sidebar, by category.
+      const sources = page.locator('.sidebar .ct-source');
+      await sources.filter({ hasText: 'john@example.net' }).waitFor();
+      assert.equal(await sources.filter({ hasText: 'Starred' }).count(), 0, 'Outlook has none');
+      await sources.filter({ hasText: 'Customers' }).click();
+      const row = page.locator('.ct-row');
+      assert.deepEqual(await row.locator('.ct-name').allTextContents().then((l) => l.map((x) => x.trim())), ['Mary Major']);
+      assert.deepEqual(await row.locator('.ct-chip').allTextContents(), ['Customers']);
+      await row.click();
+      assert.equal(await page.locator('.ct-where-text').textContent(), 'Outlook contacts · john@example.net');
+      await page.locator('.ct-photo').waitFor();
+      assert.equal(await page.locator('.ct-role').textContent(), 'Purchasing · Operations');
+      assert.match(await page.locator('.ct-google-more[aria-label="From Outlook"]').textContent(), /4 Sample Rd/);
+      const link = page.locator('.ct-google-link');
+      assert.equal(await link.textContent(), 'Edit more in Outlook ↗');
+      assert.equal(await link.getAttribute('href'), 'https://outlook.office.com/people/', 'no Google account named in it');
+      await editContact(page);
+      // She has two addresses; after a third there's no room, and it says so.
+      await page.getByRole('button', { name: '+ Add an address' }).click();
+      assert.equal(await page.getByRole('button', { name: '+ Add an address' }).count(), 0);
+      await page.getByText('Outlook keeps up to 3 addresses.').waitFor();
+      await page.locator('input[aria-label="Email 3"]').fill('mary.major@example.net');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.locator('.ct-msg', { hasText: 'Saved.' }).waitFor();
+      // A new one made in a category is in it, and no Google group comes with it.
+      await page.locator('[aria-label="New contact"]').click();
+      await fillName(page, 'Jane', 'Doe');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await row.filter({ hasText: 'Jane Doe' }).waitFor();
+      await page.waitForTimeout(300);
+      const groups = await page.evaluate(() => JSON.parse(localStorage.getItem('mock.cards')).find((c) => c.name === 'Jane Doe').groups);
+      assert.deepEqual(groups, ['category/Customers']);
+      // Deleting says where from.
+      await editContact(page);
+      await page.locator('.ct-delete').click();
+      await page.locator('.confirm-backdrop', { hasText: "They're deleted from Outlook (john@example.net) too." }).waitFor();
+      await page.locator('.confirm-backdrop .btn', { hasText: 'Delete' }).click();
+      await row.filter({ hasText: 'Jane Doe' }).waitFor({ state: 'detached' });
+      // Disconnect: they leave the address book.
+      await page.keyboard.press('ControlOrMeta+,');
+      await (await services(page)).getByRole('button', { name: 'Disconnect' }).click();
+      await page.locator('.confirm-backdrop', { hasText: 'nothing changes in Outlook' }).waitFor();
+      await page.locator('.confirm-backdrop .btn', { hasText: 'Disconnect' }).click();
+      await (await services(page)).getByRole('button', { name: 'Connect…' }).waitFor();
+      assert.ok(!(await page.evaluate(() => JSON.parse(localStorage.getItem('mock.cards') ?? '[]'))).some((c) => c.google != null), 'their cards went');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('the accounts in the address book look as in Mail: marker and nickname, in the same order; the rail\'s too', async () => {
+    const { page, errors, close } = await start();
+    try {
+      await page.evaluate(() => {
+        const link = (accountId, kind, googleEmail) => ({ accountId, kind, googleEmail, synced: 1, error: null, count: 0, groups: [] });
+        localStorage.setItem('mock.google', JSON.stringify({ clientId: null, builtIn: true, links: [link(3, 'outlook', 'john@example.net'), link(1, 'google', 'john.doe@example.com')] }));
+      });
+      await page.reload();
+      await page.locator('.folder-layer .row').first().waitFor();
+      await page.keyboard.press('ControlOrMeta+,');
+      const nick = (await accountCard(page, 'john@example.net')).locator('.st-field', { hasText: 'Nickname' }).locator('input').first();
+      await nick.fill('Work');
+      await nick.press('Enter');
+      await page.locator('.st-nav-acct', { hasText: 'Work' }).waitFor();
+      await page.keyboard.press('Escape');
+      const mark = await page.locator('.sidebar .acct-dot[title="Work (john@example.net)"]').first().evaluate((e) => [e.textContent, e.style.background]);
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      const head = page.locator('.sidebar .ct-source.heading');
+      await head.first().waitFor();
+      assert.deepEqual(await head.locator('.ct-source-name').allTextContents(), ['john.doe@example.com', 'Work', 'This computer']);
+      assert.deepEqual(await head.nth(1).locator('.acct-dot').evaluate((e) => [e.textContent, e.style.background]), mark);
+      assert.equal(await head.nth(1).getAttribute('title'), 'Work (john@example.net)');
+      const lefts = await page.evaluate(() => [...document.querySelectorAll('.sidebar .ct-source:not(.nested) .ct-source-name')].map((e) => Math.round(e.getBoundingClientRect().left)));
+      assert.equal(new Set(lefts).size, 1, `the names line up: ${lefts}`);
+      await page.locator('.sidebar [aria-label="Collapse sidebar"]').click();
+      const rail = page.locator('.ct-source-rail.heading').nth(1);
+      assert.match(await rail.getAttribute('aria-label'), /^Work \(john@example\.net\)/);
+      assert.deepEqual(await rail.locator('.acct-dot').evaluate((e) => [e.textContent, e.style.background]), mark);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Sync now in the Settings window: a category added in Outlook shows in the main window\'s address book', async () => {
+    const { page, errors, context, close } = await start();
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      const field = await services(page);
+      await field.getByRole('button', { name: 'Connect…' }).click();
+      await field.locator('.gc-linked').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      await page.locator('.sidebar .ct-source', { hasText: 'Customers' }).waitFor();
+      const other = await context.newPage();
+      other.on('pageerror', (e) => errors.push(e.message));
+      await other.goto(base + '?demo&shared');
+      await other.locator('.sidebar .ct-source').first().waitFor();
+      await other.waitForTimeout(500); // (its own sync on starting)
+      await other.keyboard.press('ControlOrMeta+,');
+      const there = await services(other);
+      await page.evaluate(() => localStorage.setItem('mock.categoryThere', JSON.stringify({ name: 'Jim Doe', category: 'Favorites' })));
+      await there.getByRole('button', { name: 'Sync now' }).click();
+      await page.locator('.sidebar .ct-source', { hasText: 'Favorites' }).waitFor({ timeout: 5000 });
+      assert.deepEqual(await page.locator('.ct-row', { hasText: 'Jim Doe' }).locator('.ct-chip').allTextContents(), ['Favorites']);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('contacts synced from the address book: the refresh button, an account\'s menu, and a mark with the reason when it fails', async () => {
+    const { page, errors, close } = await start();
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      const field = await services(page);
+      await field.getByRole('button', { name: 'Connect…' }).click();
+      await field.locator('.gc-linked').waitFor();
+      await page.locator('.st-acct .st-tab', { hasText: 'Identity' }).click();
+      await page.keyboard.press('Escape');
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      const source = (name) => page.locator('.sidebar .ct-source', { hasText: name });
+      await source('Customers').waitFor();
+      const there = (category) => page.evaluate((category) => localStorage.setItem('mock.categoryThere', JSON.stringify({ name: 'Jim Doe', category })), category);
+      const menu = async (item) => {
+        await source('john@example.net').click({ button: 'right' });
+        await page.locator('.ctx-menu').getByText(item).click();
+      };
+      await there('Favorites');
+      // The refresh button and the status are about the contacts here: mail isn't checked.
+      const checks = () => page.evaluate(() => window.__checks ?? 0);
+      const status = (text) => page.waitForFunction((text) => document.querySelector('.sf-summary')?.getAttribute('title') === text, text, { timeout: 4000 });
+      await status('Contacts up to date');
+      const rowBox = await page.locator('.sf-summary').boundingBox();
+      await page.getByRole('button', { name: 'Sync all contacts' }).click();
+      await status('Updating…');
+      await source('Favorites').waitFor({ timeout: 4000 });
+      await status('Contacts up to date');
+      assert.deepEqual(await page.locator('.sf-summary').boundingBox(), rowBox);
+      assert.equal(await checks(), 0, 'mail left alone');
+      await there('Friends');
+      await menu('Sync now');
+      await source('Friends').waitFor({ timeout: 4000 });
+      await page.locator('.toast', { hasText: 'john@example.net: contacts are up to date.' }).waitFor();
+      // A sync that fails: said, and marked on the account until one works; the name stays put.
+      const name = source('john@example.net').locator('.ct-source-name');
+      const box = await name.boundingBox();
+      await page.evaluate(() => localStorage.setItem('mock.contactsError', JSON.stringify({ accountId: 3, error: 'Outlook needs you to connect again.' })));
+      await menu('Sync now');
+      const why = 'Contacts didn’t sync: Outlook needs you to connect again.';
+      const mark = source('john@example.net').locator('.acct-flag-warn');
+      await mark.waitFor();
+      assert.equal(await mark.getAttribute('title'), why);
+      assert.deepEqual(await name.boundingBox(), box);
+      await page.locator('.toast.error, .toast', { hasText: 'contacts didn’t sync' }).waitFor();
+      await status('1 account needs attention');
+      await page.locator('.sf-summary').click();
+      const popover = page.locator('.sync-popover');
+      assert.deepEqual(await popover.locator('.sp-error').allTextContents(), ['Outlook needs you to connect again.']);
+      await popover.getByRole('button', { name: 'Fix…' }).click();
+      await page.locator('.st-acct .st-tab.on', { hasText: 'Services' }).waitFor();
+      await page.locator('.st-acct .st-tab', { hasText: 'Identity' }).click();
+      await page.keyboard.press('Escape');
+      await popover.waitFor({ state: 'detached' });
+      // Its settings: where to connect again.
+      await menu('Contacts settings…');
+      await page.locator('.st-acct .st-tab.on', { hasText: 'Services' }).waitFor();
+      await page.locator('.st-acct .gc').getByRole('button', { name: 'Connect again…' }).waitFor();
+      await page.keyboard.press('Escape');
+      // (F5 does nothing while the button's check is still going.)
+      await page.waitForFunction(() => document.querySelector('.sf-check:not(.spinning)'));
+      // On the rail: on the account's marker, and in its tooltip.
+      await page.locator('.sidebar [aria-label="Collapse sidebar"]').click();
+      const rail = page.locator('.ct-source-rail.heading').first();
+      await rail.locator('.ct-rail-warn').waitFor();
+      assert.ok((await rail.getAttribute('title')).endsWith(why));
+      await page.evaluate(() => localStorage.removeItem('mock.contactsError'));
+      await page.keyboard.press('F5');
+      await rail.locator('.ct-rail-warn').waitFor({ state: 'detached', timeout: 4000 });
+      assert.equal(await checks(), 0, 'nor by F5');
+      // Back in Mail: about mail, and only mail is checked.
+      await page.locator('.rail [aria-label="Mail"]').click();
+      await status('All accounts up to date');
+      await there('Neighbors');
+      await page.keyboard.press('F5');
+      await page.waitForFunction(() => window.__checks === 1, null, { timeout: 4000 });
+      await status('Updating…');
+      await status('All accounts up to date');
+      assert.ok(await page.evaluate(() => localStorage.getItem('mock.categoryThere')), 'contacts left alone');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact edited in Outlook while it\'s open here: shown after a sync, and what is being typed stays', async () => {
+    const { page, errors, close } = await start();
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      const field = await services(page);
+      await field.getByRole('button', { name: 'Connect…' }).click();
+      await field.locator('.gc-linked').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      await page.locator('.ct-row', { hasText: 'Jim Doe' }).click();
+      const company = page.getByLabel('Company');
+      const save = page.locator('.ct-actions .btn.primary');
+      const syncWith = async (edit) => {
+        await page.evaluate((edit) => localStorage.setItem('mock.contactThere', JSON.stringify({ name: 'Jim Doe', ...edit })), edit);
+        await page.locator('.sidebar .ct-source', { hasText: 'john@example.net' }).click({ button: 'right' });
+        await page.locator('.ctx-menu').getByText('Sync now').click();
+      };
+      const value = (sel, v) => page.waitForFunction(([sel, v]) => document.querySelector(sel)?.value === v, [sel, v], { timeout: 4000 });
+      // The card, then its form.
+      await syncWith({ set: { notes: 'Prefers phone calls' } });
+      await page.locator('.ct-notes-text', { hasText: 'Prefers phone calls' }).waitFor({ timeout: 4000 });
+      await editContact(page);
+      await syncWith({ set: { notes: 'Prefers mornings' }, title: 'Buyer' });
+      await value('.ct-notes', 'Prefers mornings');
+      await page.locator('.ct-role', { hasText: 'Buyer' }).waitFor({ timeout: 4000 });
+      assert.ok(await save.isDisabled(), 'nothing to save');
+      // Something typed and not saved: kept, with the rest as it is there now.
+      await company.fill('Example Tools');
+      await syncWith({ set: { notes: 'Prefers afternoons' } });
+      await value('.ct-notes', 'Prefers afternoons');
+      assert.equal(await company.inputValue(), 'Example Tools');
+      await save.click();
+      await page.locator('.ct-msg', { hasText: 'Saved' }).waitFor();
+      assert.equal(await page.locator('.ct-notes-text').textContent(), 'Prefers afternoons');
+      assert.equal(await page.locator('.ct-company').textContent(), 'Example Tools');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('refused (an organization that needs an administrator): says so on the account, and nothing is linked', async () => {
+    const { page, errors, close } = await start();
+    try {
+      await page.evaluate(() => localStorage.setItem('mock.outlookRefused', '1'));
+      await page.keyboard.press('ControlOrMeta+,');
+      const field = await services(page);
+      await field.getByRole('button', { name: 'Connect…' }).click();
+      const said = field.locator('.st-status.error');
+      await said.waitFor();
+      assert.match(await said.textContent(), /administrator to approve.*Your mail isn't affected/);
+      assert.equal(await field.locator('.gc-linked').count(), 0);
+      await field.getByRole('button', { name: 'Connect…' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('company directory', () => {
+  const start = async (keep = {}) => {
+    const opened = await open({
+      threaded: false,
+      query: '&shared',
+      init: () => {
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+      },
+    });
+    await opened.page.evaluate((keep) => Object.entries(keep).forEach(([k, v]) => localStorage.setItem(k, v)), keep);
+    return opened;
+  };
+  const field = async (page) => (await accountCard(page, 'john@example.net', 'Services')).locator('.gc-directory');
+
+  test('turned on for a work account: a coworker found in the address book, written to, added to the contacts; turned off, it goes', async () => {
+    const { page, errors, close } = await start();
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      // Only a work account has one.
+      await accountCard(page, 'john.doe@example.com', 'Services');
+      assert.equal(await page.locator('.gc-directory').count(), 0);
+      let f = await field(page);
+      await f.getByRole('button', { name: 'Turn on…' }).click();
+      await f.getByText('an administrator has to approve this').waitFor();
+      await f.getByRole('button', { name: 'Turn off' }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.click('[aria-label="Address book"]');
+      const source = page.locator('.ct-source', { hasText: 'Directory' });
+      await source.click();
+      await page.getByText('Type a name to find someone in your company’s directory.').waitFor();
+      const box = page.locator('.ct-search');
+      assert.equal(await box.getAttribute('placeholder'), 'Search the company directory…');
+      const names = page.locator('.ct-row .ct-name');
+      await box.fill('jan');
+      await names.nth(2).waitFor();
+      assert.deepEqual((await names.allTextContents()).map((n) => n.trim()), ['Jane Doe', 'Janet Roe', 'Janet Sample']);
+      await names.filter({ hasText: 'Janet Roe' }).click();
+      await hasText(page.locator('.ct-full-name'), 'Janet Roe');
+      await hasText(page.locator('.ct-where-text'), 'Company directory · john@example.net');
+      assert.equal(await page.getByRole('button', { name: 'Edit', exact: true }).count(), 0, 'not a contact: nothing to change');
+      assert.ok(await page.getByRole('button', { name: 'New message', exact: true }).isEnabled());
+      // Added: the form filled in, and the search as it was when that's canceled.
+      await page.getByRole('button', { name: 'Add to contacts' }).click();
+      assert.equal(await page.locator('.ct-last').inputValue(), 'Roe');
+      assert.equal(await page.locator('input[aria-label="Email 1"]').inputValue(), 'janet.roe@example.net');
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await hasText(page.locator('.ct-full-name'), 'Janet Roe');
+      await page.getByRole('button', { name: 'Add to contacts' }).click();
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.locator('.ct-msg', { hasText: 'Saved.' }).waitFor();
+      const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('mock.cards')).find((c) => c.emails[0] === 'janet.roe@example.net'));
+      assert.deepEqual([kept.first, kept.last, kept.emailLabels], ['Janet', 'Roe', ['work']]);
+      // Found again, she's a contact already.
+      await names.filter({ hasText: 'Janet Roe' }).click();
+      await page.getByRole('button', { name: 'Show contact' }).click();
+      await page.getByRole('button', { name: 'Edit', exact: true }).waitFor();
+      assert.equal(await page.locator('.ct-source[aria-current="true"]').getAttribute('title'), 'All contacts');
+      await hasText(page.locator('.ct-full-name'), 'Janet Roe');
+      // No one by that name; and a search that fails says why.
+      await source.click();
+      await box.fill('zzz');
+      await page.getByText('No one matches.').waitFor();
+      await page.evaluate(() => localStorage.setItem('mock.directoryError', 'Offline.'));
+      await box.fill('jane');
+      await page.getByText('The directory couldn’t be searched. Offline.').waitFor();
+      await page.keyboard.press('ControlOrMeta+,');
+      f = await field(page);
+      await f.getByRole('button', { name: 'Turn off' }).click();
+      await f.getByRole('button', { name: 'Turn on…' }).waitFor();
+      await source.waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('refused: says so on the account, and it stays off', async () => {
+    const { page, errors, close } = await start({ 'mock.directoryRefused': '1' });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      const f = await field(page);
+      await f.getByRole('button', { name: 'Turn on…' }).click();
+      await f.locator('.st-status.error').waitFor();
+      assert.match(await f.locator('.st-status.error').textContent(), /administrator to approve.*aren't affected/);
+      await f.getByRole('button', { name: 'Turn on…' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('an account\'s services: each under its own name, apart from the others', async () => {
+    const { page, errors, close } = await start();
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      await (await field(page)).waitFor();
+      const rows = await page.locator('.st-services > .st-field').evaluateAll((all) =>
+        all.map((r) => {
+          const [name, value] = [...r.children].map((c) => c.getBoundingClientRect());
+          const box = r.getBoundingClientRect();
+          return { gap: value.top - name.bottom, aligned: Math.abs(value.left - name.left) < 1, after: box.bottom - value.bottom };
+        }),
+      );
+      assert.equal(rows.length, 3);
+      for (const r of rows) assert.ok(r.aligned && r.gap >= 0 && r.gap < r.after, JSON.stringify(rows));
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('addressing mail: coworkers after the people from your mail, only from the work account', async () => {
+    const { page, errors, context, close } = await start({ 'mock.directory': '[3]' });
+    try {
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('c');
+      const w = await popup;
+      w.on('pageerror', (e) => errors.push(e.message));
+      // (The made-up work account is only there when asked for.)
+      await w.waitForSelector('input[aria-label="To"]');
+      await w.goto(`${w.url()}&shared`);
+      const to = w.locator('input[aria-label="To"]');
+      await to.waitFor();
+      const from = async (email) => {
+        await w.locator('.cmp-select').click();
+        await w.getByRole('option', { name: email }).first().click();
+      };
+      const coworkers = w.locator('.addr-sugg-row', { has: w.locator('.sugg-directory') });
+      await from('john.doe@example.com');
+      await to.pressSequentially('jan');
+      await w.waitForTimeout(600);
+      assert.equal(await coworkers.count(), 0, 'what is typed for another account is not asked there');
+      await to.fill('');
+      await from('john@example.net');
+      await to.pressSequentially('jan');
+      await coworkers.filter({ hasText: 'janet.sample@example.net' }).waitFor();
+      const rows = await w.locator('.addr-sugg-row').evaluateAll((all) => all.map((r) => !!r.querySelector('.sugg-directory')));
+      assert.deepEqual(rows, [...rows].sort(), 'after the people from your mail');
+      // Typing on: those still matching stay while it's asked again.
+      await to.press('e');
+      await to.press('t');
+      await w.waitForTimeout(100);
+      assert.equal(await coworkers.count(), 2);
+      await w.waitForTimeout(400);
+      await coworkers.filter({ hasText: 'Janet Roe' }).click();
+      assert.match(await w.locator('.addr-chip').textContent(), /Janet Roe.*janet\.roe@example\.net/);
+      // Not suggested again once it's there.
+      await to.pressSequentially('janet');
+      await coworkers.filter({ hasText: 'janet.sample@example.net' }).waitFor();
+      assert.equal(await coworkers.count(), 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('groups of contacts kept on this computer', () => {
+  test('starred, and in groups made, renamed and deleted here; shown on the rows and in the sidebar', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.evaluate(() => {
+        const card = (id, name) => ({ id, name, emails: [`${name.toLowerCase().replace(' ', '.')}@example.com`], phones: [], company: '', notes: '' });
+        localStorage.setItem('mock.cards', JSON.stringify([card(1, 'Jane Doe'), card(2, 'Jim Doe'), card(3, 'Mary Major')]));
+      });
+      await page.reload();
+      await page.waitForSelector('.row');
+      await page.click('[aria-label="Address book"]');
+      const row = (name) => page.locator('.ct-row', { hasText: name });
+      await row('Jane Doe').click();
+      assert.equal(await page.locator('.ct-source').count(), 0, 'nothing to choose between: the list is in the sidebar');
+      const source = (name) => page.locator('.ct-source', { hasText: name });
+      const count = async (name) => (await source(name).locator('.ct-source-count').textContent()).trim();
+      const star = page.locator('.ct-star');
+      // A star: the sources show, and stay when it's taken off again.
+      await star.click();
+      await source('Starred').waitFor();
+      await row('Jane Doe').locator('.ct-chip.star').waitFor();
+      assert.equal(await star.getAttribute('aria-pressed'), 'true');
+      await star.click();
+      await page.locator('.ct-star[aria-pressed="false"]').waitFor();
+      assert.equal(await count('Starred'), '0');
+      await star.click();
+      await page.locator('.ct-star[aria-pressed="true"]').waitFor();
+      // A group made from the contact's card: they're in it.
+      const pickGroup = async (name) => {
+        await page.locator('.ct-card-actions [aria-label="Groups"]').click();
+        await page.locator('.ctx-menu, .context-menu, [role="menu"]').getByText(name, { exact: true }).click();
+      };
+      const name = async (text, ok) => {
+        await page.locator('.prompt input').fill(text);
+        await page.locator('.prompt button', { hasText: ok }).click();
+      };
+      await pickGroup('New group…');
+      await name('Club', 'Create');
+      await row('Jane Doe').locator('.ct-chip', { hasText: 'Club' }).waitFor();
+      await row('Jim Doe').click();
+      await pickGroup('Club');
+      await row('Jim Doe').locator('.ct-chip', { hasText: 'Club' }).waitFor();
+      assert.equal(await count('Club'), '2');
+      // Its contacts only; a new one made there is in it, and saving one leaves its groups.
+      await source('Club').click();
+      assert.equal(await page.locator('.ct-row').count(), 2);
+      await page.locator('[aria-label="New contact"]').click();
+      await fillName(page, 'Joan', 'Roe');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await row('Joan Roe').locator('.ct-chip', { hasText: 'Club' }).waitFor();
+      // Out of it again.
+      await pickGroup('Club');
+      await row('Joan Roe').waitFor({ state: 'detached' });
+      // Renamed (not to another's name), and deleted: its contacts stay.
+      await source('This computer').click({ button: 'right' });
+      await page.getByText('New group…', { exact: true }).click();
+      await name('club', 'Create');
+      await page.locator('.prompt .form-error', { hasText: "There's already a group named club." }).waitFor();
+      await page.locator('.prompt button', { hasText: 'Cancel' }).click();
+      await source('Club').click({ button: 'right' });
+      await page.getByText('Rename…', { exact: true }).click();
+      await name('Band', 'Rename');
+      await row('Jim Doe').locator('.ct-chip', { hasText: 'Band' }).waitFor();
+      await source('Band').click({ button: 'right' });
+      await page.getByText('Delete group…', { exact: true }).click();
+      await page.locator('.confirm-backdrop', { hasText: 'Delete the group Band? Its 2 contacts stay in the address book.' }).waitFor();
+      await page.locator('.confirm-backdrop .btn', { hasText: 'Delete' }).click();
+      await source('Band').waitFor({ state: 'detached' });
+      await page.waitForFunction(() => document.querySelectorAll('.ct-row').length === 4);
+      assert.equal(await page.locator('.ct-source[aria-current="true"]').getAttribute('title'), 'All contacts');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact synced with an account has no star or groups to change here', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.evaluate(() => {
+        localStorage.setItem('mock.google', JSON.stringify({ clientId: null, builtIn: true, links: [{ accountId: 1, kind: 'google', googleEmail: 'john.doe@example.com', synced: 1, error: null, count: 1, groups: [] }] }));
+        localStorage.setItem('mock.cards', JSON.stringify([{ id: 1, name: 'Jane Doe', emails: ['jane.doe@example.com'], phones: [], company: '', notes: '', google: 1, groups: [] }, { id: 2, name: 'Jim Doe', emails: [], phones: [], company: '', notes: '', groups: [] }]));
+      });
+      await page.reload();
+      await page.waitForSelector('.row');
+      await page.click('[aria-label="Address book"]');
+      await page.locator('.ct-row', { hasText: 'Jim Doe' }).click();
+      await page.locator('.ct-star').waitFor();
+      await page.locator('.ct-row', { hasText: 'Jane Doe' }).click();
+      await page.locator('.ct-star').waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('contact groups', () => {
-  test('a new contact: without the last one\'s photo, in the group being looked at, and in My Contacts once Google has it', async () => {
+  test('a new contact: without the last one\'s photo, in the group being looked at, and in its account\'s', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {
       const g = (r) => `contactGroups/${r}`;
@@ -7126,7 +7920,7 @@ describe('contact groups', () => {
       await page.locator('.ct-photo').waitFor();
       // A new one: no photo of hers.
       await page.locator('[aria-label="New contact"]').click();
-      await page.locator('input[aria-label="Name"]').fill('Aaaaa');
+      await page.locator('.ct-first').fill('Aaaaa');
       await page.waitForTimeout(100);
       assert.equal(await page.locator('.ct-photo').count(), 0, 'not the last contact\'s photo');
       // Saved while looking at Familie: in it, at once.
@@ -7135,9 +7929,11 @@ describe('contact groups', () => {
       await row.waitFor({ timeout: 1000 });
       assert.deepEqual(await row.locator('.ct-chip').allTextContents(), ['Familie']);
       assert.equal(await page.locator('.ct-photo').count(), 0);
-      // Sent: Google puts it in My Contacts too, and the list knows without another change.
-      await page.locator('.sidebar .ct-source', { hasText: 'My Contacts' }).click();
-      await page.locator('.ct-row', { hasText: 'Aaaaa' }).waitFor({ timeout: 5000 });
+      // Sent: Google puts it in My Contacts too, which isn't shown: the account is everyone.
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('mock.cards')).find((c) => c.name === 'Aaaaa').groups.includes('contactGroups/myContacts'), null, { timeout: 5000 });
+      await page.locator('.sidebar .ct-source', { hasText: 'me@gmail.com' }).click();
+      await row.waitFor();
+      assert.deepEqual(await row.locator('.ct-chip').allTextContents(), ['Familie']);
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -7161,6 +7957,47 @@ describe('contact groups', () => {
       assert.equal(await head.locator('.group-label').innerText(), 'TODAY');
       assert.equal((await first.boundingBox()).y, top);
       await page.evaluate(() => localStorage.removeItem('mock.groupsDelay'));
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('address book: names listed "First Last" or "Last, First", sorted by it, and kept for next time', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.evaluate(() => {
+        const card = (id, name, more) => ({ id, name, emails: [`c${id}@example.com`], phones: [], company: '', notes: '', ...more });
+        localStorage.setItem('mock.cards', JSON.stringify([card(1, 'Ann Roe'), card(2, 'Jane van der Doe', { google: 1, first: 'Jane', last: 'van der Doe' }), card(3, 'Zoe Doe'), card(4, 'Example Tools', { google: 1, first: 'Example Tools', last: '' })]));
+        localStorage.setItem('mock.google', JSON.stringify({ clientId: 'x.apps.googleusercontent.com', links: [{ accountId: 1, googleEmail: 'john.doe@example.com', synced: 1, error: null, count: 0, groups: [] }] }));
+      });
+      await page.reload();
+      await page.locator('.folder-layer .row').first().waitFor();
+      const names = async () => (await page.locator('.ct-name').allTextContents()).map((n) => n.trim());
+      const openBook = async () => {
+        await page.locator('.sidebar [aria-label="Address book"]').click();
+        await page.locator('.ct-row').first().waitFor();
+      };
+      const options = page.getByRole('button', { name: 'View options: how names are shown and sorted' });
+      await openBook();
+      assert.deepEqual(await names(), ['Ann Roe', 'Example Tools', 'Jane van der Doe', 'Zoe Doe']);
+      await options.click();
+      const menu = page.locator('.ctx-menu');
+      const [b, m] = [await options.boundingBox(), await menu.boundingBox()];
+      assert.ok(m.y >= b.y + b.height && m.y < b.y + b.height + 12, 'under its button');
+      await menu.getByText('Last, First').click();
+      assert.deepEqual(await names(), ['Doe, Zoe', 'Example Tools', 'Roe, Ann', 'van der Doe, Jane']);
+      // Found as it's shown too; the card has the name as written.
+      await page.locator('.ct-search').fill('roe, a');
+      await page.locator('.ct-row').click();
+      assert.equal(await nameIn(page), 'Ann Roe');
+      await page.reload();
+      await page.locator('.ct-row').first().waitFor();
+      assert.equal((await names())[0], 'Doe, Zoe');
+      // By the keyboard, and back.
+      await options.press('Enter');
+      await menu.getByText('First Last').click();
+      assert.equal((await names())[0], 'Ann Roe');
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -7242,13 +8079,13 @@ describe('contact groups', () => {
       await page.waitForTimeout(250); // (the columns slide)
       assert.equal(Math.round((await page.locator('.pane-list').boundingBox()).width), 0, 'the list pane folded away');
       await side.locator('.ct-row', { hasText: 'Jim Doe' }).click();
-      await page.locator('.ct-detail .ct-big').waitFor();
-      assert.equal(await page.locator('.ct-detail .ct-big').inputValue(), 'Jim Doe');
+      await page.locator('.ct-full-name').waitFor();
+      assert.equal(await nameIn(page), 'Jim Doe');
       await side.locator('.ct-search').fill('jane');
       assert.deepEqual(await side.locator('.ct-row .ct-name').allTextContents(), ['Jane Doe']);
       await side.locator('[aria-label="New contact"]').click();
-      await page.locator('.ct-detail .ct-big').waitFor();
-      assert.equal(await page.locator('.ct-detail .ct-big').inputValue(), '');
+      await page.locator('.ct-detail .ct-first').waitFor();
+      assert.equal(await nameIn(page), '');
       // With the sidebar as a rail: the list in its own column again, and nothing on the rail.
       await page.locator('.sidebar [aria-label="Collapse sidebar"]').click();
       await page.locator('.contacts-list-layer .ct-row').first().waitFor();
@@ -7300,7 +8137,9 @@ describe('contact groups', () => {
       assert.equal(await page.locator('.ct-list .ct-sources').count(), 0, 'not twice');
       const rows = async () => (await page.locator('.ct-row .ct-name').allTextContents()).map((t) => t.replace(/G$/, '').trim());
       const source = (name) => sources.locator('.ct-source', { hasText: name });
-      // Everyone, each with their groups (Starred first; My Contacts not shown).
+      // (Not Google's My Contacts: it's everyone in the account, whose row is there.)
+      assert.deepEqual((await sources.locator('.ct-source-name').allTextContents()).map((n) => n.trim()), ['All contacts', 'me@gmail.com', 'Starred', 'Familie', 'Kolleger', 'This computer']);
+      // Everyone, each with their groups (Starred first).
       await page.locator('.ct-row', { hasText: 'Olivia Hart' }).waitFor();
       assert.deepEqual(await rows(), ['Emma Lindqvist', 'Local Person', 'Noah Becker', 'Olivia Hart']);
       assert.match(await source('All contacts').textContent(), /4$/);
@@ -7320,7 +8159,7 @@ describe('contact groups', () => {
       await source('Kolleger').click();
       await page.locator('[aria-label="New contact"]').click();
       assert.match(await page.locator('.sel.ct-save-in .sel-text').textContent(), /^Google Contacts/);
-      await page.keyboard.press('Escape');
+      await page.locator('.sidebar [aria-label="Mail"]').click();
       // Kept for next time.
       await page.reload();
       await openContacts();
@@ -7733,7 +8572,7 @@ describe('language', () => {
       assert.equal((await page.locator('.sidebar-title').textContent()).trim(), 'Kontakter');
       await page.locator('.ct-list input[placeholder="Søg i navne, adresser, firmaer…"]').waitFor();
       await page.locator('.ct-list [aria-label="Ny kontakt"]').click();
-      await page.locator('.ct-detail input[aria-label="Navn"]').waitFor();
+      await page.locator('.ct-detail input[aria-label="Fornavn"]').waitFor();
       await page.locator('.ct-detail .ct-field', { hasText: 'Firma' }).waitFor();
       await page.getByRole('button', { name: '+ Tilføj et telefonnummer' }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Gem', exact: true }).count(), 1);
@@ -7862,6 +8701,13 @@ describe('notifications of each account', () => {
       await page.keyboard.press('Escape');
       await team.locator('.acct-muted').waitFor({ state: 'detached' });
       assert.ok((await grays(team)).every((g) => !g));
+      // Nor is it in Mail's count, seen from the address book.
+      const others = await page.locator('.sidebar .account').evaluateAll((l) =>
+        l.filter((a) => !a.textContent.includes('team@example.net')).reduce((n, a) => n + [...a.querySelectorAll('button.folder')].filter((f) => f.textContent.startsWith('Inbox')).reduce((m, f) => m + Number(f.querySelector('.badge')?.textContent.replace(/\D/g, '') || 0), 0), 0),
+      );
+      await page.locator('.sidebar-top-btns [aria-label="Address book"]').click();
+      await page.waitForFunction(() => document.querySelector('.sidebar-top-btns [aria-label="Mail"]').hasAttribute('aria-description'));
+      assert.equal(await page.locator('.sidebar-top-btns [aria-label="Mail"]').getAttribute('aria-description'), `${others} unread in your Inboxes`);
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -8011,6 +8857,238 @@ describe('updates', () => {
   });
 });
 
+describe('printing', () => {
+  /** window.print() noted, as there's no dialog here. */
+  const noted = () => {
+    window.printed = 0;
+    window.print = () => window.printed++;
+  };
+  const printed = (w) => w.waitForFunction(() => window.printed > 0, null, { timeout: 15000 });
+
+  test('Print… on a message: a window with it alone, the print dialog once it is in; Esc closes it', async () => {
+    const { page, errors, context, close } = await open({ threaded: false, init: noted });
+    try {
+      const first = page.locator('.folder-layer .row').first();
+      const subject = (await first.locator('.row-subject').textContent()).trim();
+      await first.click({ button: 'right' });
+      const popup = context.waitForEvent('page');
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Print…' }).click();
+      const w = await popup;
+      w.on('pageerror', (e) => errors.push(e.message));
+      await printed(w);
+      assert.equal(await w.locator('.print-msg').count(), 1);
+      assert.equal((await w.locator('.print-subject').textContent()).trim(), subject);
+      assert.equal(await w.title(), subject, 'what a PDF is named');
+      assert.match(await w.locator('.print-from').textContent(), /@/);
+      // The button and Ctrl/⌘+P ask again.
+      await w.getByRole('button', { name: 'Print…' }).click();
+      await w.keyboard.press('ControlOrMeta+p');
+      assert.equal(await w.evaluate(() => window.printed), 3);
+      // On paper: no bar, all of it, not the window's first screenful.
+      await w.emulateMedia({ media: 'print' });
+      assert.equal(await w.locator('.print-bar').isVisible(), false);
+      assert.equal(await w.locator('.print-sheet').evaluate((e) => getComputedStyle(e).overflow), 'visible');
+      await w.emulateMedia({ media: 'screen' });
+      await Promise.all([w.waitForEvent('close'), w.keyboard.press('Escape').catch(() => {})]);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Ctrl/⌘+P on a conversation prints all of it, oldest first, without what each message quotes', async () => {
+    const { page, errors, context, close } = await open({ threaded: true, init: noted, query: '&chat' });
+    try {
+      await page.locator('.folder-layer .row', { hasText: 'Saturday' }).first().click();
+      await page.locator('.conv-view').waitFor();
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('ControlOrMeta+p');
+      const w = await popup;
+      w.on('pageerror', (e) => errors.push(e.message));
+      await printed(w);
+      assert.ok((await w.locator('.print-msg').count()) > 2, 'the whole conversation');
+      assert.equal(await page.evaluate(() => window.printed), 0, 'the main window isn’t printed');
+      const dates = await w.locator('.print-date').allTextContents();
+      const times = dates.map((d) => Date.parse(d.replace(/ at /, ' ')));
+      if (times.every((x) => !Number.isNaN(x))) assert.deepEqual(times, [...times].sort((a, b) => a - b), 'oldest first');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  /** The conversation `subject` as a chat (its switch turned), printed: its window. */
+  const printedChat = async (page, context, errors, subject, first = async () => {}) => {
+    await page.locator('.folder-layer .row', { hasText: subject }).first().click();
+    await page.locator('.conv-head .chat-switch').click();
+    await page.locator('.chat-row').first().waitFor();
+    await first();
+    const popup = context.waitForEvent('page');
+    await page.keyboard.press('ControlOrMeta+p');
+    const w = await popup;
+    w.on('pageerror', (e) => errors.push(e.message));
+    await printed(w);
+    return w;
+  };
+  /** What each message in a chat's printout says. */
+  const said = async (w) => (await w.locator('.print-said').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').trim());
+
+  test('a chat prints as a transcript: its own name, days, who, when and what they wrote; as mail with Chat off', async () => {
+    const { page, errors, context, close } = await open({ threaded: true, init: noted, query: '&chat' });
+    try {
+      const w = await printedChat(page, context, errors, 'Saturday', async () => {
+        await page.locator('.chat-rename').click();
+        await page.fill('.modal.prompt input', 'Farmers market');
+        await page.keyboard.press('Enter');
+        await page.locator('.conv-head', { hasText: 'Farmers market' }).waitFor();
+        await page.locator('.modal').waitFor({ state: 'detached' });
+      });
+      assert.equal(await w.locator('.print-subject').innerText(), 'Farmers market');
+      assert.equal(await w.title(), 'Farmers market', 'what a PDF is named');
+      assert.equal(await w.locator('.print-people').innerText(), 'Subject: Saturday · Jane Doe, John Doe');
+      assert.equal(await w.locator('.print-msg').count(), 0, 'no mail headers');
+      const days = await w.locator('.print-day h2').allInnerTexts();
+      assert.ok(days.length >= 2 && days.every((d) => /\d{4}/.test(d)), `written out: ${days}`);
+      const all = await said(w);
+      assert.equal(all.length, 7, 'its reactions aren’t messages of their own');
+      assert.match(all[0], /^Jane Doe \d+:\d\d( [AP]M)? Hi John, Are you still up for the farmers market on Saturday\? It’s the apple festival this weekend\.$/);
+      assert.match(all[1], /^John Doe \S+( [AP]M)? Absolutely! What time were you thinking\?$/, 'nothing it quotes');
+      assert.match(all[4], /This is the one: 📎 sourdough\.jpg \(180 KB\)$/);
+      assert.match(all[5], /one’s for us 😄 ❤️ Jane Doe$/);
+      assert.match(all[6], /👍 John Doe$/);
+      await w.close();
+      // The mail itself, with its addresses: the switch off.
+      await page.locator('.conv-head .chat-switch').click();
+      await page.locator('.card-slot').first().waitFor();
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('ControlOrMeta+p');
+      const mail = await popup;
+      await printed(mail);
+      assert.ok((await mail.locator('.print-msg').count()) > 2);
+      assert.equal(await mail.locator('.print-said').count(), 0);
+      assert.equal((await mail.locator('.print-subject').innerText()).trim(), 'Saturday');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a chat’s printout: an edited message’s newest text, formatting and pictures', async () => {
+    const { page, errors, context, close } = await open({ threaded: true, init: noted, query: '&chat' });
+    try {
+      const w = await printedChat(page, context, errors, 'Hike on Sunday?');
+      const all = await said(w);
+      const edited = all.filter((x) => /start early/.test(x));
+      assert.equal(edited.length, 1, 'once');
+      assert.match(edited[0], /· edited Oh, and can we start early\? I need to be back by 3\.$/);
+      assert.equal(await w.locator('.print-said strong').first().innerText(), 'snacks');
+      assert.ok(await w.locator('.print-said img').first().evaluate((i) => i.complete && i.naturalWidth > 0), 'in before it prints');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a newsletter in a chat prints with its layout, under who sent it', async () => {
+    const { page, errors, context, close } = await open({ threaded: true, init: noted, query: '&chat' });
+    try {
+      const w = await printedChat(page, context, errors, 'Morning Brief');
+      assert.ok((await w.locator('.print-said .print-body').count()) >= 1);
+      assert.ok(await w.locator('.print-said .print-body').first().evaluate((h) => !!h.shadowRoot.querySelector('table')));
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a message’s blocked pictures stay blocked in print, and it says so', async () => {
+    const { page, errors, context, close } = await open({ threaded: false, init: noted });
+    try {
+      const asked = [];
+      context.on('request', (r) => /^https?:/.test(r.url()) && !r.url().startsWith(base) && asked.push(r.url()));
+      const rows = page.locator('.folder-layer .row');
+      let k = 0;
+      for (; k < 30; k++) {
+        await rows.nth(k).click();
+        await page.waitForTimeout(200);
+        if (await page.locator('.reader').getByRole('button', { name: 'Load images' }).count()) break;
+      }
+      asked.length = 0;
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('ControlOrMeta+p');
+      const w = await popup;
+      await printed(w);
+      await w.locator('.print-note', { hasText: 'aren’t printed' }).waitFor();
+      assert.deepEqual(asked, [], 'none asked for');
+      // Any a message still names (the preview's mail has them taken out) the page itself refuses.
+      const refused = await w.locator('.print-body').evaluate(
+        (h) =>
+          new Promise((ok) => {
+            document.addEventListener('securitypolicyviolation', (e) => ok(e.effectiveDirective), { once: true });
+            setTimeout(() => ok(null), 3000);
+            const box = document.createElement('div');
+            box.style.backgroundImage = 'url(https://pictures.example.com/a.png)';
+            box.textContent = 'x';
+            h.shadowRoot.append(box);
+          }),
+      );
+      assert.equal(refused, 'img-src');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Ctrl+P is shown in a row’s menu beside what it prints: the message, or the conversation', async () => {
+    for (const threaded of [false, true]) {
+      const { page, errors, close } = await open({ threaded });
+      try {
+        const rows = page.locator('.folder-layer .row');
+        const row = threaded ? rows.filter({ has: page.locator('.thread-count') }).first() : rows.first();
+        await row.click({ button: 'right' });
+        await page.locator('.ctx-menu').waitFor();
+        const print = await page
+          .locator('.ctx-menu .vm-item', { hasText: 'Print' })
+          .evaluateAll((all) => all.map((e) => [e.querySelector('.vm-label').textContent, e.querySelector('kbd')?.textContent ?? null]));
+        const key = print.at(-1)[1];
+        assert.match(key ?? '', /^(Ctrl\+|⌘)P$/);
+        assert.deepEqual(print, threaded ? [['Print…', null], ['Print conversation…', key]] : [['Print…', key]]);
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    }
+  });
+
+  test('Print… in the ⋯ menu of a message in a conversation: that message alone', async () => {
+    const { page, errors, context, close } = await open({ threaded: true, init: noted });
+    try {
+      const rows = page.locator('.folder-layer .row');
+      const more = page.locator('.card-msg .card-acts [aria-label="More actions"]');
+      let k = 0;
+      for (; k < 30; k++) {
+        await rows.nth(k).click();
+        await page.waitForTimeout(250);
+        if ((await page.locator('.conv-cards > *').count()) > 1 && (await more.count())) break;
+      }
+      assert.ok(k < 30, 'a conversation of several messages');
+      const from = (await page.locator('.card-msg .reader-from-addr').last().textContent()).replace(/[<>]/g, '').trim();
+      await more.last().click({ force: true });
+      const popup = context.waitForEvent('page');
+      await page.locator('.card-menu .vm-item', { hasText: 'Print…' }).click();
+      await page.locator('.card-menu').waitFor({ state: 'detached' });
+      const w = await popup;
+      w.on('pageerror', (e) => errors.push(e.message));
+      await printed(w);
+      assert.equal(await w.locator('.print-msg').count(), 1);
+      assert.ok((await w.locator('.print-from').textContent()).includes(from), `the one its menu is on: ${from}`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('message source', () => {
   test('right-click in a message body: Copy, Copy link address and Show source', async () => {
     const { page, errors, close } = await open({ threaded: false });
@@ -8033,7 +9111,7 @@ describe('message source', () => {
       await frame.locator('body').waitFor();
       await frame.locator('body').click({ button: 'right', position: { x: 40, y: 20 } });
       const labels = async () => (await page.locator('.ctx-menu .vm-item').allTextContents()).map((t) => t.trim());
-      assert.deepEqual(await labels(), ['Show source…'], 'nothing selected, not on a link');
+      assert.deepEqual(await labels(), ['Print…', 'Show source…'], 'nothing selected, not on a link');
       // At the pointer, in the window (not at the frame's own coordinates).
       const box = await page.locator('.ctx-menu').boundingBox();
       const fbox = await page.locator('.reader .card-frame').boundingBox();
@@ -8072,7 +9150,7 @@ describe('message source', () => {
       await frame.locator('img').waitFor();
       await frame.locator('img').click({ button: 'right', position: { x: 30, y: 30 } });
       const labels = async (p = page) => (await p.locator('.ctx-menu .vm-item').allTextContents()).map((t) => t.trim());
-      assert.deepEqual(await labels(), ['Save image as…', 'Copy image', 'Show source…'], 'an inline picture: no address to copy');
+      assert.deepEqual(await labels(), ['Save image as…', 'Copy image', 'Print…', 'Show source…'], 'an inline picture: no address to copy');
       await page.locator('.ctx-menu .vm-item', { hasText: 'Save image as…' }).click();
       await page.locator('.toast', { hasText: 'Saved image.svg' }).waitFor();
       // Copy image: on the clipboard as a PNG.
@@ -8089,7 +9167,7 @@ describe('message source', () => {
       assert.deepEqual(copied, { types: ['image/png'], w: 1400, h: 700 }, 'the picture, whole');
       // Not over a picture: no picture items.
       await frame.locator('body').click({ button: 'right', position: { x: 40, y: 8 } });
-      assert.deepEqual(await labels(), ['Show source…']);
+      assert.deepEqual(await labels(), ['Print…', 'Show source…']);
       await page.keyboard.press('Escape');
       // A reply quotes it in frames of its own (opened, its parts in the message): the picture's
       // menu there too (no Show source).
@@ -8230,14 +9308,14 @@ describe('ai apps', () => {
       };
       const row = page.locator('.folder-layer .row').first();
       await row.click({ button: 'right' });
-      assert.deepEqual(await rowLabels(), ['Show source…'], 'MCP off: nothing to paste it into');
+      assert.deepEqual(await rowLabels(), ['Print…', 'Show source…'], 'MCP off: nothing to paste it into');
       await page.keyboard.press('Escape');
       await page.keyboard.press('ControlOrMeta+,');
       await page.locator('.st-nav-item', { hasText: 'AI apps' }).click();
       await page.locator('.mcp-master input').check();
       await page.keyboard.press('Escape');
       await row.click({ button: 'right' });
-      assert.deepEqual(await rowLabels(), ['Copy message ID', 'Show source…']);
+      assert.deepEqual(await rowLabels(), ['Print…', 'Copy message ID', 'Show source…']);
       await page.locator('.ctx-menu .vm-item', { hasText: 'Copy message ID' }).click();
       await page.locator('.toast', { hasText: 'Message ID copied' }).waitFor();
       const copied = await page.evaluate(() => navigator.clipboard.readText());
@@ -8250,7 +9328,7 @@ describe('ai apps', () => {
       await page.waitForTimeout(250);
       if ((await page.locator('.reader .card-frame').count()) > 0) await page.frameLocator('.reader .card-frame').locator('body').click({ button: 'right', position: { x: 40, y: 20 } });
       else await page.locator('.reader .plain').first().click({ button: 'right' });
-      assert.deepEqual(await labels(), ['Copy message ID', 'Show source…']);
+      assert.deepEqual(await labels(), ['Print…', 'Copy message ID', 'Show source…']);
       await page.keyboard.press('Escape');
       // Turned off again: gone.
       await page.keyboard.press('ControlOrMeta+,');
@@ -8258,7 +9336,7 @@ describe('ai apps', () => {
       await page.locator('.mcp-master input').uncheck();
       await page.keyboard.press('Escape');
       await row.click({ button: 'right' });
-      assert.deepEqual(await rowLabels(), ['Show source…']);
+      assert.deepEqual(await rowLabels(), ['Print…', 'Show source…']);
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -8536,11 +9614,57 @@ describe("a row's menu", () => {
     }
   });
 
+  test('one entry lit at a time: none as the menu opens after a key was used, then the pointer’s or the arrow keys’', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const lit = () =>
+        page.locator('.ctx-menu .vm-item').evaluateAll((all) => {
+          const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+          const probe = document.body.appendChild(document.createElement('i'));
+          probe.style.background = accent;
+          const color = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          return all.flatMap((e, i) => (getComputedStyle(e).backgroundColor === color ? [i] : []));
+        });
+      await page.locator('.folder-layer .row').first().click();
+      await page.keyboard.press('ArrowDown');
+      await page.locator('.folder-layer .row').nth(3).click({ button: 'right' });
+      const items = page.locator('.ctx-menu .vm-item');
+      await items.nth(3).waitFor();
+      await page.waitForTimeout(200);
+      assert.deepEqual(await lit(), [], 'none yet');
+      await items.nth(2).hover();
+      assert.deepEqual(await lit(), [2]);
+      await items.nth(4).hover();
+      assert.deepEqual(await lit(), [4]);
+      // The keys go on from the pointer's, which stays where it is.
+      await page.keyboard.press('ArrowDown');
+      assert.deepEqual(await lit(), [5]);
+      await items.nth(1).hover();
+      assert.deepEqual(await lit(), [1]);
+      await page.keyboard.press('Escape');
+      await page.locator('.ctx-menu').waitFor({ state: 'detached' });
+      // By the keys alone: the first, or the last.
+      await page.locator('.folder-layer .row').nth(3).click({ button: 'right' });
+      await items.nth(3).waitFor();
+      await page.waitForTimeout(100);
+      await page.keyboard.press('ArrowUp');
+      assert.deepEqual(await lit(), [(await items.count()) - 1]);
+      await page.keyboard.press('ArrowDown');
+      assert.deepEqual(await lit(), [0]);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('the menu opens at once, the core asked meanwhile; what is chosen waits for its answer', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {
       await page.evaluate(() => localStorage.setItem('mock.selectionDelay', '1200'));
       await page.reload();
+      // The messages, not just their places: a row still loading has no menu.
+      await rows(page).nth(2).locator('.row-subject').waitFor();
       await rows(page).nth(0).click();
       const b = rows(page).nth(2);
       const bId = await b.getAttribute('data-id');
@@ -8890,7 +10014,7 @@ describe('drag to folder', () => {
     }
   });
 
-  test('mail of an account whose mail goes through Microsoft Graph goes to no other account: not in Move to…, no drop there', async () => {
+  test('mail of an account whose mail goes through Microsoft Graph goes to another account: in Move to…, and by a drop there', async () => {
     const { page, errors, close } = await open({ threaded: false, init: () => localStorage.setItem('mock.mailGraph', JSON.stringify(['john.doe@example.com'])) });
     try {
       const id = await rows(page).first().getAttribute('data-id');
@@ -8898,16 +10022,21 @@ describe('drag to folder', () => {
       await page.locator('.reader h1').waitFor();
       await page.keyboard.press('v');
       await page.locator('.move-picker .mp-row').first().waitFor();
-      assert.equal(await page.locator('.move-picker .mp-account').count(), 0, 'no other account listed');
-      assert.ok(await page.locator('.move-picker .mp-row', { hasText: 'Receipts' }).count(), 'its own folders still are');
+      assert.equal(await page.locator('.move-picker .mp-account').count(), 1, 'the other account listed');
       await page.keyboard.press('Escape');
+      const subject = (await rows(page).first().locator('.row-subject').innerText()).trim();
       const other = page.locator('.sidebar .account').nth(1).locator('.folder', { hasText: 'Inbox' }).first();
       await drag(page, rows(page).first(), other);
-      assert.equal(await page.locator('.drag-ghost.ok').count(), 0, 'no drop offered');
+      await page.locator('.drag-ghost.ok').waitFor();
       await page.mouse.up();
-      await page.waitForTimeout(300);
-      assert.equal(await page.locator('.toast', { hasText: 'Moved' }).count(), 0, 'nothing moved');
-      assert.equal(await rows(page).first().getAttribute('data-id'), id, 'the row stays');
+      // (The mock's account is Gmail's too, which asks first.)
+      await page.locator('.modal.confirm button', { hasText: 'Move' }).click();
+      await page.locator('.toast', { hasText: 'Moved to Inbox (john@example.org)' }).waitFor();
+      assert.equal(await page.locator(`.folder-layer .row[data-id="${id}"]`).count(), 0, 'gone from here');
+      // There after the undo window.
+      await page.waitForTimeout(5300);
+      await other.click();
+      await page.locator('.folder-layer .row', { hasText: subject }).first().waitFor();
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -9271,7 +10400,298 @@ describe('writing help', () => {
   });
 });
 
+describe('unread mail, seen from Chats and the address book', () => {
+  test('Mail\'s button counts the Inboxes\' unread while another view is open, but not a muted account\'s', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const mail = page.locator('.sidebar-top-btns [aria-label="Mail"]');
+      const badge = mail.locator('.rail-badge');
+      const contacts = page.locator('.sidebar-top-btns [aria-label="Address book"]');
+      const inboxes = () =>
+        page.locator('.sidebar .account button.folder', { hasText: /^Inbox/ }).evaluateAll((l) => l.map((f) => Number(f.querySelector('.badge')?.textContent.replace(/\D/g, '') || 0)));
+      const shown = (n) => (n > 99 ? '99+' : String(n));
+      const total = (await inboxes()).reduce((a, b) => a + b, 0);
+      assert.ok(total > 0);
+      assert.equal(await badge.count(), 0, 'in Mail the folders say it');
+      const at = await contacts.boundingBox();
+      await contacts.click();
+      await hasText(badge, shown(total), 'every Inbox');
+      assert.equal(await mail.getAttribute('aria-description'), `${total} unread in your Inboxes`);
+      assert.deepEqual(await contacts.boundingBox(), at, 'nothing moved');
+      // New mail, while there.
+      await page.evaluate(() => window.__newInboxMail());
+      await page.waitForFunction((was) => Number(document.querySelector('.sidebar-top-btns [aria-label="Mail"]').getAttribute('aria-description').replace(/\D/g, '')) > was, total);
+      // As a rail too.
+      await page.locator('.sidebar-toggle').click();
+      await page.locator('.rail [aria-label="Mail"] .rail-badge').waitFor();
+      await page.locator('.rail [aria-label="Mail"]').click();
+      await page.locator('.rail [aria-label="Mail"] .rail-badge').waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('address book', () => {
+  /** A picture w × h, its middle `mid`, the rest red. */
+  const pictureFile = async (page, w, h, mid) => {
+    const png = await page.evaluate(
+      ([w, h, mid]) => {
+        const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+        const x = c.getContext('2d');
+        x.fillStyle = '#f00';
+        x.fillRect(0, 0, w, h);
+        x.fillStyle = mid;
+        const side = Math.min(w, h);
+        x.fillRect((w - side) / 2, (h - side) / 2, side, side);
+        return c.toDataURL('image/png').split(',')[1];
+      },
+      [w, h, mid],
+    );
+    return { name: 'me.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') };
+  };
+  const usePicture = (page) => page.locator('.frame-picture').getByRole('button', { name: 'Use picture' }).click();
+  const kept = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('mock.cardPhotos') ?? '{}'));
+  const button = (page, name) => page.locator('.ct-detail').getByRole('button', { name, exact: true });
+
+  test('what an address and a number are: chosen, kept when the number is corrected, and as Outlook has room', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&shared' });
+    try {
+      await page.evaluate(() => {
+        // (Tags and snooze already asked about: no notice over the form.)
+        localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+        localStorage.setItem('graph.switchOffered', JSON.stringify(['john@example.net']));
+        const link = (accountId, kind, googleEmail) => ({ accountId, kind, googleEmail, synced: 1, error: null, count: 1, groups: [] });
+        localStorage.setItem('mock.google', JSON.stringify({ clientId: null, builtIn: true, links: [link(1, 'google', 'john.doe@example.com'), link(3, 'outlook', 'john@example.net')] }));
+        const card = (id, name, google, phones, phoneLabels) => ({ id, name, emails: [`${id}@example.com`], emailLabels: [''], phones, phoneLabels, company: '', notes: '', google, groups: [] });
+        localStorage.setItem('mock.cards', JSON.stringify([card(1, 'Jane Doe', 1, ['555-0100', '555-0101'], ['mobile', 'Boat']), card(2, 'Mary Major', 3, ['555-0102'], ['mobile'])]));
+      });
+      await page.reload();
+      await page.locator('.row:visible').first().waitFor();
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      const pick = async (box, option) => {
+        await page.locator(`.ct-label[aria-label^="${box}"]`).click();
+        await page.locator('.sel-menu').getByText(option, { exact: true }).click();
+      };
+      const kinds = () => page.locator('.ct-fact').allTextContents();
+      await page.locator('.ct-row', { hasText: 'Jane Doe' }).click();
+      await page.waitForFunction(() => document.querySelectorAll('.ct-fact').length === 3);
+      assert.deepEqual(await kinds(), ['1@example.com', '555-0100Mobile', '555-0101Boat']);
+      await editContact(page);
+      await pick('Label for email 1', 'Work');
+      await page.locator('input[aria-label="Phone 1"]').fill('555-0199');
+      await button(page, '+ Add a phone number').click();
+      await page.locator('input[aria-label="Phone 3"]').fill('555-0103');
+      await pick('Label for phone 3', 'Home');
+      // One in the middle removed: the others keep theirs.
+      await button(page, 'Remove phone 2').click();
+      await button(page, 'Save').click();
+      await button(page, 'Edit').waitFor();
+      assert.deepEqual(await kinds(), ['1@example.comWork', '555-0199Mobile', '555-0103Home']);
+      // Outlook: numbers only, of three kinds; a second mobile isn't one it has room for.
+      await page.locator('.ct-row', { hasText: 'Mary Major' }).click();
+      await editContact(page);
+      assert.equal(await page.locator('.ct-label').count(), 1);
+      await button(page, '+ Add a phone number').click();
+      await page.locator('input[aria-label="Phone 2"]').fill('555-0104');
+      await hasText(page.locator('.ct-label').nth(1), 'Work', 'the next with room');
+      await page.locator('.ct-label').nth(1).click();
+      assert.deepEqual(await page.locator('.sel-menu .sel-item').allTextContents().then((l) => l.map((x) => x.trim())), ['Mobile', 'Work', 'Home']);
+      await page.locator('.sel-menu').getByText('Mobile', { exact: true }).click();
+      await button(page, 'Save').click();
+      await page.locator('.ct-msg', { hasText: 'one mobile number' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact\'s picture: chosen, canceled, changed and taken away', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.locator('button[aria-label="Address book"]').click();
+      await page.locator('button[aria-label="New contact"]').click();
+      await fillName(page, 'Jane', 'Doe');
+      await page.locator('input[aria-label="Email 1"]').fill('jane.doe@example.com');
+      const input = page.locator('.ct-pic input[type="file"]');
+      // With a new contact: its middle, square, a JPEG of a sensible size.
+      await input.setInputFiles(await pictureFile(page, 1600, 800, '#00f'));
+      await usePicture(page);
+      const pic = page.locator('.ct-photo');
+      await pic.waitFor();
+      await button(page, 'Save').click();
+      await button(page, 'Edit').waitFor();
+      await pic.waitFor();
+      const seen = await pic.evaluate((i) => {
+        const c = Object.assign(document.createElement('canvas'), { width: i.naturalWidth, height: i.naturalHeight });
+        c.getContext('2d').drawImage(i, 0, 0);
+        const [r, , b] = c.getContext('2d').getImageData(3, 3, 1, 1).data;
+        return { type: i.src.slice(0, 15), w: i.naturalWidth, h: i.naturalHeight, blue: b > 200 && r < 60 };
+      });
+      assert.deepEqual(seen, { type: 'data:image/jpeg', w: 512, h: 512, blue: true });
+      assert.equal(await page.locator('.ct-pic-edit').count(), 0, 'only in the form');
+      // Changed, then canceled: the one there was. The picture is where it was all along.
+      const first = await pic.getAttribute('src');
+      const at = await pic.boundingBox();
+      await editContact(page);
+      assert.ok(await button(page, 'Save').isDisabled());
+      assert.deepEqual(await pic.boundingBox(), at);
+      await input.setInputFiles(await pictureFile(page, 40, 40, '#0f0'));
+      await usePicture(page);
+      await page.waitForFunction((was) => document.querySelector('.ct-photo').src !== was, first);
+      await button(page, 'Cancel').click();
+      assert.equal(await pic.getAttribute('src'), first);
+      // Not a picture: said, and nothing changed.
+      await editContact(page);
+      await input.setInputFiles({ name: 'x.png', mimeType: 'image/png', buffer: Buffer.from('no') });
+      await hasText(page.locator('.ct-msg'), "That file couldn't be read as a picture. Choose a PNG, JPEG, GIF or WebP file.", 'said');
+      assert.equal(await pic.getAttribute('src'), first);
+      // Taken away.
+      await button(page, 'Change the picture').click();
+      await page.locator('.ctx-menu').getByText('Remove picture').click();
+      await pic.waitFor({ state: 'detached' });
+      await button(page, 'Save').click();
+      await button(page, 'Edit').waitFor();
+      assert.equal(await pic.count(), 0);
+      assert.deepEqual(Object.values(await kept(page)), [null]);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact\'s picture: dragged and zoomed to the part wanted', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.locator('button[aria-label="Address book"]').click();
+      await page.locator('button[aria-label="New contact"]').click();
+      await fillName(page, 'Jane', 'Doe');
+      const input = page.locator('.ct-pic input[type="file"]');
+      // Blue in the middle, red at both sides.
+      const file = await pictureFile(page, 1600, 800, '#00f');
+      const stage = page.locator('.fp-stage');
+      const middle = async () => {
+        const b = await stage.boundingBox();
+        await page.mouse.move(b.x + 150, b.y + 150);
+        return b;
+      };
+      const color = (x) =>
+        page.locator('.ct-photo').evaluate((i, x) => {
+          const c = Object.assign(document.createElement('canvas'), { width: i.naturalWidth, height: i.naturalHeight });
+          c.getContext('2d').drawImage(i, 0, 0);
+          const [r, , b] = c.getContext('2d').getImageData(Math.round(x * (i.naturalWidth - 1)), 9, 1, 1).data;
+          return r > b ? 'red' : 'blue';
+        }, x);
+      // Canceled: no picture, and Esc closes only this.
+      await input.setInputFiles(file);
+      await stage.waitFor();
+      await page.keyboard.press('Escape');
+      await stage.waitFor({ state: 'detached' });
+      assert.equal(await page.locator('.ct-photo').count(), 0);
+      assert.equal(await page.locator('.ct-first').inputValue(), 'Jane');
+      // Dragged to the right as far as it goes: its left edge, and no farther.
+      await input.setInputFiles(file);
+      await stage.waitFor();
+      const b = await middle();
+      await page.mouse.down();
+      await page.mouse.move(b.x + 700, b.y + 200, { steps: 4 });
+      await page.mouse.up();
+      assert.equal(Math.round(await stage.locator('img').evaluate((i) => parseFloat(i.style.left))), 30, 'at the circle\'s edge');
+      await usePicture(page);
+      await page.locator('.ct-photo').waitFor();
+      assert.deepEqual([await color(0.05), await color(0.95)], ['red', 'blue']);
+      // Zoomed in with the wheel: less of it, still filling the circle; then moved with a key.
+      await input.setInputFiles(file);
+      await stage.waitFor();
+      await middle();
+      const width = () => stage.locator('img').evaluate((i) => i.offsetWidth);
+      assert.equal(await width(), 480);
+      await page.mouse.wheel(0, -300);
+      await page.waitForFunction(() => document.querySelector('.fp-stage img').offsetWidth > 900);
+      assert.ok(Number(await page.locator('.fp-zoom').inputValue()) > 0.4, 'the slider follows');
+      await page.locator('.fp-zoom').fill('0');
+      assert.equal(await width(), 480);
+      await stage.focus();
+      const left = () => stage.locator('img').evaluate((i) => parseFloat(i.style.left));
+      const was = await left();
+      await page.keyboard.press('ArrowRight');
+      assert.equal(Math.round((await left()) - was), 8);
+      await page.locator('.frame-picture').getByRole('button', { name: 'Cancel' }).click();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact\'s picture changed in Google: new in the list too, not only on the card', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.evaluate(() => {
+        localStorage.setItem('ui.senderPictureLevel', '"contacts"');
+        localStorage.setItem('mock.google', JSON.stringify({ clientId: null, builtIn: true, links: [{ accountId: 1, kind: 'google', googleEmail: 'john.doe@example.com', synced: 1, error: null, count: 1, groups: [] }] }));
+        localStorage.setItem('mock.cards', JSON.stringify([{ id: 1, name: 'Olivia Hart', emails: ['olivia.hart@example.com'], phones: [], company: '', notes: '', google: 1, groups: ['contactGroups/myContacts'] }]));
+      });
+      await page.reload();
+      await page.locator('.row:visible').first().waitFor();
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      const inList = page.locator('.ct-row .ct-avatar img');
+      await inList.waitFor();
+      await page.locator('.ct-photo').waitFor();
+      const other = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>').toString('base64');
+      await page.evaluate((other) => {
+        localStorage.setItem('mock.cardPhotos', JSON.stringify({ 1: other }));
+        localStorage.setItem('mock.contactThere', JSON.stringify({ name: 'Olivia Hart', set: {} }));
+      }, other);
+      await page.locator('.sidebar .ct-source', { hasText: 'john.doe@example.com' }).click({ button: 'right' });
+      await page.locator('.ctx-menu').getByText('Sync now').click();
+      await page.locator(`.ct-photo[src="${other}"]`).waitFor({ timeout: 4000 });
+      await page.locator(`.ct-row .ct-avatar img[src="${other}"]`).waitFor({ timeout: 4000 });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact\'s picture in Outlook: changed but not taken away; in a personal account, neither', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&shared' });
+    try {
+      const connect = (personal) =>
+        page.evaluate((personal) => {
+          localStorage.setItem('graph.offered', JSON.stringify(['john@example.net']));
+          localStorage.setItem('mock.google', JSON.stringify({ clientId: null, builtIn: true, links: [{ accountId: 3, kind: 'outlook', googleEmail: 'john@example.net', photos: personal ? 'none' : 'change', synced: 1, error: null, count: 1, groups: [] }] }));
+          localStorage.setItem('mock.cards', JSON.stringify([{ id: 1, name: 'Mary Major', emails: ['mary.major@example.com'], phones: [], company: '', notes: '', google: 3, groups: [] }]));
+        }, personal);
+      const show = async () => {
+        await page.reload();
+        await page.locator('.row:visible, .ct-row:visible').first().waitFor();
+        if (!(await page.locator('.ct-list').count())) await page.locator('.sidebar [aria-label="Address book"]').click();
+        await page.locator('.ct-row', { hasText: 'Mary Major' }).click();
+        await page.locator('.ct-photo').waitFor();
+        await editContact(page);
+      };
+      await connect(false);
+      await show();
+      const change = button(page, 'Change the picture');
+      assert.match(await change.getAttribute('title'), /remove it in Outlook/);
+      assert.equal(await change.getAttribute('aria-haspopup'), null, 'straight to choosing a file');
+      await page.locator('.ct-pic input[type="file"]').setInputFiles(await pictureFile(page, 40, 40, '#00f'));
+      await usePicture(page);
+      await page.locator('.ct-photo[src^="data:image/jpeg"]').waitFor();
+      await button(page, 'Save').click();
+      await button(page, 'Edit').waitFor();
+      assert.match(await page.locator('.ct-photo').getAttribute('src'), /^data:image\/jpeg/);
+      assert.match((await kept(page))[1], /^data:image\/jpeg/);
+      await connect(true);
+      await show();
+      assert.equal(await page.locator('.ct-pic-edit').count(), 0);
+      assert.match(await page.locator('.ct-pic').getAttribute('title'), /Change it in Outlook/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('a contact with no mail: the search finds none and the reader empties; a folder goes back to mail', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {
@@ -9280,8 +10700,27 @@ describe('address book', () => {
       await page.locator('button[aria-label="Address book"]').click();
       await page.locator('.ct-list').waitFor();
       await page.locator('button[aria-label="New contact"]').click();
-      await page.locator('.ct-big').fill('Nobody Atall');
+      await fillName(page, 'Nobody', 'Atall');
       await page.locator('input[aria-label="Email 1"]').fill('nobody@nowhere.example');
+      const save = () => page.getByRole('button', { name: 'Save', exact: true }).click();
+      await save();
+      // Without an address there's no one to write to: both are off, and say why.
+      const needAddress = ['New message', 'Show mail'].map((name) => page.locator('.ct-detail').getByRole('button', { name, exact: true }));
+      for (const b of needAddress) {
+        assert.ok(await b.isEnabled());
+        assert.equal(await b.getAttribute('title'), null);
+      }
+      await editContact(page);
+      await page.locator('input[aria-label="Email 1"]').fill('');
+      await save();
+      for (const b of needAddress) {
+        await b.waitFor();
+        assert.ok(await b.isDisabled());
+        assert.equal(await b.getAttribute('title'), 'This contact has no email address');
+      }
+      await editContact(page);
+      await page.locator('input[aria-label="Email 1"]').fill('nobody@nowhere.example');
+      await save();
       await page.locator('.ct-detail button', { hasText: 'Show mail' }).click();
       await page.locator('.ct-list').waitFor({ state: 'detached' });
       await hasText(page.locator('.search-layer .list-empty-title'), 'No results', 'no results');
@@ -9303,6 +10742,191 @@ describe('address book', () => {
     }
   });
 
+  test('the views\' buttons go to their view and stay there; the address book\'s shortcut goes back to the view it was opened from', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      const pressed = (name) => page.locator(`.sidebar-top-btns button[aria-label^="${name}"], .rail button[aria-label^="${name}"]`);
+      const on = async (name) => {
+        await page.waitForTimeout(100);
+        assert.equal(await page.locator('.sidebar-top-btns [aria-pressed=true], .rail-top [aria-pressed=true]').getAttribute('aria-label').then((l) => l.split(',')[0]), name);
+      };
+      // (Chats' button is there once a conversation is shown as a chat.)
+      await page.locator('.row', { hasText: 'Saturday' }).first().click();
+      await page.locator('.conv-head .chat-switch').click();
+      await pressed('Chats').click();
+      await on('Chats');
+      await pressed('Chats').click();
+      await on('Chats');
+      await page.keyboard.press('ControlOrMeta+Shift+b');
+      await on('Address book');
+      await pressed('Address book').click();
+      await on('Address book');
+      await page.keyboard.press('ControlOrMeta+Shift+b');
+      await on('Chats');
+      await pressed('Mail').click();
+      await page.keyboard.press('ControlOrMeta+Shift+b');
+      await on('Address book');
+      await page.keyboard.press('ControlOrMeta+Shift+b');
+      await on('Mail');
+      // The same with the sidebar as a rail.
+      await page.locator('.sidebar [aria-label="Collapse sidebar"]').click();
+      await page.locator('.rail').waitFor();
+      await pressed('Address book').click();
+      await pressed('Address book').click();
+      await on('Address book');
+      await pressed('Chats').click();
+      await pressed('Chats').click();
+      await on('Chats');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact not saved yet is still there after going to Mail, and asked about before another is opened', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const go = (name) => page.locator(`.sidebar-top-btns button[aria-label="${name}"]`).click();
+      await page.locator('.folder-layer .row').first().click();
+      await page.keyboard.press('ControlOrMeta+2');
+      await page.locator('.sp-card', { hasText: 'Add to contacts' }).waitFor();
+      await go('Address book');
+      await page.locator('button[aria-label="New contact"]').click();
+      await fillName(page, 'Jane', 'Doe');
+      await page.locator('input[aria-label="Email 1"]').fill('jane.doe@example.com');
+      await go('Mail');
+      await page.locator('.ct-list').waitFor({ state: 'detached' });
+      await go('Address book');
+      await page.waitForTimeout(200);
+      assert.equal(await nameIn(page), 'Jane Doe');
+      assert.equal(await page.locator('input[aria-label="Email 1"]').inputValue(), 'jane.doe@example.com');
+      // Another one, from the Sender panel: asked first. Canceled, hers stays.
+      await go('Mail');
+      await page.locator('.sp-card', { hasText: 'Add to contacts' }).click();
+      const ask = page.locator('.modal.confirm');
+      await ask.getByText('Leave without saving your changes?').waitFor();
+      await ask.getByRole('button', { name: 'Cancel' }).click();
+      assert.equal(await nameIn(page), 'Jane Doe');
+      // Saved, it's an ordinary contact.
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.locator('.ct-row', { hasText: 'Jane Doe' }).waitFor();
+      await go('Mail');
+      await page.locator('.sp-card', { hasText: 'Add to contacts' }).click();
+      await page.locator('.ct-first').waitFor();
+      await page.waitForTimeout(200);
+      assert.equal(await ask.count(), 0);
+      assert.notEqual(await nameIn(page), 'Jane Doe');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact is a card to read, with only what there is; Edit is its form, in the same place; Cancel goes back', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      await page.evaluate(() => {
+        const card = (id, name, more) => ({ id, name, emails: [], phones: [], company: '', notes: '', ...more });
+        localStorage.setItem('mock.cards', JSON.stringify([
+          card(1, 'Jane Doe', { emails: ['jane.doe@example.com', 'jane@example.org'], phones: ['+1 503 555 0142'], company: 'Example Tools', notes: 'Met at the fair.\nPrefers mornings.' }),
+          card(2, 'Jim Doe', { phones: ['+1 503 555 0143'] }),
+        ]));
+      });
+      await page.reload();
+      await page.locator('.folder-layer .row').first().waitFor();
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      const card = page.locator('.ct-detail');
+      const labels = async () => (await card.locator('.ct-field > span').allTextContents()).map((x) => x.trim());
+      await page.locator('.ct-row', { hasText: 'Jane Doe' }).click();
+      assert.equal(await nameIn(page), 'Jane Doe');
+      assert.equal(await card.locator('input, textarea').count(), 0, 'nothing to type in');
+      assert.deepEqual(await labels(), ['Email', 'Phone', 'Notes']);
+      assert.equal(await card.locator('.ct-face').textContent(), 'JD');
+      assert.equal(await card.locator('.ct-where-text').textContent(), 'This computer');
+      // An address: a message to it.
+      const popup = context.waitForEvent('page');
+      await card.getByText('jane@example.org').click();
+      const w = await popup;
+      await w.locator('.cmp-editor .ProseMirror').waitFor();
+      assert.match(await w.locator('body').innerText(), /Jane Doe|jane@example\.org/);
+      await w.close();
+      await page.bringToFront();
+      // Edit: the picture and the name's line stay where they are.
+      const face = await card.locator('.ct-face').boundingBox();
+      const name = await card.locator('.ct-full-name').boundingBox();
+      await editContact(page);
+      assert.deepEqual(await card.locator('.ct-face').boundingBox(), face);
+      const first = await card.locator('.ct-first').boundingBox();
+      assert.ok(Math.abs(first.y - name.y) < 1 && Math.abs(first.x - name.x) < 1 && Math.abs(first.height - name.height) < 2, JSON.stringify([first, name]));
+      // Canceled: as it was.
+      await card.locator('.ct-last').fill('Roe');
+      await card.getByRole('button', { name: 'Cancel' }).click();
+      assert.equal(await nameIn(page), 'Jane Doe');
+      assert.equal(await card.getByRole('button', { name: 'Edit', exact: true }).evaluate((e) => e === document.activeElement), true);
+      // Only a phone number: only that. A new one, canceled: back to him.
+      await page.locator('.ct-row', { hasText: 'Jim Doe' }).click();
+      assert.deepEqual(await labels(), ['Phone']);
+      await page.locator('[aria-label="New contact"]').click();
+      await fillName(page, 'Joan', 'Roe');
+      await card.getByRole('button', { name: 'Cancel' }).click();
+      assert.equal(await nameIn(page), 'Jim Doe');
+      assert.equal(await page.locator('.ct-row').count(), 2);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a contact has a first and a last name, each its own field', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.locator('.sidebar button[aria-label="Address book"]').click();
+      await page.locator('button[aria-label="New contact"]').click();
+      const [first, last] = [page.getByLabel('First name'), page.getByLabel('Last name')];
+      const save = async (listed) => {
+        await page.getByRole('button', { name: 'Save', exact: true }).click();
+        await page.locator('.ct-row .ct-name', { hasText: listed }).waitFor();
+      };
+      assert.equal(await first.evaluate((e) => e === document.activeElement), true, 'ready to type');
+      await page.keyboard.type('Jane');
+      await page.keyboard.press('Tab');
+      await page.keyboard.type('van der Doe');
+      await save(/^\s*Jane van der Doe\s*$/);
+      assert.equal(await nameIn(page), 'Jane van der Doe');
+      await editContact(page);
+      assert.deepEqual([await first.inputValue(), await last.inputValue()], ['Jane', 'van der Doe'], 'as typed, not split again');
+      await last.fill('Roe');
+      await save(/^\s*Jane Roe\s*$/);
+      assert.equal(await page.locator('.ct-row').count(), 1);
+      // Side by side.
+      await editContact(page);
+      const [a, b] = [await first.boundingBox(), await last.boundingBox()];
+      assert.equal(a.y, b.y);
+      assert.ok(b.x >= a.x + a.width);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Esc stays in the address book, with what was being written', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.locator('.sidebar button[aria-label="Address book"]').click();
+      await page.locator('.ct-list').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('button[aria-label="New contact"]').click();
+      await fillName(page, 'Jane', 'Doe');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(200);
+      assert.equal(await page.locator('.sidebar button[aria-label="Address book"]').getAttribute('aria-pressed'), 'true');
+      assert.equal(await nameIn(page), 'Jane Doe');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('a sender added from the panel is kept, suggested first, and can be written to', async () => {
     const { page, errors, context, close } = await open({ threaded: false });
     try {
@@ -9311,12 +10935,12 @@ describe('address book', () => {
       await page.keyboard.press('ControlOrMeta+2');
       await page.locator('.sp-card', { hasText: 'Add to contacts' }).click();
       await page.locator('.ct-list').waitFor();
-      assert.equal(await page.locator('.ct-big').inputValue(), from, 'prefilled with the sender');
-      await page.locator('.ct-big').fill(`${from} (work)`);
+      assert.equal(await nameIn(page), from, 'prefilled with the sender');
+      await page.locator('.ct-last').fill(`${await page.locator('.ct-last').inputValue()} (work)`);
       await page.locator('.ct-field', { hasText: 'Company' }).locator('input').fill('Acme');
       await page.locator('.ct-actions button', { hasText: 'Save' }).click();
       await hasText(page.locator('.ct-row .ct-name').first(), `${from} (work)`, 'listed');
-      await page.keyboard.press('Escape');
+      await page.locator('.sidebar button[aria-label="Mail"]').click();
       await page.locator('.ct-list').waitFor({ state: 'detached' });
       await hasText(page.locator('.sp-card'), 'In contacts', 'the panel knows them now');
 
@@ -10512,6 +12136,8 @@ describe('a conversation as a chat', () => {
     page.locator('.chat-row').evaluateAll((rows) => rows.map((r) => [r.classList.contains('mine') ? 'me' : 'them', r.querySelector('.chat-bubble').innerText.trim()]));
   const openChat = async (page, subject) => {
     await page.locator('.row', { hasText: subject }).first().click();
+    // (Its own switch, not that of the one open before it.)
+    await page.locator('.conv-head .reader-subject', { hasText: subject }).waitFor();
     await page.locator('.conv-head .chat-switch').click();
     await page.locator('.chat-row').first().waitFor();
     await page.waitForFunction(() => !document.querySelector('.chat-bubble.loading'));
@@ -10661,6 +12287,170 @@ describe('a conversation as a chat', () => {
       await page.waitForFunction(() => document.querySelectorAll('.chat-list-row').length === 1);
       await page.locator('.sidebar-top-btns button[aria-label="Mail"]').click();
       await page.locator('.folder-layer .row', { hasText: 'Hike on Sunday?' }).first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Mail\'s, Chats\' and the address book\'s sidebars look alike: the rows\' places, the icons\' color, the one chosen', async () => {
+    const { page, errors, close } = await open({
+      threaded: true,
+      query: '&chat',
+      init: () => {
+        const group = { resource: 'contactGroups/family1', name: 'Family' };
+        localStorage.setItem('mock.google', JSON.stringify({ clientId: null, builtIn: true, links: [{ accountId: 1, kind: 'google', googleEmail: 'john.doe@example.com', synced: 1, error: null, count: 1, groups: [group] }] }));
+        localStorage.setItem('mock.cards', JSON.stringify([{ id: 1, name: 'Jane Doe', emails: ['jane.doe@example.com'], phones: [], company: '', notes: '', google: 1, groups: [group.resource] }]));
+      },
+    });
+    try {
+      await page.locator('.row', { hasText: 'Saturday' }).first().waitFor();
+      /** A row's look: where its icon and name are, and its colors. */
+      const look = (row, icon, name) =>
+        row.evaluate(
+          (e, [icon, name]) => {
+            const [i, n] = [e.querySelector(icon), e.querySelector(name)];
+            const box = i.getBoundingClientRect();
+            const [row, text] = [getComputedStyle(e), getComputedStyle(n)];
+            return {
+              place: { height: e.offsetHeight, icon: Math.round(box.left + box.width / 2), name: Math.round(n.getBoundingClientRect().left), size: text.fontSize },
+              colors: { name: text.color, weight: text.fontWeight, back: row.backgroundColor, icon: getComputedStyle(i).color },
+            };
+          },
+          [icon, name],
+        );
+      const top = (row) => row.evaluate((e) => Math.round(e.getBoundingClientRect().top));
+      const settled = () => page.mouse.move(700, 600).then(() => page.waitForTimeout(200));
+      await settled();
+      const inbox = await look(page.locator('.sidebar .folder.selected'), '.folder-icon', '.folder-name');
+      const starred = await look(page.locator('.sidebar .folder', { hasText: 'Starred' }).first(), '.folder-icon', '.folder-name');
+      const account = await look(page.locator('.sidebar .account-head').first(), '.acct-dot', '.account-name');
+      const first = await top(page.locator('.sidebar .account-head').first());
+      // The address book: an account is where an account is, its group where a folder is.
+      await page.locator('.sidebar [aria-label="Address book"]').click();
+      const source = (name) => page.locator('.sidebar .ct-source', { hasText: name });
+      const of = (row) => look(row, '.ct-source-icon', '.ct-source-name');
+      await source('Family').waitFor();
+      await settled();
+      assert.equal(await top(page.locator('.sidebar .ct-source').first()), first);
+      assert.deepEqual((await of(source('john.doe@example.com'))).place, account.place);
+      assert.deepEqual(await of(source('Family')), starred);
+      await source('Family').click();
+      await settled();
+      assert.deepEqual(await of(source('Family')), inbox);
+      assert.equal((await of(source('john.doe@example.com'))).colors.weight, account.colors.weight, 'the account it is in: bold, as in Mail');
+      // Chats: its accounts are where accounts are.
+      await page.locator('.sidebar-top-btns button[aria-label="Mail"]').click();
+      await openChat(page, 'Saturday');
+      await page.locator('.sidebar .account').nth(1).locator('.folder', { hasText: 'Inbox' }).first().click();
+      await page.locator('.folder-layer .row').first().click();
+      await page.locator('.conv-head .chat-switch').click();
+      await page.locator('.chat-row').first().waitFor();
+      await page.locator('.sidebar-top-btns button[aria-label^="Chats"]').click();
+      const chats = page.locator('.sidebar .chat-accounts .folder');
+      await chats.nth(2).waitFor();
+      await chats.nth(1).click();
+      await settled();
+      assert.equal(await top(chats.first()), first);
+      const row = await look(chats.nth(1), '.folder-icon', '.folder-name');
+      assert.deepEqual(row.place, account.place);
+      assert.deepEqual(row.colors, inbox.colors);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a chat renamed: from the list or by its title, for the user only; its mail keeps the subject; emptied, the subject again', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      const title = page.locator('.conv-head .reader-subject');
+      const pencil = page.locator('.conv-head .chat-rename');
+      const dialog = page.locator('.modal.prompt');
+      await page.locator('.row', { hasText: 'Saturday' }).first().click();
+      await page.locator('.conv-cards .card-msg').first().waitFor();
+      assert.equal(await pencil.count(), 0, 'chats only');
+      await openChat(page, 'Saturday');
+      await page.locator('.row', { hasText: 'Hike on Sunday?' }).first().click();
+      await page.locator('.conv-head .reader-subject', { hasText: 'Hike on Sunday?' }).waitFor();
+      await openChat(page, 'Hike on Sunday?');
+      await page.locator('.sidebar-top-btns button[aria-label^="Chats"]').click();
+      const row = (text) => page.locator('.chat-list-row', { hasText: text });
+      await row('Hike on Sunday?').click();
+      await row('Saturday').waitFor();
+
+      // From the list, one that isn't open: what's open stays, and the field starts with the subject.
+      await row('Saturday').click({ button: 'right' });
+      await page.locator('.ctx-menu [role="menuitem"]', { hasText: 'Rename chat…' }).click();
+      const field = dialog.locator('input');
+      assert.equal(await field.inputValue(), 'Saturday');
+      await field.fill('  Farmers market ');
+      await page.keyboard.press('Enter');
+      await dialog.waitFor({ state: 'detached' });
+      await row('Farmers market').waitFor();
+      assert.equal(await row('Saturday').count(), 0);
+      assert.equal(await row('Farmers market').locator('.chat-list-subject').getAttribute('title'), 'Subject: Saturday');
+      assert.equal((await title.innerText()).trim(), 'Hike on Sunday?');
+      assert.ok(await row('Hike on Sunday?').evaluate((e) => e.classList.contains('selected')));
+
+      // Its title too, never the subject first; the folder's list has the subject.
+      await page.evaluate(() => {
+        window.__titles = [];
+        new MutationObserver(() => {
+          const s = document.querySelector('.conv-head .reader-subject')?.textContent.trim();
+          if (s && window.__titles.at(-1) !== s) window.__titles.push(s);
+        }).observe(document.body, { subtree: true, childList: true, characterData: true });
+      });
+      await row('Farmers market').click();
+      await page.locator('.conv-head .reader-subject', { hasText: 'Farmers market' }).waitFor();
+      await page.locator('.chat .chat-row').first().waitFor();
+      assert.deepEqual((await page.evaluate(() => window.__titles)).filter((s) => s !== 'Hike on Sunday?'), ['Farmers market']);
+      assert.match(await title.getAttribute('title'), /^Subject: .*Saturday$/);
+
+      // By the title: the button comes with the pointer, and moves nothing.
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(200);
+      const sw = page.locator('.conv-head .chat-switch');
+      const at = await sw.boundingBox();
+      assert.equal(await pencil.evaluate((e) => getComputedStyle(e).opacity), '0');
+      await title.hover();
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('.chat-rename')).opacity === '1');
+      assert.deepEqual(await sw.boundingBox(), at);
+      const [name, pen] = [await title.boundingBox(), await pencil.boundingBox()];
+      assert.ok(pen.x >= name.x + name.width && pen.x - (name.x + name.width) < 12, 'right after the name, not by the switch');
+      await pencil.click();
+      assert.equal(await field.inputValue(), 'Farmers market');
+      await field.fill('Market with Jane');
+      await dialog.locator('.btn.primary').click();
+      await dialog.waitFor({ state: 'detached' });
+      await page.locator('.conv-head .reader-subject', { hasText: 'Market with Jane' }).waitFor();
+      await row('Market with Jane').waitFor();
+
+      // Kept after a restart; the folder's list, and the conversation not shown as a chat, have the subject.
+      await page.reload();
+      await row('Market with Jane').waitFor();
+      await page.locator('.conv-head .reader-subject', { hasText: 'Market with Jane' }).waitFor();
+      await page.locator('.sidebar-top-btns button[aria-label="Mail"]').click();
+      await page.locator('.folder-layer .row', { hasText: 'Saturday' }).first().click();
+      await page.locator('.conv-head .reader-subject', { hasText: 'Market with Jane' }).waitFor();
+      assert.equal(await page.locator('.folder-layer .row', { hasText: 'Market with Jane' }).count(), 0);
+      await page.waitForFunction(() => document.querySelector('.conv-head .chat-switch')?.getAttribute('aria-checked') === 'true');
+      await sw.click();
+      await page.locator('.conv-head .reader-subject', { hasText: 'Saturday' }).waitFor();
+      await sw.click();
+      await page.locator('.conv-head .reader-subject', { hasText: 'Market with Jane' }).waitFor();
+
+      // Emptied: the subject, which the empty field shows.
+      await title.hover();
+      await pencil.click();
+      await field.fill('');
+      assert.equal(await field.getAttribute('placeholder'), 'Saturday');
+      await page.keyboard.press('Enter');
+      await dialog.waitFor({ state: 'detached' });
+      await page.locator('.conv-head .reader-subject', { hasText: 'Saturday' }).waitFor();
+      await page.locator('.sidebar-top-btns button[aria-label^="Chats"]').click();
+      await row('Saturday').waitFor();
+      assert.equal(await row('Market with Jane').count(), 0);
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -11467,6 +13257,63 @@ describe('a conversation as a chat', () => {
     }
   });
 
+  test('an emoji by its name in the box: offered over it, Enter puts it in without sending; in full; not in code', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Saturday');
+      const box = page.locator('.chat-box textarea');
+      const list = page.locator('.chat-box .emoji-suggest');
+      const field = page.locator('.chat-field');
+      const sending = page.locator('.chat-row .chat-undo, .toast', { hasText: /Sending|Undo/ });
+      await box.click();
+      await page.keyboard.type('See you :win');
+      await list.waitFor();
+      const lb = await list.boundingBox();
+      const fb = await field.boundingBox();
+      assert.ok(lb.y + lb.height <= fb.y && lb.y >= 0, `list ${lb.y}+${lb.height}, field ${fb.y}`);
+      const rows = await page.locator('.chat-row').count();
+      await page.keyboard.press('Enter');
+      await list.waitFor({ state: 'detached' });
+      assert.equal(await box.inputValue(), 'See you 😉');
+      assert.equal(await page.locator('.chat-row').count(), rows, 'not sent');
+      assert.equal(await sending.count(), 0, 'not sent');
+      await page.keyboard.press('ControlOrMeta+z');
+      assert.equal(await box.inputValue(), 'See you :win', 'Undo gives the name back');
+      // In full, in the middle of the text.
+      await box.fill('Yes, there');
+      await page.keyboard.press('Home');
+      for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
+      await page.keyboard.type(' :+1:');
+      assert.equal(await box.inputValue(), 'Yes, 👍 there');
+      await page.keyboard.type('!');
+      assert.equal(await box.inputValue(), 'Yes, 👍! there', 'the cursor after it');
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type(':tada:');
+      assert.equal(await box.inputValue(), '🎉');
+      await page.keyboard.press('ControlOrMeta+z');
+      assert.equal(await box.inputValue(), ':tada:', 'Undo gives the name back');
+      // Esc closes the list and stays in the box; Enter is then the box's own again.
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type('Hi :smi');
+      await list.waitFor();
+      await page.keyboard.press('Escape');
+      await list.waitFor({ state: 'detached' });
+      assert.ok(await box.evaluate((b) => document.activeElement === b), 'still in the box');
+      // The code between backticks stays as typed.
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type('`x :wink: :win');
+      assert.equal(await box.inputValue(), '`x :wink: :win');
+      assert.equal(await list.count(), 0, 'no list in code');
+      await page.keyboard.type('`');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction((n) => document.querySelectorAll('.chat-row').length > n, rows);
+      assert.equal(await box.inputValue(), '', 'Enter sends');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('a bubble: React, Reply and ⋯ on hover (the user\'s own too), and ⋯ or right-click opens one menu', async () => {
     const { page, errors, close } = await open({ threaded: true, query: '&chat' });
     try {
@@ -11496,7 +13343,7 @@ describe('a conversation as a chat', () => {
       };
       await acts.getByRole('button', { name: 'More actions' }).click();
       const byButton = await menu();
-      assert.deepEqual(byButton, ['Reply', 'React', 'Copy', 'Forward', 'Archive', 'Delete', 'Mark as unread', 'Star', 'Show source…']);
+      assert.deepEqual(byButton, ['Reply', 'React', 'Copy', 'Forward', 'Archive', 'Delete', 'Mark as unread', 'Star', 'Print…', 'Print conversation…', 'Show source…']);
       assert.equal(await page.locator('.ctx-menu kbd').count(), 0);
       // Right-click: the same menu.
       await row.locator('.chat-bubble').click({ button: 'right' });
@@ -11813,8 +13660,12 @@ describe('a conversation as a chat', () => {
       assert.equal(await last.locator('.chat-bubble').innerText(), 'On my way');
       assert.equal(await last.locator('.chat-bubble').evaluate((b) => getComputedStyle(b).opacity), '0.6');
       assert.match(await last.locator('.chat-meta').innerText(), /Sending/);
-      await page.waitForTimeout(300); // (slid in)
-      const top = await last.locator('.chat-bubble').evaluate((b) => b.getBoundingClientRect().top);
+      // Where it is once it has slid in: that can begin late, so not over after a fixed wait.
+      await page.waitForTimeout(300);
+      const top = await last.locator('.chat-bubble').evaluate(async (b) => {
+        await Promise.all(b.closest('.chat-row').getAnimations().map((a) => a.finished));
+        return b.getBoundingClientRect().top;
+      });
       // Its copy in Sent in its place: one bubble, never blank, where it was; still greyed until it's gone.
       await page.locator('.chat .chat-undo').first().waitFor();
       await page.locator('.chat-row.pending').waitFor({ state: 'detached' });
@@ -11825,6 +13676,94 @@ describe('a conversation as a chat', () => {
       assert.equal(await last.evaluate((r) => r.classList.contains('came-in')), false, 'not sliding in again');
       assert.ok(Math.abs((await last.locator('.chat-bubble').evaluate((b) => b.getBoundingClientRect().top)) - top) < 1, 'not moved');
       assert.equal(await page.evaluate(() => window.__blanked), false, 'never blank');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  /** The user's bubble saying `text`, on every frame: `seen` its opacities, `again` whether it
+   *  faded once it was there in full. */
+  const watchFade = (page, text) =>
+    page.evaluate((text) => {
+      const w = (window.__fade = { seen: [], again: false });
+      const look = () => {
+        const row = [...document.querySelectorAll('.chat-row.mine')].find((r) => r.querySelector('.chat-bubble')?.textContent.trim() === text);
+        if (row) {
+          const o = Number(getComputedStyle(row).opacity);
+          if (o < 1 && w.seen.includes(1)) w.again = true;
+          w.seen.push(o);
+        }
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    }, text);
+
+  test('a bubble just sent slides in once: not again as its copy comes in, its text still being read', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Saturday');
+      await page.locator('.chat-log.live').waitFor();
+      await page.evaluate(() => (window.__replyDelay(700), window.__bodyDelay(300)));
+      await watchFade(page, 'On my way');
+      await page.locator('.chat-box textarea').click();
+      await page.keyboard.type('On my way');
+      await page.keyboard.press('Enter');
+      await page.locator('.chat-row.pending').waitFor();
+      await page.locator('.chat-row.pending').waitFor({ state: 'detached' });
+      await page.waitForTimeout(300);
+      const { seen, again } = await page.evaluate(() => window.__fade);
+      assert.ok(seen[0] < 1, `it slides in: ${seen[0]}`);
+      assert.equal(seen.at(-1), 1);
+      assert.equal(again, false, 'and stays');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test("two sent one after the other: the second's bubble stays as the first's copy comes in", async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await openChat(page, 'Saturday');
+      await page.locator('.chat-log.live').waitFor();
+      await page.evaluate(() => (window.__replyDelay(50), window.__bodyDelay(1500)));
+      await watchFade(page, 'Bringing cake');
+      const pending = page.locator('.chat-row.pending');
+      await page.locator('.chat-box textarea').click();
+      await page.keyboard.type('On my way');
+      await page.keyboard.press('Enter');
+      await pending.waitFor();
+      // (The next goes once the first is queued, its copy's text still being read.)
+      await page.waitForTimeout(400);
+      await page.keyboard.type('Bringing cake');
+      await page.keyboard.press('Enter');
+      await pending.nth(1).waitFor();
+      await page.waitForFunction(() => !document.querySelector('.chat-row.pending'));
+      await page.waitForTimeout(300);
+      const texts = await page.locator('.chat-row.mine .chat-bubble').allInnerTexts();
+      assert.deepEqual(texts.slice(-2), ['On my way', 'Bringing cake']);
+      assert.equal(await page.evaluate(() => window.__fade.again), false);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a message sent just as the chat opens: its bubble is there, and does not fade in after', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      await page.evaluate(() => window.__replyDelay(1500));
+      await watchFade(page, 'On my way');
+      await page.locator('.row', { hasText: 'Saturday' }).first().click();
+      await page.locator('.conv-head .chat-switch').click();
+      await page.locator('.chat-box textarea').fill('On my way');
+      await page.locator('.chat-box textarea').press('Enter');
+      await page.locator('.chat-row.pending').waitFor();
+      // (From then on, bubbles that come in slide in.)
+      await page.locator('.chat-log.live').waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(await page.evaluate(() => window.__fade.again), false);
       assert.deepEqual(errors, []);
     } finally {
       await close();

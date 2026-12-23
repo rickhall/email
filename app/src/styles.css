@@ -1887,6 +1887,7 @@ body.resizing iframe {
 }
 .chat-switch {
   flex: none;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1908,6 +1909,25 @@ body.resizing iframe {
 .chat-switch:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
+}
+/* Rename, right after the name: its room always kept, itself there with the pointer or the
+   keyboard. The name takes only its own width then, and the switch stays at the end. */
+.conv-head .conv-title .reader-subject:has(+ .chat-rename) {
+  flex: 0 1 auto;
+}
+.chat-rename {
+  flex: none;
+  margin: 0 -8px;
+  opacity: 0;
+}
+.conv-title:hover .chat-rename,
+.chat-rename:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .chat-rename {
+    opacity: 1;
+  }
 }
 /* It reads like a chat: offered, quietly (the label at full strength; blue only when on). */
 .chat-switch.suggest {
@@ -2914,7 +2934,8 @@ body.resizing iframe {
   color: var(--rs-text, var(--text));
   cursor: default;
 }
-.chat-list-row:hover {
+.chat-list-row:hover,
+.chat-list-row.menu-target {
   background: var(--row-bg, var(--bg-subtle));
 }
 .chat-list-text {
@@ -3889,13 +3910,14 @@ body.resizing iframe {
   border-radius: 6px;
   color: var(--text);
 }
-.vm-item:hover,
+/* (One lit at a time: `lib/menuHighlight.ts`.) */
+:where(:root:not([data-menu-keys])) .vm-item:hover,
 .vm-item:focus-visible {
   background: var(--accent);
   color: var(--on-accent);
   box-shadow: none;
 }
-.vm-item:hover kbd,
+:where(:root:not([data-menu-keys])) .vm-item:hover kbd,
 .vm-item:focus-visible kbd {
   color: var(--on-accent);
   border-color: rgba(255, 255, 255, 0.5);
@@ -3917,7 +3939,8 @@ body.resizing iframe {
   place-items: center;
   color: var(--accent);
 }
-.vm-item:hover .vm-check {
+:where(:root:not([data-menu-keys])) .vm-item:hover .vm-check,
+.vm-item:focus-visible .vm-check {
   color: var(--on-accent);
 }
 .vm-dot {
@@ -3941,11 +3964,11 @@ body.resizing iframe {
   color: var(--text-3);
   cursor: default;
 }
-.vm-item.disabled:hover {
+:where(:root:not([data-menu-keys])) .vm-item.disabled:hover {
   background: none;
   color: var(--text-3);
 }
-.vm-item.disabled:hover kbd {
+:where(:root:not([data-menu-keys])) .vm-item.disabled:hover kbd {
   color: inherit;
   border-color: var(--sep);
 }
@@ -4951,6 +4974,9 @@ body.resizing .app {
   align-items: center;
   padding: 2px 0;
 }
+.ct-sources-rail .rail-btn {
+  color: var(--away-accent-icon, var(--accent));
+}
 .ct-sources-rail .rail-btn.heading {
   margin-top: 9px;
 }
@@ -5423,7 +5449,7 @@ html.macos .app.rail-mode .ct-list > .ct-head {
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
-.vm-item:hover .snooze-when,
+:where(:root:not([data-menu-keys])) .vm-item:hover .snooze-when,
 .vm-item:focus-visible .snooze-when {
   color: var(--on-accent);
 }
@@ -5560,12 +5586,12 @@ html.macos .app.rail-mode .ct-list > .ct-head {
   border-color: var(--accent);
   background: var(--accent);
 }
-.match-menu .vm-item:hover .vm-check {
+:where(:root:not([data-menu-keys])) .match-menu .vm-item:hover .vm-check {
   border-color: var(--on-accent);
 }
 /* Grayed out (Trash and Spam, for a search of one folder): its box too, and it doesn't light up. */
 .match-menu .vm-item.disabled .vm-check,
-.match-menu .vm-item.disabled:hover .vm-check {
+:where(:root:not([data-menu-keys])) .match-menu .vm-item.disabled:hover .vm-check {
   border-color: var(--sep-strong);
 }
 .match-menu .vm-item.disabled .vm-check.on {
@@ -5583,7 +5609,7 @@ html.macos .app.rail-mode .ct-list > .ct-head {
 .tag-menu .vm-check {
   font-weight: 700;
 }
-.vm-item:hover .tag-dot {
+:where(:root:not([data-menu-keys])) .vm-item:hover .tag-dot {
   box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.8);
 }
 
@@ -6722,6 +6748,13 @@ html.macos .app.rail-mode .ct-list > .ct-head {
   background: var(--bg-hover);
   color: var(--text);
 }
+/* where someone was found, in the × button's place */
+.sugg-directory {
+  flex: none;
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
 .sugg-addr {
   min-width: 0;
   overflow: hidden;
@@ -7125,6 +7158,23 @@ body.dragging-message * {
 }
 .st-note-action {
   font-size: inherit;
+}
+/* An account's services: each a block of its own, its name over how it is and what can be done
+   about it, a line between them. */
+.st-services > .st-field {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 4px;
+  padding: 14px 0;
+}
+.st-services > .st-field:first-child {
+  padding-top: 4px;
+}
+.st-services > .st-field + .st-field {
+  border-top: 1px solid var(--sep);
+}
+.st-services .st-field-label {
+  font-weight: 600;
+  color: var(--text);
 }
 /* A row whose value is several lines (a group of choices): its label at the top. */
 .st-field-top {
@@ -7847,46 +7897,62 @@ body.dragging-message * {
 .ct-list-side .ct-search-row .icon-btn {
   margin-right: 6px;
 }
-/* Whose contacts: everyone, a Google account's, one of its groups, this computer's. */
+/* Whose contacts: everyone, a Google account's, one of its groups, this computer's. In the
+   sidebar, in place of the folders, while the address book is open, and as they are there: an
+   account's row where an account's is, a group's where a folder's is, the same color for the
+   one chosen. (Chats' accounts too, `.chat-accounts`.) */
 .ct-sources {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-}
-/* in the sidebar, in place of the folders, while the address book is open */
-.ct-sources-sidebar {
-  padding: 4px 8px 12px;
 }
 .ct-source {
   display: flex;
   align-items: center;
-  gap: 7px;
-  width: 100%;
-  padding: 5px 8px;
+  gap: 8px;
+  height: 28px;
+  margin: 0 8px;
+  padding: 0 10px 0 20px;
   border-radius: 6px;
   font-size: 13px;
-  color: var(--text-2);
+  color: var(--text);
   text-align: left;
+  transition: background 80ms;
 }
 .ct-source:hover {
   background: var(--bg-hover);
 }
 .ct-source.on {
-  background: var(--sidebar-sel);
-  color: var(--text);
+  background: var(--away-sel-folder-bg, var(--sel-folder-bg));
 }
 .ct-source.heading {
-  margin-top: 10px;
-  font-weight: 600;
-  color: var(--text);
+  font-weight: 500;
+}
+.ct-source.heading.current {
+  font-weight: 700;
 }
 .ct-source.nested {
-  padding-left: 22px;
+  gap: 6px;
+  padding-left: 30px;
 }
 .ct-source-icon {
-  display: inline-flex;
+  display: grid;
+  place-items: center;
   flex: none;
-  color: var(--text-3);
+  width: 16px;
+  color: var(--away-accent-icon, var(--accent));
+}
+.ct-source.nested .ct-source-icon {
+  width: 18px;
+}
+.ct-source.on .ct-source-name {
+  font-weight: 650;
+}
+.ct-source.on .ct-source-name,
+.ct-source.on .ct-source-icon {
+  color: var(--away-sel-folder-fg, var(--sel-folder-fg));
+}
+.ct-source-icon .acct-dot {
+  margin: 0;
 }
 .ct-source-name {
   flex: 1;
@@ -7894,6 +7960,20 @@ body.dragging-message * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.chat-accounts {
+  padding-top: 0;
+}
+.chat-accounts .folder {
+  gap: 8px;
+  padding-left: 20px;
+}
+.chat-accounts .folder-icon {
+  width: 16px;
+}
+/* a contacts sync that failed: at the account's marker, on the rail */
+.ct-rail-warn {
+  color: var(--flag);
 }
 .ct-source-count {
   flex: none;
@@ -8059,6 +8139,9 @@ body.dragging-message * {
   align-self: flex-start;
   font-size: 12.5px;
 }
+.ct-full {
+  color: var(--text-3);
+}
 .ct-notes {
   height: auto;
   padding: 7px 10px;
@@ -8069,6 +8152,10 @@ body.dragging-message * {
   align-items: center;
   gap: 8px;
   margin-top: 10px;
+}
+/* a starred contact kept only here: the star's button on its card */
+.ct-star.on {
+  color: var(--flag);
 }
 .ct-fill {
   flex: 1;
@@ -8090,6 +8177,9 @@ body.dragging-message * {
 .ctx-menu {
   min-width: 180px;
   transform-origin: top left;
+}
+.ctx-menu:focus-visible {
+  box-shadow: var(--shadow-card);
 }
 
 /* pictures in a signature: drag a corner to size (TipTap's resizable image) */
@@ -8255,7 +8345,8 @@ body.dragging-message * {
 }
 
 /* Google Contacts (Settings › Accounts, the address book) */
-.gc {
+.gc,
+.gc-directory {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -8621,12 +8712,19 @@ body.dragging-message * {
   display: flex;
   flex-direction: column;
 }
-.ct-head-text .ct-big {
-  width: 100%;
+/* First and last name, side by side; one under the other where there's no room. */
+.ct-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ct-names .ct-big {
+  flex: 1 1 150px;
+  min-width: 0;
 }
 .ct-photo {
-  width: 64px;
-  height: 64px;
+  width: 72px;
+  height: 72px;
   flex: none;
   border-radius: 50%;
   object-fit: cover;
@@ -8644,6 +8742,11 @@ body.dragging-message * {
 .ct-line .st-input {
   flex: 1;
   min-width: 0;
+}
+/* (As wide whatever it says.) */
+.sel.ct-label {
+  flex: none;
+  width: 118px;
 }
 .ct-kind {
   flex: none;
@@ -8693,6 +8796,194 @@ body.dragging-message * {
 .ct-google-link {
   padding-top: 2px;
   font-size: 12.5px;
+}
+
+/* A contact's card, to read: its name and picture where the form has them. */
+.ct-form .ct-head {
+  align-items: flex-start;
+  gap: 18px;
+  padding: 0;
+}
+.ct-face {
+  flex: none;
+}
+.ct-no-face {
+  display: flex;
+  flex: none;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--bg-subtle);
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+/* Which part of a picture a contact gets: it moves under the circle. */
+.modal.frame-picture {
+  width: 348px;
+  padding: 22px 24px 20px;
+}
+.fp-stage {
+  position: relative;
+  width: 300px;
+  height: 300px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.fp-stage:active {
+  cursor: grabbing;
+}
+.fp-stage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.fp-stage img {
+  position: absolute;
+  /* (what's transparent in it is saved as white) */
+  background: #fff;
+  max-width: none;
+  pointer-events: none;
+}
+.fp-circle {
+  position: absolute;
+  inset: 30px;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 200px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+.fp-zoom {
+  display: block;
+  width: 100%;
+  margin: 14px 0 0;
+  accent-color: var(--accent);
+}
+.fp-hint {
+  margin: 8px 0 14px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+/* In the form the picture is a button, its badge on the corner: nothing moves. */
+.ct-pic {
+  position: relative;
+  flex: none;
+  width: 72px;
+  height: 72px;
+}
+.ct-pic-edit {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.ct-pic-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--sep);
+  background: var(--bg);
+  color: var(--text-2);
+}
+.ct-pic-edit:hover .ct-pic-badge {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.ct-pic-edit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ct-full-name {
+  margin: 0;
+  line-height: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ct-form .ct-head .ct-big {
+  margin-bottom: 0;
+  padding: 4px 0;
+  border: 1px solid transparent;
+}
+/* (In boxes, as the form's other fields.) */
+.ct-form .ct-names .ct-big {
+  padding: 4px 9px;
+  border-color: var(--sep);
+  border-radius: 6px;
+}
+.ct-form .ct-names .ct-big:focus {
+  border-color: var(--accent);
+}
+.ct-form .ct-role,
+.ct-company {
+  font-size: 13px;
+  color: var(--text-2);
+  margin-top: 2px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ct-card-chips {
+  margin-top: 8px;
+}
+.ct-card-actions {
+  margin: 8px 0 4px;
+}
+.ct-facts,
+.ct-facts .ct-google-more {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ct-facts {
+  padding: 18px 0;
+  border-top: 1px solid var(--sep);
+  border-bottom: 1px solid var(--sep);
+}
+.ct-facts:empty {
+  padding: 0;
+  border-bottom: none;
+}
+.ct-facts .ct-google-more {
+  padding: 0;
+  border: none;
+}
+.ct-facts .ct-field {
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.ct-facts .ct-field > span,
+.ct-facts .ct-ro-value {
+  padding-top: 0;
+}
+.ct-fact + .ct-fact {
+  margin-top: 4px;
+}
+.ct-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+  font-size: 12.5px;
+}
+.ct-foot .ct-where-text {
+  color: var(--text-3);
+}
+.ct-foot .ct-google-link {
+  padding-top: 0;
 }
 
 /* While a message is dragged the message bodies (iframes) take no pointer events: a release
@@ -9294,6 +9585,48 @@ body.dragging-message iframe {
   color: var(--text-3);
   font-size: 13px;
 }
+/* Emoji offered while a name is typed (`:win`): at the composer's cursor, over the chat's box. */
+.emoji-suggest {
+  position: fixed;
+  z-index: 40;
+  width: 230px;
+  padding: 5px;
+  border-radius: 8px;
+  border: 1px solid var(--sep);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-card);
+}
+.chat-field .emoji-suggest {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+}
+.emoji-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: default;
+}
+.emoji-option.on {
+  background: var(--bg-hover);
+}
+.emoji-option-e {
+  flex: none;
+  width: 22px;
+  font-size: 18px;
+  line-height: 1;
+  text-align: center;
+}
+.emoji-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .fmt-swatch {
   width: 22px;
   height: 22px;
@@ -9742,4 +10075,265 @@ body.dragging-message iframe {
   flex: none;
   margin: 0 28px;
   padding-top: 12px;
+}
+
+/* Print… (components/PrintWindow.tsx): a window with the message or conversation as it prints,
+   on white whatever the theme, under a bar that isn't printed. */
+.print-window {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+}
+.print-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 8px 16px 8px 24px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--sep);
+  background: var(--bg-elev);
+}
+.print-note {
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.print-sheet {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+  color-scheme: light;
+  color: #1d1d1f;
+  font-size: 14px;
+  line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.print-subject {
+  margin: 0 0 14px;
+  font-size: 20px;
+  line-height: 1.3;
+}
+.print-msg {
+  padding: 14px 0 22px;
+  border-top: 1px solid #c3c8d1;
+}
+.print-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 16px;
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  break-inside: avoid;
+  break-after: avoid;
+}
+.print-from {
+  font-weight: 600;
+}
+.print-date,
+.print-to {
+  color: #4b5058;
+}
+.print-to {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1px 8px;
+  margin: 0;
+}
+.print-to dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.print-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.print-plain .pq {
+  margin: 0.35em 0;
+  padding-left: 12px;
+  border-left: 2px solid #c3c8d1;
+  color: #4b5058;
+}
+.print-window a {
+  color: #0a64d6;
+}
+/* A chat's (components/PrintChat.tsx): a transcript, each message's sender and time running into
+   its text, the lines under them a little further in. */
+.print-chat-name {
+  margin-bottom: 2px;
+}
+.print-people {
+  margin: 0;
+  font-size: 12.5px;
+  color: #4b5058;
+  overflow-wrap: anywhere;
+}
+.print-day h2 {
+  margin: 18px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #c3c8d1;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #4b5058;
+  break-after: avoid;
+}
+.print-said {
+  margin: 0 0 6px;
+  padding-left: 18px;
+  text-indent: -18px;
+  overflow-wrap: anywhere;
+}
+.print-said > *,
+.print-said .chat-p {
+  text-indent: 0;
+}
+.print-said-by {
+  margin-right: 6px;
+  font-size: 12.5px;
+  color: #4b5058;
+}
+.print-said-by b {
+  margin-right: 2px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1d1d1f;
+}
+.print-said-by + .chat-text,
+.print-said-by + .chat-text > .chat-p:first-child {
+  display: inline;
+}
+/* (An emoji stays with whose it is, at the end of a line.) */
+.print-said-reaction {
+  display: inline-block;
+}
+.print-said-reaction,
+.print-said-file {
+  font-size: 12.5px;
+  color: #4b5058;
+}
+.print-said .chat-pre {
+  border: 1px solid #c3c8d1;
+  break-inside: avoid;
+}
+.print-said .chat-pic {
+  max-height: 240px;
+  cursor: default;
+  break-inside: avoid;
+}
+.print-said .print-body {
+  margin: 6px 0;
+}
+@media print {
+  /* The window's own scrolling and fixed places would print its first screenful only. */
+  html,
+  body,
+  #root,
+  .print-window,
+  .print-sheet {
+    position: static;
+    display: block;
+    height: auto;
+    overflow: visible;
+    background: #fff;
+  }
+  .print-bar {
+    display: none;
+  }
+  .print-sheet {
+    padding: 0;
+  }
+}
+
+/* A meeting invitation, over its message: the day as a calendar's leaf, then what, when, where. */
+.invite {
+  flex: none;
+  display: flex;
+  gap: 14px;
+  margin: 4px 28px 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  font-size: 13px;
+}
+.invite.cm-invite {
+  margin: 0 18px 12px;
+}
+.invite-day {
+  flex: none;
+  align-self: flex-start;
+  width: 46px;
+  padding: 5px 0 6px;
+  border: 1px solid var(--sep);
+  border-radius: 8px;
+  background: var(--bg);
+  text-align: center;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.invite-day > span {
+  display: block;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 650;
+}
+.invite-day > b {
+  font-size: 20px;
+  font-weight: 600;
+}
+.invite-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.invite-label,
+.invite-guests,
+.invite-note {
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.invite-title {
+  margin: 1px 0 3px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.invite.off .invite-title,
+.invite.off .invite-when {
+  text-decoration: line-through;
+}
+.invite-where {
+  white-space: pre-line;
+}
+.invite-guests {
+  width: fit-content;
+  cursor: help;
+}
+.invite-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 10px;
+}
+.invite-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* (The border is always there: the chosen one only changes color.) */
+.invite-answers .btn.on,
+.invite-answers .btn.on:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.invite-note {
+  margin-top: 8px;
 }

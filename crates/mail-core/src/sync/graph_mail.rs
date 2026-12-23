@@ -311,6 +311,44 @@ impl GraphSession {
         self.graph.request("GET", &format!("/v1.0/me/messages/{}/$value", enc(id)), None, &self.activity).await
     }
 
+    /// The messages of `folder` with this Message-ID.
+    async fn with_message_id(&self, folder: &str, message_id: &str) -> Result<Vec<Value>> {
+        let quoted = format!("'<{}>'", message_id.replace('\'', "''"));
+        let path = format!("{ROOT}/{}/messages?$select=id,createdDateTime,lastModifiedDateTime&$filter=internetMessageId%20eq%20{}", enc(folder), urlencode(&quoted));
+        Ok(self.call("GET", &path, None).await?["value"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// See `MailSession::put_draft`. Graph makes a draft of a message it's given.
+    async fn put_draft(&self, folder: &str, new: Option<(&str, &[u8])>, stale: &[String]) -> Result<Option<String>> {
+        use base64::Engine;
+        let mut given = None;
+        if let Some((id, raw)) = new
+            && self.with_message_id(folder, id).await?.is_empty()
+        {
+            // (Refused, so it isn't tried again until it changes.)
+            if !crate::graph::fits_in_one_send(raw.len()) {
+                return Err(GraphRejected("Microsoft Graph takes drafts of up to 3 MB, so this one stays on this computer".into()).into());
+            }
+            let body = base64::engine::general_purpose::STANDARD.encode(raw);
+            let answer = self.graph.request("POST", &format!("{ROOT}/{}/messages", enc(folder)), Some(("text/plain", body.as_bytes())), &self.activity).await?;
+            let v: Value = serde_json::from_slice(&answer).unwrap_or_default();
+            given = v["internetMessageId"].as_str().map(|m| m.trim_matches(['<', '>']).to_string()).filter(|m| !m.is_empty() && m != id);
+        }
+        for id in stale {
+            for m in self.with_message_id(folder, id).await? {
+                let Some(id) = m["id"].as_str() else { continue };
+                // Outlook changes a draft in place: one changed there since goes to Deleted
+                // Items, where what was written in it can still be found.
+                if untouched(&m) {
+                    gone_is_done(self.call("POST", &format!("/v1.0/me/messages/{}/permanentDelete", enc(id)), None).await)?;
+                } else {
+                    gone_is_done(self.call("POST", &format!("/v1.0/me/messages/{}/move", enc(id)), Some(&json!({ "destinationId": "deleteditems" }))).await)?;
+                }
+            }
+        }
+        Ok(given)
+    }
+
     /// One queued command (see `actions::ServerOp`); `found` is the message's id when
     /// `FindByMessageId` looked it up.
     async fn run(&self, op: &crate::actions::ServerOp, found: Option<String>) -> Result<()> {
@@ -369,7 +407,7 @@ impl GraphSession {
                     return Err(GraphRejected("Microsoft Graph can only add a message to Drafts".into()).into());
                 }
                 self.graph
-                    .request("POST", &format!("{ROOT}/{}/messages", enc(folder)), Some(("text/plain", raw)), &self.activity)
+                    .request("POST", &format!("{ROOT}/{}/messages", enc(folder)), Some(("text/plain", raw.as_bytes())), &self.activity)
                     .await?;
             }
             // Sent to Graph by the outbox itself (`run_graph_op`).
@@ -379,6 +417,7 @@ impl GraphSession {
             ServerOp::Labels { .. } | ServerOp::LabelsMany { .. } | ServerOp::Find { .. } => {
                 return Err(GraphRejected(format!("{} is Gmail's", op.describe())).into());
             }
+            ServerOp::Draft { .. } => return Err(anyhow!("a draft sent without its message")),
             ServerOp::Transfer { .. } => {
                 return Err(GraphRejected("Mail from another account can't be added through Microsoft Graph yet.".into()).into());
             }
@@ -608,6 +647,10 @@ impl MailSession for GraphSession {
 
     fn add_whole<'a>(&'a mut self, _folder: &'a str, _raw: &'a [u8], _flags: &'a str, _date: i64, _look_first: Option<&'a str>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Err(GraphRejected("Mail from another account can't be added through Microsoft Graph yet.".into()).into()) })
+    }
+
+    fn put_draft<'a>(&'a mut self, folder: &'a str, _trash: Option<&'a str>, new: Option<(&'a str, &'a [u8])>, stale: &'a [String]) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(GraphSession::put_draft(self, folder, new, stale))
     }
 
     fn open_folder<'a>(&'a mut self, _folder: &'a str) -> BoxFuture<'a, Result<OpenFolder>> {
@@ -1011,6 +1054,13 @@ fn flag_patch(flag: &str, on: bool) -> Option<Value> {
         f if on && f.eq_ignore_ascii_case(FORWARDED) => Some(verb(VERB_FORWARD, 262)),
         _ => None,
     }
+}
+
+/// Whether a draft is as it was added: last changed within a minute of that (Exchange's own
+/// touches as it files it). Not known: no.
+fn untouched(m: &Value) -> bool {
+    let at = |k: &str| m[k].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.timestamp());
+    at("createdDateTime").zip(at("lastModifiedDateTime")).is_some_and(|(made, changed)| changed - made <= 60)
 }
 
 /// A message that's no longer there (404) has had its change: deleted twice, or changed
@@ -1731,6 +1781,14 @@ mod tests {
             s.store.message_thread_id(id).unwrap().unwrap()
         };
         assert_eq!(thread("c"), thread("a"));
+    }
+
+    #[test]
+    fn a_draft_changed_in_outlook_isnt_deleted_for_good() {
+        let m = |changed: &str| json!({ "id": "a", "createdDateTime": "2026-12-22T10:00:00Z", "lastModifiedDateTime": changed });
+        assert!(untouched(&m("2026-12-22T10:00:02Z")));
+        assert!(!untouched(&m("2026-12-22T10:05:00Z")));
+        assert!(!untouched(&json!({ "id": "a" })), "not known");
     }
 
     #[test]

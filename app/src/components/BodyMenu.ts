@@ -4,6 +4,11 @@ import { addressMenuItems } from './AddressMenu';
 import { api, errorMessage } from '../api';
 import { showToast } from './Toast';
 import { t } from '../locales';
+import { chatName } from '../lib/chats';
+import { openPrint } from '../lib/windows';
+import { menuKey } from '../lib/shortcuts';
+import { readerThread } from '../state';
+import type { ThreadSummary } from '../types';
 import { messageLinkItems } from '../lib/messageLink';
 
 // The right-click menu over a message's body (the app's own, as elsewhere, instead of the
@@ -65,10 +70,26 @@ function copyImage(img: HTMLImageElement) {
   );
 }
 
-/** What's on any message's menu (its row in the list too): Copy message ID, while MCP is on,
- *  and Show source. */
-export function messageItems(id: number): MenuItem[] {
-  return [...messageLinkItems(id), { label: t('messageMenu.showSource'), run: () => openSource(id) }];
+/** Print message `id` (Print…), or the conversation (Ctrl/⌘+P on one). */
+export function printMessage(id: number | null | undefined): void {
+  if (id != null) void openPrint({ ids: [id] }).catch((e) => showToast({ kind: 'error', text: errorMessage(e) }));
+}
+export function printConversation(thread: ThreadSummary): void {
+  void openPrint({ threadId: thread.id, folderId: thread.folderId, name: chatName(thread.id) }).catch((e) => showToast({ kind: 'error', text: errorMessage(e) }));
+}
+
+/** What's on any message's menu (its row in the list too): Print…, and the conversation it's
+ *  shown in (`thread`), Copy message ID, while MCP is on, and Show source. `keys` (a list row's):
+ *  Ctrl/⌘+P beside what it prints, the conversation where there's one. */
+export function messageItems(id: number, thread: ThreadSummary | null = readerThread(), keys = false): MenuItem[] {
+  const conversation = thread && thread.messageCount > 1 ? thread : null;
+  const key = keys ? menuKey('print') : undefined;
+  return [
+    { label: t('messageMenu.print'), key: conversation ? undefined : key, run: () => printMessage(id) },
+    ...(conversation ? [{ label: t('messageMenu.printConversation'), key, run: () => printConversation(conversation) }] : []),
+    ...messageLinkItems(id),
+    { label: t('messageMenu.showSource'), run: () => openSource(id) },
+  ];
 }
 
 /** The picture clicked, when it's showing (not one blocked or still loading). */

@@ -359,7 +359,8 @@ export function ContextMenuHost() {
         left: m.x + w > window.innerWidth - 4 ? Math.max(4, m.x - w) : m.x,
         top: m.y + h > window.innerHeight - 4 ? Math.max(4, m.y - h) : m.y,
       });
-      el?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+      // The menu, not its first entry: nothing is lit until the pointer or an arrow key says.
+      el?.focus();
     });
     setPos({ left: m.x, top: m.y });
     const onDown = (e: MouseEvent) => {
@@ -375,7 +376,7 @@ export function ContextMenuHost() {
         e.stopPropagation();
         const items = [...(el?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
         const at = items.indexOf(document.activeElement as HTMLButtonElement);
-        items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+        items[at < 0 ? (e.key === 'ArrowDown' ? 0 : items.length - 1) : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
       }
     };
     const close = () => setMenu(null);
@@ -400,6 +401,7 @@ export function ContextMenuHost() {
             ref={el}
             class="view-menu ctx-menu"
             role="menu"
+            tabindex="-1"
             style={{ left: `${pos().left}px`, top: `${pos().top}px` }}
             onContextMenu={(e) => e.preventDefault()}
           >

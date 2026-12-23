@@ -193,7 +193,7 @@ async fn app_polling(s: &Servers, user: &str, download_bodies: bool, inbox_poll:
         &dir,
         Secrets::memory(),
         Arc::new(mail_core::sync::chunked::ChunkedNewestFirst::new(40)),
-        SyncOptions { body_workers: 1, download_bodies, refresh_interval: Duration::from_secs(600), inbox_poll },
+        SyncOptions { body_workers: 1, download_bodies, refresh_interval: Duration::from_secs(600), inbox_poll, drafts_wait: Duration::from_secs(1), drafts_apart: Duration::from_secs(3) },
     )
     .expect("opening the store");
     let account = core
@@ -692,6 +692,194 @@ async fn a_copy_the_other_account_refuses_says_nothing_was_added() {
     assert_eq!(on_server(&mut other, "INBOX", "Kept").await.len(), 1, "still there on the server");
 }
 
+/// A Microsoft mailbox as Graph shows it, for an account whose mail goes through it: folders by
+/// their well-known names (`inbox`, `deleteditems`…, which are their ids too), and messages that
+/// keep their ids as they move. Answers what the sync, a whole message and the actions ask
+/// (`oauth::stand_in`); anything else is a 404.
+#[derive(Default)]
+struct GraphMailbox {
+    messages: Vec<GraphMessage>,
+    /// Every change asked for, in order.
+    changes: Vec<String>,
+}
+
+struct GraphMessage {
+    id: String,
+    folder: String,
+    subject: String,
+    raw: String,
+    date: &'static str,
+    read: bool,
+    flagged: bool,
+}
+
+impl GraphMailbox {
+    const FOLDERS: [&'static str; 5] = ["inbox", "sentitems", "drafts", "deleteditems", "junkemail"];
+
+    fn answer(&mut self, host: &str, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        use serde_json::{Value, json};
+        if host != "graph.microsoft.com" {
+            return (200, json!({ "access_token": "a", "expires_in": 3600 }).to_string().into_bytes());
+        }
+        let body: Value = serde_json::from_slice(body).unwrap_or_default();
+        if path == "/v1.0/$batch" {
+            let responses: Vec<Value> = body["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    let (status, answer) = self.answer(host, r["method"].as_str().unwrap(), &format!("/v1.0{}", r["url"].as_str().unwrap()), r["body"].to_string().as_bytes());
+                    json!({ "id": r["id"], "status": status, "body": serde_json::from_slice::<Value>(&answer).unwrap_or_default() })
+                })
+                .collect();
+            return (200, json!({ "responses": responses }).to_string().into_bytes());
+        }
+        let bare = path.split('?').next().unwrap().trim_start_matches("/v1.0/me/");
+        let parts: Vec<&str> = bare.split('/').collect();
+        let ok = |v: Value| (200, v.to_string().into_bytes());
+        let gone = (404, json!({ "error": { "message": "not found" } }).to_string().into_bytes());
+        let folder = |m: &Self, f: &str| {
+            let of: Vec<_> = m.messages.iter().filter(|x| x.folder == f).collect();
+            json!({ "id": f, "displayName": f, "childFolderCount": 0, "totalItemCount": of.len(), "unreadItemCount": of.iter().filter(|x| !x.read).count() })
+        };
+        match (method, &parts[..]) {
+            ("GET", ["mailFolders"]) if path.contains("$filter") => ok(json!({ "value": [] })),
+            ("GET", ["mailFolders"]) => ok(json!({ "value": Self::FOLDERS.map(|f| folder(self, f)) })),
+            ("GET", ["mailFolders", f]) if Self::FOLDERS.contains(f) => ok(folder(self, f)),
+            // (Every message each time: the delta's own changes have their tests in `graph_mail`.)
+            ("GET", ["mailFolders", f, "messages", ..]) => {
+                let of: Vec<Value> = self
+                    .messages
+                    .iter()
+                    .filter(|m| m.folder == *f)
+                    .map(|m| {
+                        json!({
+                            "id": m.id, "subject": m.subject, "receivedDateTime": m.date, "isRead": m.read,
+                            "from": { "emailAddress": { "name": "Jane Doe", "address": "jane@example.test" } },
+                            "flag": { "flagStatus": if m.flagged { "flagged" } else { "notFlagged" } },
+                            "internetMessageId": m.raw.lines().find_map(|l| l.strip_prefix("Message-ID: ")),
+                        })
+                    })
+                    .collect();
+                ok(json!({ "value": of, "@odata.deltaLink": format!("https://graph.microsoft.com/v1.0/me/mailFolders/{f}/messages/delta?$deltatoken=1") }))
+            }
+            ("GET", ["messages", id, "$value"]) => self.messages.iter().find(|m| m.id == *id).map_or(gone, |m| (200, m.raw.clone().into_bytes())),
+            ("GET", ["messages"] | ["outlook", ..]) => ok(json!({ "value": [] })),
+            ("POST", ["messages", id, "move"]) => {
+                let to = body["destinationId"].as_str().unwrap().to_string();
+                self.changes.push(format!("move {id} to {to}"));
+                let Some(m) = self.messages.iter_mut().find(|m| m.id == *id) else { return gone };
+                m.folder = to;
+                (201, json!({ "id": id }).to_string().into_bytes())
+            }
+            ("POST", ["messages", id, "permanentDelete"]) => {
+                self.changes.push(format!("delete {id}"));
+                self.messages.retain(|m| m.id != *id);
+                (204, Vec::new())
+            }
+            _ => gone,
+        }
+    }
+}
+
+/// Out of an account whose mail goes through Microsoft Graph (#178), to one on IMAP: a copy gets
+/// there whole and leaves the original; moved, several arrive whole, with their flags and dates,
+/// and only then go to Deleted Items there; from Deleted Items, one goes for good. Refused by
+/// the other account, it stays where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_goes_out_of_a_microsoft_graph_account_whole_then_leaves_it() {
+    let Some(s) = servers() else { return };
+    let user = "john.doe@example.test";
+    let mailbox = Arc::new(std::sync::Mutex::new(GraphMailbox::default()));
+    let message = |id: &str, folder: &str, subject: &str, n: u32, date, read, flagged| GraphMessage {
+        id: id.into(),
+        folder: folder.into(),
+        subject: subject.into(),
+        raw: raw_message("Jane Doe <jane@example.test>", user, subject, n),
+        date,
+        read,
+        flagged,
+    };
+    mailbox.lock().unwrap().messages = vec![
+        message("m1", "inbox", "Keep me", 3, "2026-01-04T10:00:00Z", true, true),
+        message("m2", "inbox", "Me too", 4, "2026-01-05T10:00:00Z", false, false),
+        message("m3", "inbox", "Copy me", 5, "2026-01-06T10:00:00Z", true, false),
+        message("m4", "deleteditems", "Old", 6, "2026-01-07T10:00:00Z", true, false),
+        message("m5", "inbox", "Refused", 7, "2026-01-08T10:00:00Z", true, false),
+    ];
+    let at = mailbox.clone();
+    mail_core::oauth::stand_in(Box::new(move |host, method, path, body| at.lock().unwrap().answer(host, method, path, body)));
+
+    let dir = std::env::temp_dir().join(format!("mail-server-test-graph-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let secrets = Secrets::Memory(std::sync::Mutex::new([(user.to_string(), "refresh".to_string())].into()));
+    let options = SyncOptions { body_workers: 1, download_bodies: false, refresh_interval: Duration::from_secs(600), ..Default::default() };
+    let core = Arc::new(Core::with_strategy(&dir, secrets, Arc::new(mail_core::sync::chunked::ChunkedNewestFirst::new(40)), options).expect("opening the store"));
+    let account = core.store.insert_account(user, "John Doe", Provider::Outlook, "outlook.office365.com", 993).unwrap();
+    core.store.set_account_auth(account.id, AuthKind::Microsoft).unwrap();
+    core.store.set_account_graph(account.id, true).unwrap();
+    core.store.set_mail_graph(account.id, true).unwrap();
+    core.start().unwrap();
+    let a = App { core, account, dir };
+    folders_listed(&a).await;
+    until("the messages", 30, || a.messages(FolderRole::Inbox).len() == 4 && a.messages(FolderRole::Trash).len() == 1).await;
+
+    let archive = new_user("graph-out");
+    let mut there = other_client(&s, &archive).await;
+    there.session.create("Old mail").await.expect("CREATE");
+    let b = add_user(&a, &s, &archive).await;
+    let target = |raw: &str| a.core.folders(b.id).unwrap().into_iter().find(|f| f.raw_name == raw).expect("the folder listed").id;
+    let (inbox, trash) = (a.folder(FolderRole::Inbox).id, a.folder(FolderRole::Trash).id);
+    let id = |role, subject: &str| a.messages(role).into_iter().find(|m| m.subject == subject).unwrap().id;
+    let changes = || mailbox.lock().unwrap().changes.clone();
+
+    // Copied: there, and nothing changed here.
+    a.core.copy_to_account(&[id(FolderRole::Inbox, "Copy me")], inbox, target("INBOX")).await.expect("copying");
+    let end = Instant::now() + Duration::from_secs(30);
+    while on_server(&mut there, "INBOX", "Copy me").await.is_empty() {
+        assert!(Instant::now() < end, "never got to the other account");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    // Two moved at once, and one from Deleted Items.
+    a.core.move_to_account(&[id(FolderRole::Inbox, "Keep me"), id(FolderRole::Inbox, "Me too")], inbox, target("INBOX")).await.expect("moving");
+    a.core.move_to_account(&[id(FolderRole::Trash, "Old")], trash, target("INBOX")).await.expect("moving");
+    assert!(!a.subjects(FolderRole::Inbox).iter().any(|s| s == "Keep me" || s == "Me too"), "gone from here at once");
+    until("all three out of there", 30, || changes().len() == 3).await;
+    let mut done = changes();
+    done.sort();
+    assert_eq!(done, ["delete m4", "move m1 to deleteditems", "move m2 to deleteditems"]);
+    for (subject, n, date, flags) in [("Keep me", 3, 1_767_520_800, &["Seen", "Flagged"][..]), ("Me too", 4, 1_767_607_200, &[]), ("Old", 6, 1_767_780_000, &["Seen"])] {
+        let uids = on_server(&mut there, "INBOX", subject).await;
+        assert_eq!(uids.len(), 1, "{subject}: added to the other account");
+        let fetched: Vec<_> = there.session.uid_fetch(uids[0].to_string(), "(BODY.PEEK[] INTERNALDATE)").await.unwrap().try_collect().await.unwrap();
+        let raw = raw_message("Jane Doe <jane@example.test>", user, subject, n);
+        assert_eq!(fetched[0].body().map(|b| String::from_utf8_lossy(b).into_owned()), Some(raw), "whole");
+        assert_eq!(fetched[0].internal_date().map(|d| d.timestamp()), Some(date), "{subject}: its own date");
+        let have = flags_on_server(&mut there, "INBOX", uids[0]).await;
+        for f in ["Seen", "Flagged"] {
+            assert_eq!(have.iter().any(|h| h.contains(f)), flags.contains(&f), "{subject}: {have:?}");
+        }
+    }
+
+    // Refused there (its folder was deleted meanwhile): put back, and nothing asked of Graph.
+    let old_mail = target("Old mail");
+    there.session.delete("Old mail").await.expect("DELETE");
+    let mut events = a.core.subscribe();
+    a.core.move_to_account(&[id(FolderRole::Inbox, "Refused")], inbox, old_mail).await.expect("moving");
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(CoreEvent::ActionFailed { message, .. }) = events.try_recv() {
+            assert!(message.contains("undone"), "{message}");
+            break;
+        }
+        assert!(Instant::now() < end, "never told");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    until("put back", 10, || a.subjects(FolderRole::Inbox) == ["Refused", "Copy me"]).await;
+    assert_eq!(changes().len(), 3, "nothing more taken out: {:?}", changes());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn many_messages_deleted_at_once_all_reach_the_server() {
     let Some(s) = servers() else { return };
@@ -779,6 +967,54 @@ async fn a_change_made_after_the_connection_went_quiet_goes_on_a_new_one() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     eprintln!("flag on the server after {:?}", asked.elapsed());
+}
+
+/// Whether this is test `name`'s own process. If not, runs it in one (and fails if it does): for
+/// a test that wakes the computer, which every connection in the process takes as its own wake,
+/// those of the tests running alongside too.
+async fn in_own_process(name: &str) -> bool {
+    if std::env::var_os("MAIL_TEST_OWN_PROCESS").is_some() {
+        return true;
+    }
+    let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+    test.args(["--exact", name, "--nocapture"]).env("MAIL_TEST_OWN_PROCESS", "1");
+    let out = tokio::task::spawn_blocking(move || test.output()).await.unwrap().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && said.contains("1 passed"), "in its own process:\n{said}");
+    false
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_mail_being_handled_when_the_computer_sleeps_comes_on_a_new_connection() {
+    let Some(mut s) = servers() else { return };
+    if !in_own_process("new_mail_being_handled_when_the_computer_sleeps_comes_on_a_new_connection").await {
+        return;
+    }
+    let user = new_user("slept");
+    let mut other = other_client(&s, &user).await;
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "Delete me", 1), None).await;
+    let relay = Relay::start(s.imap.clone()).await;
+    s.imap = (s.imap.0.clone(), relay.port);
+    let a = app(&s, &user).await;
+    folders_listed(&a).await;
+    until("the message", 30, || a.messages(FolderRole::Inbox).len() == 1).await;
+    // Past the first pass, watching the Inbox.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // New mail is pushed, and waits to be handled until the delete's undo window is over…
+    let id = a.messages(FolderRole::Inbox)[0].id;
+    a.core.apply_action(Action::Trash, &[id], a.folder(FolderRole::Inbox).id).unwrap();
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "Lunch?", 2), None).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // …and meanwhile the computer sleeps: its connections are dead when it wakes.
+    relay.freeze();
+    imap::woke();
+    let woke = Instant::now();
+    // Waiting out the dead connection's stall (a minute) would take longer than this.
+    until("the new mail", 25, || a.subjects(FolderRole::Inbox) == ["Lunch?"]).await;
+    // And the watcher is on a connection that works: what comes next is pushed too.
+    append(&mut other, "INBOX", &raw_message("Jane Doe <jane@example.test>", &user, "Dinner?", 3), None).await;
+    until("the next mail by IDLE", 10, || a.subjects(FolderRole::Inbox).first().map(String::as_str) == Some("Dinner?")).await;
+    eprintln!("both here {:?} after waking", woke.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1054,6 +1290,134 @@ async fn sent_mail_goes_out_and_into_sent_once() {
     })
     .await;
     assert_eq!(on_server(&mut other, "Sent", &subject).await.len(), 1);
+}
+
+/// Waits until `folder` on the server has `n` messages with this subject.
+async fn count(what: &str, c: &mut Connection, folder: &str, subject: &str, n: usize) {
+    let end = Instant::now() + Duration::from_secs(50);
+    loop {
+        let got = on_server(c, folder, subject).await.len();
+        if got == n {
+            return;
+        }
+        assert!(Instant::now() < end, "{what}: {got} in {folder}, not {n}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// The app with its drafts being uploaded, quickly.
+async fn app_with_drafts(s: &Servers, user: &str) -> App {
+    let a = app(s, user).await;
+    folders_listed(&a).await;
+    let core = a.core.clone();
+    tokio::spawn(async move { core.upload_drafts().await });
+    a
+}
+
+/// A draft with an attachment, as the composer saves it.
+fn draft_request(a: &App, subject: &str) -> SendRequest {
+    let file = a.dir.join("notes.txt");
+    std::fs::write(&file, "the attached notes").unwrap();
+    serde_json::from_value(serde_json::json!({
+        "accountId": a.account.id, "to": [{ "name": null, "addr": "jane@example.test" }], "subject": subject, "html": format!("<p>{subject}</p>"),
+        "attachments": [file.to_str().unwrap()], "replyingTo": null, "forwarding": null, "draft": { "subject": subject }, "listed": true,
+    }))
+    .unwrap()
+}
+
+/// The one draft here.
+fn only_draft(a: &App) -> MessageSummary {
+    let rows = a.messages(FolderRole::Drafts);
+    assert_eq!(rows.len(), 1, "one draft here: {rows:?}");
+    rows.into_iter().next().unwrap()
+}
+
+/// A draft written here is saved in the server's Drafts (#24) with its attachments, one copy
+/// however often it changes, and stays one draft here that still opens as it was written.
+/// Deleted from the list it goes to Trash, Undo and all; thrown away or sent, it leaves the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_written_here_is_on_the_server_once_and_leaves_with_it() {
+    let Some(s) = servers() else { return };
+    let user = new_user("updraft");
+    let mut other = other_client(&s, &user).await;
+    let a = app_with_drafts(&s, &user).await;
+    let req = |subject: &str| draft_request(&a, subject);
+    let row = || only_draft(&a);
+    let on_both = |draft: i64| a.core.store.draft_is_on_server(draft).unwrap();
+
+    let id = a.core.save_draft(None, req("Plans")).unwrap();
+    let shown = row();
+    count("uploaded", &mut other, "Drafts", "Plans", 1).await;
+    until("the server's copy taking over", 20, || on_both(id)).await;
+    let now = row();
+    assert_eq!((now.id, now.draft_id), (shown.id, Some(id)), "the same row, still this draft");
+    let uid = on_server(&mut other, "Drafts", "Plans").await[0];
+    assert!(flags_on_server(&mut other, "Drafts", uid).await.iter().any(|f| f.contains("Draft")));
+    let raw = other.fetch_bodies(&[uid]).await.unwrap().remove(0).1;
+    assert!(String::from_utf8_lossy(&raw).contains("notes.txt"), "with its attachment");
+
+    // Saved without a change: nothing to upload. Changed: replaced, on the server and not here.
+    a.core.save_draft(Some(id), req("Plans")).unwrap();
+    assert!(on_both(id));
+    a.core.save_draft(Some(id), req("Better plans")).unwrap();
+    assert!(!on_both(id), "not as it is here");
+    assert_eq!((row().id, row().subject), (shown.id, "Better plans".into()));
+    count("the new version", &mut other, "Drafts", "Better plans", 1).await;
+    count("instead of the old", &mut other, "Drafts", "Plans", 0).await;
+    count("not in Trash", &mut other, "Trash", "Plans", 0).await;
+    until("the new copy taking over", 20, || on_both(id)).await;
+    assert_eq!(row().id, shown.id);
+
+    // Deleted from the list: to Trash on the server, and Undo brings it back as the draft it was.
+    let drafts = a.folder(FolderRole::Drafts).id;
+    let gone = a.core.apply_action(Action::Trash, &[shown.id], drafts).unwrap();
+    assert!(gone.undoable && a.messages(FolderRole::Drafts).is_empty());
+    a.core.undo_action(gone.op_id.unwrap()).unwrap();
+    assert_eq!(row().draft_id, Some(id));
+    a.core.apply_action(Action::Trash, &[shown.id], drafts).unwrap();
+    count("deleted", &mut other, "Trash", "Better plans", 1).await;
+    count("out of Drafts", &mut other, "Drafts", "Better plans", 0).await;
+
+    // Another, thrown away in its window: gone from the server for good.
+    let id = a.core.save_draft(None, req("Second thoughts")).unwrap();
+    count("the second", &mut other, "Drafts", "Second thoughts", 1).await;
+    a.core.discard_draft(id).unwrap();
+    assert!(a.messages(FolderRole::Drafts).is_empty());
+    count("thrown away", &mut other, "Drafts", "Second thoughts", 0).await;
+    count("not in Trash", &mut other, "Trash", "Second thoughts", 0).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(a.messages(FolderRole::Drafts).is_empty(), "and it doesn't come back");
+}
+
+/// Deleted on the phone, a draft goes here too; but one changed here meanwhile stays, with what
+/// was written, and is uploaded again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_deleted_elsewhere_goes_here_unless_it_was_changed_here() {
+    let Some(s) = servers() else { return };
+    let user = new_user("gonedraft");
+    let mut other = other_client(&s, &user).await;
+    let a = app_with_drafts(&s, &user).await;
+    let req = |subject: &str| draft_request(&a, subject);
+    let row = || only_draft(&a);
+    let on_both = |draft: i64| a.core.store.draft_is_on_server(draft).unwrap();
+    let id = a.core.save_draft(None, req("Third")).unwrap();
+    until("the third on the server", 50, || on_both(id)).await;
+    a.core.save_draft(Some(id), req("Third, changed")).unwrap();
+    let uid = on_server(&mut other, "Drafts", "Third").await[0];
+    other.run_op(&mail_core::actions::ServerOp::Expunge { folder: "Drafts".into(), at: uid.into() }).await.unwrap();
+    a.core.check_now().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(row().subject, "Third, changed", "what was written isn't lost");
+    count("uploaded again", &mut other, "Drafts", "Third, changed", 1).await;
+    until("its copy taking over", 20, || on_both(id)).await;
+    let uid = on_server(&mut other, "Drafts", "Third, changed").await[0];
+    other.run_op(&mail_core::actions::ServerOp::Expunge { folder: "Drafts".into(), at: uid.into() }).await.unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !a.messages(FolderRole::Drafts).is_empty() {
+        assert!(Instant::now() < end, "deleted elsewhere, still here");
+        a.core.check_now().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 /// A draft written in another app, opened here and changed: the server's copy goes to Trash,
@@ -1572,4 +1936,37 @@ async fn without_condstore_a_folder_off_screen_has_its_flags_checked_less_often(
     // On screen, it has them checked at once.
     a.core.open_folder(projects.id).unwrap();
     until("the star in the folder on screen", 20, || starred(projects.id)).await;
+}
+
+/// A version of a draft that another app saved under the same Message-ID is never deleted for
+/// ours, and is a draft of its own here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_changed_in_another_app_is_kept_beside_one_changed_here() {
+    let Some(s) = servers() else { return };
+    let user = new_user("twodrafts");
+    let mut other = other_client(&s, &user).await;
+    let a = app_with_drafts(&s, &user).await;
+    let id = a.core.save_draft(None, draft_request(&a, "Trip")).unwrap();
+    until("on the server", 50, || a.core.store.draft_is_on_server(id).unwrap()).await;
+    let uid = on_server(&mut other, "Drafts", "Trip").await[0];
+    let raw = String::from_utf8(other.fetch_bodies(&[uid]).await.unwrap().remove(0).1).unwrap();
+    let header = raw.lines().find(|l| l.starts_with("Message-ID:")).unwrap().to_string();
+    let theirs = format!("{header}\r\nSubject: Trip by phone\r\nFrom: john.doe@example.test\r\nDate: Tue, 22 Dec 2026 10:00:00 +0000\r\n\r\nWritten on the phone\r\n");
+    other.add_whole("Drafts", theirs.as_bytes(), "(\\Draft)", 1_798_000_000, None).await.unwrap();
+    other.run_op(&mail_core::actions::ServerOp::Expunge { folder: "Drafts".into(), at: uid.into() }).await.unwrap();
+    a.core.save_draft(Some(id), draft_request(&a, "Trip from here")).unwrap();
+    count("this one's", &mut other, "Drafts", "Trip from here", 1).await;
+    until("ours on both", 50, || a.core.store.draft_is_on_server(id).unwrap()).await;
+    count("the phone's stays", &mut other, "Drafts", "Trip by phone", 1).await;
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut here: Vec<_> = a.messages(FolderRole::Drafts).into_iter().map(|m| (m.subject, m.draft_id)).collect();
+        here.sort();
+        if here == [("Trip by phone".to_string(), None), ("Trip from here".to_string(), Some(id))] {
+            break;
+        }
+        assert!(Instant::now() < end, "both here: {here:?}");
+        a.core.check_now().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }

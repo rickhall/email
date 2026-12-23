@@ -23,6 +23,10 @@ onChanged('google', () => void reloadGoogleStatus(false));
 export const googleReady = (s: GoogleStatus | null = googleStatus()) => !!(s?.clientId || s?.builtIn);
 
 export const googleLink = (accountId: number) => googleStatus()?.links.find((l) => l.accountId === accountId) ?? null;
+/** Whether an account's contacts are Outlook's, not Google's. */
+export const isOutlook = (accountId: number | null | undefined) => accountId != null && googleLink(accountId)?.kind === 'outlook';
+/** The most addresses and phone numbers an Outlook contact holds (as `ocontacts::too_many`). */
+export const OUTLOOK_MAX = { emails: 3, phones: 5 };
 
 let running: Promise<void> | null = null;
 /** Sync (one account, or all linked), then show what came in. One at a time. */
@@ -32,7 +36,8 @@ export function syncGoogle(accountId?: number): Promise<void> {
     if (!s || s.links.length === 0) return;
     const changed = await api.googleSync(accountId ?? null).catch(() => false);
     if (changed) await reloadCards();
-    await reloadGoogleStatus(false);
+    // The other windows too: their groups, and when it was synced (Sync now is in Settings').
+    await reloadGoogleStatus();
   };
   const mine: Promise<void> = (running ?? Promise.resolve()).then(go, go).finally(() => {
     // Only the last one queued clears it: one still waiting behind this keeps its place.

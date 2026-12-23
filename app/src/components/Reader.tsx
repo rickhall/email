@@ -19,6 +19,7 @@ import { pendingSnooze } from './Snooze';
 import { searchTag, TagChips } from './Tags';
 import { runAction } from '../lib/actions';
 import { ForwardIcon, ImageIcon, MailIcon, PaperclipIcon, ReplyIcon } from './Icons';
+import { InviteCard } from './InviteCard';
 import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
 import { UnsubscribeButton } from './Unsubscribe';
 import { SenderCheckMark } from './SenderCheck';
@@ -611,6 +612,8 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
             <Show when={h().attachments.some((a) => a.name.toLowerCase() === SETTINGS_ATTACHMENT) ? readerMessageId() : null} keyed>
               {(id) => <SettingsBanner messageId={id} />}
             </Show>
+            {/* A meeting invitation: with the message, so the text under it doesn't move. */}
+            <Show when={ready()?.d}>{(d) => <Show when={d().invite}>{(i) => <InviteCard detail={d()} invite={i()} />}</Show>}</Show>
             <div class="reader-body">
               <Switch>
                 <Match when={phase() === 'error'}>

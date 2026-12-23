@@ -3,6 +3,8 @@ import { setShowRecipientAddresses, setShowSenderAddress, showRecipientAddresses
 import { Portal } from 'solid-js/web';
 import { AiAppsSection } from './AiApps';
 import { GoogleClientNote, GoogleContactsField } from './GoogleContacts';
+import { DirectoryField } from './DirectoryField';
+import { googleStatus } from '../lib/googleContacts';
 import { BrowserSignIn, SwitchToGoogle } from './AccountSignIn';
 import { attachmentSearch, domainRules, httpPictures, setAttachmentSearch, setDomainRules, setHttpPictures } from '../lib/privacy';
 import { chatEnter, setChatEnter, setUndoSeconds, undoSeconds, UNDO_SECONDS, type ChatEnter } from '../lib/compose';
@@ -87,6 +89,19 @@ export function showAccountPage(accountId: number): void {
   setSection('accounts');
   setAccountPage(accountId);
   setAccountTab('identity');
+}
+
+/** `SettingsAt.at` for an account's Services tab. */
+const SERVICES = 'services';
+/** Settings › Accounts › an account's page, at its Services tab (where its contacts are connected). */
+export function openAccountServices(accountId: number): void {
+  if (inWindow && !isSettingsWindow) {
+    void openSettingsWindow({ at: SERVICES, accountId }).catch((e) => console.warn('open_settings', e));
+    return;
+  }
+  openSettings('accounts');
+  setAccountPage(accountId);
+  setAccountTab(SERVICES);
 }
 
 /** Settings in a window of its own (the desktop app, on this branch: the proof of concept);
@@ -1158,16 +1173,33 @@ function AccountPage(props: { d: AccountDetails }) {
             </Field>
           </Match>
           <Match when={tab() === 'services'}>
-            <Show when={account()?.provider === 'gmail' ? account() : undefined}>
-              {(a) => (
-                <Field label={t('settings.account.googleContacts')}>
-                  <GoogleContactsField account={a()} />
-                </Field>
-              )}
-            </Show>
-            <Show when={account()?.auth === 'microsoft' ? account() : undefined}>
-              {(a) => <GraphField account={a()} onMessage={setMsg} />}
-            </Show>
+            <div class="st-services">
+              <Show when={account()?.provider === 'gmail' ? account() : undefined}>
+                {(a) => (
+                  <Field label={t('settings.account.googleContacts')}>
+                    <GoogleContactsField account={a()} />
+                  </Field>
+                )}
+              </Show>
+              <Show when={account()?.auth === 'microsoft' && account()?.sharedOf == null ? account() : undefined}>
+                {(a) => (
+                  <Field label={t('settings.account.outlookContacts')}>
+                    <GoogleContactsField account={a()} />
+                  </Field>
+                )}
+              </Show>
+              <Show when={account()?.auth === 'microsoft' ? account() : undefined}>
+                {(a) => <GraphField account={a()} onMessage={setMsg} />}
+              </Show>
+              {/* Last: which accounts have one is known a moment later, and nothing above moves. */}
+              <Show when={googleStatus()?.directories?.some((d) => d.accountId === props.d.id) ? account() : undefined}>
+                {(a) => (
+                  <Field label={t('settings.account.companyDirectory')}>
+                    <DirectoryField account={a()} />
+                  </Field>
+                )}
+              </Show>
+            </div>
           </Match>
           <Match when={tab() === 'notifications'}>
             <AccountNotificationsTab d={props.d} onError={(text) => setMsg({ text, error: true })} />
@@ -1858,6 +1890,10 @@ if (!isSettingsWindow) {
 function showAt(to: SettingsAt) {
   if (to.at && SECTIONS.some((x) => x.id === to.at)) setSection(to.at as SettingsSection);
   setAccountPage(to.accountId);
+  if (to.at === SERVICES) {
+    setSection('accounts');
+    setAccountTab(SERVICES);
+  }
 }
 
 /** The whole page of Settings' window. */

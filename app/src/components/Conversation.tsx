@@ -16,9 +16,10 @@ import {
   conversationFocus,
   takeConversationFocus,
 } from '../state';
-import { ChatIcon, ChevronIcon, ForwardIcon, ImageIcon, PaperclipIcon, ReplyIcon, RoleIcon } from './Icons';
+import { ChatIcon, ChevronIcon, ForwardIcon, ImageIcon, PaperclipIcon, PencilIcon, ReplyIcon, RoleIcon } from './Icons';
+import { renameChat } from './ChatList';
 import { ChatView } from './ChatView';
-import { isLocalChat, marksChats, setLocalChat } from '../lib/chats';
+import { chatName, isLocalChat, marksChats, setLocalChat } from '../lib/chats';
 import { showToast } from './Toast';
 import { chatLike } from '../lib/chat';
 import { WhoStrip } from './WhoStrip';
@@ -35,6 +36,7 @@ import { isDraftMessage, openDraftSummary } from '../lib/compose';
 import { t } from '../locales';
 import { commandFor } from '../lib/shortcuts';
 import { isTextInput } from './ShortcutsSheet';
+import { InviteCard } from './InviteCard';
 import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
 import { UnsubscribeButton } from './Unsubscribe';
 import { SenderCheckMark } from './SenderCheck';
@@ -265,6 +267,7 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
           </Show>
         </div>
       </Show>
+      <Show when={body.shown()?.d}>{(d) => <Show when={d().invite}>{(i) => <InviteCard detail={d()} invite={i()} class="cm-invite" />}</Show>}</Show>
       <div class="cm-body">
         <Switch>
           <Match when={body.phase() === 'error'}>
@@ -677,6 +680,8 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
 
   // As a chat (#131): every message of the conversation but those in Trash or Spam, and drafts.
   const chat = () => state.chat || isLocalChat(thread.id);
+  /** The user's own name for the chat, in the subject's place (opened from Chats, from the start). */
+  const name = () => (chat() || !state.loaded ? chatName(thread.id) : null);
   /** The switch: marked on the server (it shows at once; back as it was if that fails), or here. */
   async function setChat(on: boolean) {
     if (!marksChats(thread.folderId)) return setLocalChat(thread.id, on);
@@ -767,11 +772,17 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
     <div class="conv-view">
       {/* Subject stays put; only the cards below scroll. */}
       <header class="conv-head reader-band" data-tauri-drag-region={DRAG}>
-        {/* The subject, and the switch to see the conversation as a chat (#131) on its right. */}
+        {/* The subject, and the switch to see the conversation as a chat (#131) on its right. A
+            chat's can be the user's own name for it. */}
         <div class="conv-title" data-tauri-drag-region={DRAG}>
-          <h1 class="reader-subject" title={subject()}>
-            {subject()}
+          <h1 class="reader-subject" title={name() ? t('chat.subjectIs', { subject: subject() }) : subject()}>
+            {name() ?? subject()}
           </h1>
+          <Show when={chat()}>
+            <button class="icon-btn chat-rename" title={t('chat.rename')} aria-label={t('chat.rename')} onClick={() => renameChat({ id: thread.id, subject: subject(), chatName: name() })}>
+              <PencilIcon size={15} />
+            </button>
+          </Show>
           <button
             class="chat-switch"
             classList={{ on: chat(), suggest: chatSuggested() }}

@@ -216,6 +216,37 @@ export interface MessageDetail {
   /** How to leave the list it came from, by its List-Unsubscribe headers (#117); null for mail
    *  without them, the user's own, and mail in Trash or Spam. */
   unsubscribe?: UnsubscribeOffer | null;
+  /** The meeting invitation it carries, for the card over it. */
+  invite?: Invite | null;
+}
+
+export type InviteAnswer = 'accepted' | 'tentative' | 'declined';
+
+/** When an event starts or ends: a day (`date`, for its end the last one), a moment (`at`, Unix
+ *  seconds), or a time in a zone the invitation doesn't explain (`local` "2026-12-24T10:00",
+ *  `zone`; no zone: the same time wherever one is). */
+export interface InviteTime {
+  date: string | null;
+  at: number | null;
+  local: string | null;
+  zone: string | null;
+}
+
+export interface Invite {
+  /** `event`: sent for information, nothing to answer; `reply`: a guest's answer to the user's. */
+  kind: 'request' | 'cancel' | 'reply' | 'event';
+  summary: string;
+  start: InviteTime | null;
+  end: InviteTime | null;
+  location: string | null;
+  /** who an answer goes to */
+  organizer: Addr | null;
+  guests: { name: string | null; addr: string; answer: InviteAnswer | null; optional: boolean }[];
+  repeats: 'daily' | 'weekly' | 'monthly' | 'yearly' | null;
+  oneOfSeries: boolean;
+  answerable: boolean;
+  /** what the user answered: their reply in Sent, else what the organizer had */
+  answered: InviteAnswer | null;
 }
 
 /** Best first: a POST (only with a DKIM signature the account's server checked, covering both
@@ -281,14 +312,21 @@ export interface ListFilter {
 /** A person in the address book (id 0: not saved yet). */
 export interface Card {
   id: number;
+  /** the whole name; the core works it out when `first` or `last` changes */
   name: string;
+  first: string;
+  last: string;
   emails: string[];
   phones: string[];
+  /** what each of `emails` and `phones` is, at the same place: Google's names ("work", "homeFax") or the user's own; "" for none */
+  emailLabels: string[];
+  phoneLabels: string[];
   company: string;
   notes: string;
-  /** a Google contact of this account (null: kept only here); for a new card, where to make it */
+  /** a Google or Outlook contact of this account (null: kept only here); for a new card, where to make it */
   google?: number | null;
-  /** a Google contact's groups (`contactGroups/…`, see GoogleLink.groups); changed in Google */
+  /** its groups there (Google's `contactGroups/…`, Outlook's `category/…`, see GoogleLink.groups), changed there;
+   *  kept only here: `local/…` (`setCardGroup`) */
   groups?: string[];
 }
 
@@ -331,15 +369,17 @@ export interface McpLogEntry {
   ok: boolean;
 }
 
-/** A group in Google Contacts ("label" there): My Contacts, Starred, or one of the user's. */
+/** A group in Google Contacts ("label" there): My Contacts, Starred, or one of the user's. Or
+ *  an Outlook category. */
 export interface ContactGroup {
-  /** `contactGroups/…` */
+  /** `contactGroups/…`, `category/…` */
   resource: string;
   name: string;
 }
-/** An account linked to its Google contacts. */
+/** An account linked to its Google contacts, or (`kind`) its Outlook ones. */
 export interface GoogleLink {
   accountId: number;
+  kind: 'google' | 'outlook';
   googleEmail: string;
   /** last good sync, Unix seconds */
   synced: number | null;
@@ -347,6 +387,8 @@ export interface GoogleLink {
   count: number;
   /** its groups, in the order shown (My Contacts, Starred, then the user's own by name) */
   groups: ContactGroup[];
+  /** what can be done here with its contacts' pictures (missing: anything) */
+  photos?: 'any' | 'change' | 'none';
 }
 /** A value with Google's name for its kind ("Mobile", "Work"; may be empty). */
 export interface Labeled {
@@ -359,15 +401,13 @@ export interface ContactDay {
   month: number;
   day: number;
 }
-/** What Google has for a contact beyond what the address book edits (shown, edited there). */
+/** What Google or Outlook has for a contact beyond what the address book edits (shown, edited there). */
 export interface ContactDetails {
   /** data: URL */
   photo: string | null;
   title: string;
   department: string;
   nicknames: string[];
-  emails: Labeled[];
-  phones: Labeled[];
   addresses: Labeled[];
   birthday: ContactDay | null;
   /** [date, kind] */
@@ -375,7 +415,7 @@ export interface ContactDetails {
   websites: Labeled[];
   relations: Labeled[];
   chat: Labeled[];
-  /** The contact in Google Contacts. */
+  /** The contact in Google Contacts or Outlook on the web. */
   link: string | null;
 }
 export interface GoogleStatus {
@@ -384,6 +424,19 @@ export interface GoogleStatus {
   /** this build has the app's own client: Google sign-in works without the user's */
   builtIn: boolean;
   links: GoogleLink[];
+  /** the work accounts that have a company directory, and whether it's searched */
+  directories?: { accountId: number; on: boolean }[];
+  /** the groups of contacts kept only here (`local/…`) */
+  localGroups?: ContactGroup[];
+}
+
+/** Someone in a work account's company directory. */
+export interface DirectoryPerson {
+  id: string;
+  name: string;
+  first: string;
+  last: string;
+  email: string;
 }
 
 /** Writing help (Claude, with the user's own API key). */
@@ -473,6 +526,8 @@ export interface ThreadSummary {
   folderId: number;
   /** subject of the first message in the thread */
   subject: string;
+  /** the user's own name for it, in the list of chats only (`set_chat_name`) */
+  chatName?: string | null;
   /** sender display names (or addresses), most recent first, unique, max 4 */
   participants: string[];
   /** everyone in it but the user, senders and recipients, each address once, newest first, max 8 */
@@ -785,6 +840,7 @@ export interface OpenMessagePayload {
 /** Native macOS menu bar commands. */
 export type MenuActionId =
   | 'search'
+  | 'print'
   | 'toggle-threaded'
   | 'toggle-scope'
   | 'add-account'
@@ -880,6 +936,9 @@ export interface CommandMap {
   delete_identity: { args: { id: number }; ret: void };
   list_cards: { args: undefined; ret: Card[] };
   save_card: { args: { card: Card }; ret: number };
+  save_local_group: { args: { resource: string | null; name: string }; ret: string };
+  delete_local_group: { args: { resource: string }; ret: void };
+  set_card_group: { args: { cardId: number; resource: string; on: boolean }; ret: void };
   delete_card: { args: { id: number }; ret: void };
   ai_status: { args: undefined; ret: AiStatus };
   ai_set_key: { args: { key: string | null }; ret: void };
@@ -930,6 +989,7 @@ export interface CommandMap {
   };
   list_chats: { args: { accountId: number | null; extra: number[]; offset: number; limit: number }; ret: ThreadPage };
   set_chat: { args: { threadId: number; on: boolean }; ret: void };
+  set_chat_name: { args: { threadId: number; name: string }; ret: void };
   get_sync_status: { args: undefined; ret: SyncStatus[] };
   check_now: { args: undefined; ret: void };
   set_read: { args: { id: number; read: boolean }; ret: void };
@@ -964,6 +1024,7 @@ export interface CommandMap {
   account_logos: { args: undefined; ret: { accountId: number; dataUrl: string }[] };
   google_status: { args: undefined; ret: GoogleStatus };
   contact_details: { args: { cardId: number }; ret: ContactDetails | null };
+  set_card_photo: { args: { cardId: number; dataUrl: string | null }; ret: void };
   message_source: { args: { id: number }; ret: string };
   mcp_status: { args: undefined; ret: McpStatus };
   set_mcp_settings: { args: { settings: McpSettings }; ret: void };
@@ -972,6 +1033,10 @@ export interface CommandMap {
   set_google_client: { args: { id: string | null; secret: string | null }; ret: void };
   google_connect: { args: { accountId: number }; ret: string };
   google_disconnect: { args: { accountId: number }; ret: void };
+  outlook_contacts_connect: { args: { accountId: number }; ret: void };
+  directory_connect: { args: { accountId: number }; ret: void };
+  directory_disconnect: { args: { accountId: number }; ret: void };
+  directory_search: { args: { accountId: number; query: string; limit: number }; ret: DirectoryPerson[] };
   google_sync: { args: { accountId: number | null }; ret: boolean };
   set_account_logo: { args: { accountId: number; dataUrl: string | null }; ret: void };
   list_tags: { args: undefined; ret: TagDef[] };
@@ -999,6 +1064,7 @@ export interface CommandMap {
   open_draft: { args: { id: number }; ret: unknown };
   delete_draft: { args: { id: number }; ret: void };
   open_compose: { args: { draftId: number }; ret: void };
+  open_print: { args: { target: { ids: number[] } | { threadId: number; folderId: number } }; ret: void };
   open_settings: { args: { at: string | null; accountId: number | null }; ret: boolean };
   settings_shown: { args: Record<string, never>; ret: void };
   file_info: { args: { paths: string[] }; ret: FileInfo[] };
@@ -1012,6 +1078,7 @@ export interface CommandMap {
   allow_remote_domain: { args: { id: number }; ret: string };
   unsubscribe: { args: { id: number; method: UnsubscribeMethod }; ret: UnsubscribeOutcome };
   unsubscribe_counts: { args: { id: number }; ret: ListCounts };
+  answer_invite: { args: { id: number; answer: InviteAnswer; delaySecs: number }; ret: SendQueued };
   remote_senders: { args: undefined; ret: string[] };
   domain_rules: { args: undefined; ret: boolean };
   set_domain_rules: { args: { on: boolean }; ret: void };

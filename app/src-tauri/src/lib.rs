@@ -153,6 +153,13 @@ async fn unsubscribe(
     Ok(outcome)
 }
 
+/// Answer the invitation in message `id`: an email to its organizer, which Undo takes back for
+/// `delay_secs`.
+#[tauri::command]
+async fn answer_invite(core: State<'_, Arc<Core>>, id: i64, answer: mail_core::invite::InviteAnswer, delay_secs: Option<u32>) -> Res<SendQueued> {
+    core.answer_invite(id, answer, delay_secs).await.map_err(err)
+}
+
 /// How much of a list's mail is here, and read (the Unsubscribe button's tooltip).
 #[tauri::command]
 async fn unsubscribe_counts(core: State<'_, Arc<Core>>, id: i64) -> Res<ListCounts> {
@@ -289,6 +296,12 @@ async fn list_chats(core: State<'_, Arc<Core>>, account_id: Option<i64>, extra: 
 #[tauri::command]
 async fn set_chat(core: State<'_, Arc<Core>>, thread_id: i64, on: bool) -> Res<()> {
     core.set_chat(thread_id, on).map_err(err)
+}
+
+/// The user's own name for a chat, kept on this computer; empty: its subject again.
+#[tauri::command]
+async fn set_chat_name(core: State<'_, Arc<Core>>, thread_id: i64, name: String) -> Res<()> {
+    core.set_chat_name(thread_id, &name).map_err(err)
 }
 
 #[tauri::command]
@@ -575,6 +588,32 @@ async fn google_connect(app: tauri::AppHandle, core: State<'_, Arc<Core>>, accou
     Ok(email)
 }
 
+/// Connect a Microsoft account's Outlook contacts (browser sign-in), then a first sync.
+#[tauri::command]
+async fn outlook_contacts_connect(app: tauri::AppHandle, core: State<'_, Arc<Core>>, account_id: i64) -> Res<()> {
+    let core = core.inner().clone();
+    core.outlook_connect(account_id, |url| open_sign_in(&app, &url)).await.map_err(err)?;
+    let _ = core.google_sync(account_id).await;
+    Ok(())
+}
+
+/// Turn on searching a work account's company directory (browser sign-in).
+#[tauri::command]
+async fn directory_connect(app: tauri::AppHandle, core: State<'_, Arc<Core>>, account_id: i64) -> Res<()> {
+    core.directory_connect(account_id, |url| open_sign_in(&app, &url)).await.map_err(err)
+}
+
+#[tauri::command]
+async fn directory_disconnect(core: State<'_, Arc<Core>>, account_id: i64) -> Res<()> {
+    core.directory_disconnect(account_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn directory_search(core: State<'_, Arc<Core>>, account_id: i64, query: String, limit: usize) -> Res<Vec<mail_core::directory::Person>> {
+    core.directory_search(account_id, &query, limit).await.map_err(err)
+}
+
 #[tauri::command]
 async fn google_disconnect(core: State<'_, Arc<Core>>, account_id: i64) -> Res<()> {
     core.google_disconnect(account_id).map_err(err)
@@ -585,6 +624,12 @@ async fn google_disconnect(core: State<'_, Arc<Core>>, account_id: i64) -> Res<(
 #[tauri::command]
 async fn contact_details(core: State<'_, Arc<Core>>, card_id: i64) -> Res<Option<mail_core::gcontacts::Details>> {
     core.inner().clone().contact_details(card_id).await.map_err(err)
+}
+
+/// Choose a contact's picture (a JPEG as a data: URL; null: none).
+#[tauri::command]
+async fn set_card_photo(core: State<'_, Arc<Core>>, card_id: i64, data_url: Option<String>) -> Res<()> {
+    core.set_card_photo(card_id, data_url.as_deref()).map_err(err)
 }
 
 /// Sync one account's Google contacts (null: all); whether anything changed here.
@@ -1250,6 +1295,22 @@ async fn save_card(core: State<'_, Arc<Core>>, card: mail_core::addressbook::Car
     core.save_card(card).map_err(err)
 }
 
+/// Make or rename a group of contacts kept only here.
+#[tauri::command]
+async fn save_local_group(core: State<'_, Arc<Core>>, resource: Option<String>, name: String) -> Res<String> {
+    core.save_local_group(resource.as_deref(), &name).map_err(err)
+}
+
+#[tauri::command]
+async fn delete_local_group(core: State<'_, Arc<Core>>, resource: String) -> Res<()> {
+    core.delete_local_group(&resource).map_err(err)
+}
+
+#[tauri::command]
+async fn set_card_group(core: State<'_, Arc<Core>>, card_id: i64, resource: String, on: bool) -> Res<()> {
+    core.set_card_group(card_id, &resource, on).map_err(err)
+}
+
 #[tauri::command]
 async fn delete_card(core: State<'_, Arc<Core>>, id: i64) -> Res<()> {
     core.delete_card(id).map_err(err)
@@ -1823,6 +1884,8 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "address-book", "Address Book", true, Some("CmdOrCtrl+Shift+B"))?,
             &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "print", "Print…", true, Some("CmdOrCtrl+P"))?,
+            &PredefinedMenuItem::separator(app)?,
             // ⌘W: closes a compose window (asking about its draft), hides the main one.
             &PredefinedMenuItem::close_window(app, None)?,
         ],
@@ -2115,6 +2178,45 @@ async fn open_settings(app: tauri::AppHandle, at: Option<String>, account_id: Op
     Ok(true)
 }
 
+/// Print a message or a conversation (`target`, as lib/windows.ts's `PrintTarget`): a window of its
+/// own with it as it prints, which asks for the system's print dialog once it's all in. Each is
+/// a new one, gone when it's closed.
+#[tauri::command]
+async fn open_print(app: tauri::AppHandle, target: serde_json::Value) -> Res<()> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let label = format!("print-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let opener = app.clone();
+    let nav_opener = app.clone();
+    let (new_label, nav_label) = (label.clone(), label.clone());
+    let size = (820.0, 860.0);
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::default())
+        .title("Print")
+        .background_color(tauri::window::Color(255, 255, 255, 255))
+        .initialization_script(format!("window.__EMAIL_WINDOW = 'print'; window.__PRINT = {target};"))
+        .inner_size(size.0, size.1)
+        .min_inner_size(480.0, 360.0);
+    if let Some((x, y)) = window_state::over_main(&app, size) {
+        builder = builder.position(x, y);
+    }
+    let window = builder
+        // Links in the message open in the browser, as in the main window.
+        .on_new_window(move |url, _features| {
+            open_link(&opener, &new_label, url.as_str());
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .on_navigation(move |url| {
+            if is_app_url(url) {
+                return true;
+            }
+            open_link(&nav_opener, &nav_label, url.as_str());
+            false
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    reload_when_page_ends(&window);
+    Ok(())
+}
+
 /// Settings' window has drawn itself: how long since it was asked for.
 #[tauri::command]
 fn settings_shown() {
@@ -2247,6 +2349,12 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(macos_menu).on_menu_event(|app, event| {
         let id = event.id().as_ref().to_string();
+        // ⌘P in a print window prints that one again.
+        let printing = app.webview_windows().into_values().find(|w| w.label().starts_with("print-") && w.is_focused().unwrap_or(false));
+        if let (Some(w), "print") = (printing, id.as_str()) {
+            let _ = w.print();
+            return;
+        }
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.show();
             let _ = w.set_focus();
@@ -2337,6 +2445,8 @@ pub fn run() {
                 if let Err(e) = core.start() {
                     tracing::error!("starting sync: {e:#}");
                 }
+                let drafts = core.clone();
+                tauri::async_runtime::spawn(async move { drafts.upload_drafts().await });
                 forward_events(handle, core).await;
             });
             Ok(())
@@ -2373,6 +2483,9 @@ pub fn run() {
             sender_messages,
             list_cards,
             save_card,
+            save_local_group,
+            delete_local_group,
+            set_card_group,
             delete_card,
             ai_status,
             ai_set_key,
@@ -2402,6 +2515,7 @@ pub fn run() {
             allow_remote_domain,
             unsubscribe,
             unsubscribe_counts,
+            answer_invite,
             account_logos,
             google_status,
             mcp_status,
@@ -2412,8 +2526,13 @@ pub fn run() {
             set_google_client,
             google_connect,
             google_disconnect,
+            outlook_contacts_connect,
+            directory_connect,
+            directory_disconnect,
+            directory_search,
             google_sync,
             contact_details,
+            set_card_photo,
             set_account_logo,
             remote_senders,
             domain_rules,
@@ -2432,6 +2551,7 @@ pub fn run() {
             get_thread,
             list_chats,
             set_chat,
+            set_chat_name,
             update_password,
             change_smtp_server,
             set_keep_attachments,
@@ -2483,6 +2603,7 @@ pub fn run() {
             delete_draft,
             open_compose,
             open_settings,
+            open_print,
             settings_shown,
             file_info,
             account_details,
