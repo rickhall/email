@@ -8909,13 +8909,14 @@ body.dragging-message * {
 }
 .ct-full-name {
   margin: 0;
-  line-height: normal;
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
 }
+/* (One line height, read or edited: the font's own differs from what a field gets.) */
 .ct-form .ct-head .ct-big {
   margin-bottom: 0;
+  line-height: 1.4;
   padding: 4px 0;
   border: 1px solid transparent;
 }
