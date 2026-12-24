@@ -12,7 +12,7 @@ export function Flyout(props: { width: number }) {
   let el!: HTMLDivElement;
   const close = () => setFlyout(false);
 
-  // Picking a folder closes it.
+  // Another folder opened closes it (picking one in it does too, the open one as well: Sidebar).
   createEffect(on(selectedFolderId, close, { defer: true }));
 
   onMount(() => {

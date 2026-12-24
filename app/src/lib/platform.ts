@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js';
-/** Platform class on <html> ("macos" | "windows" | "linux") for platform-specific chrome.
- *  `?mac` forces macOS (browser mock / design checks). */
+/** Platform class on <html> ("macos" | "windows" | "linux", and "ios" on an iPhone or iPad) for
+ *  platform-specific chrome. `?mac` forces macOS (browser mock / design checks). */
 export type Platform = 'macos' | 'windows' | 'linux';
 
 function detect(): Platform {
@@ -17,14 +17,19 @@ function detect(): Platform {
 }
 
 export const platform: Platform = detect();
-document.documentElement.classList.add(platform);
+/** An iPhone or iPad: a Mac's keys (`platform`), without its window. (An iPad says it's a Mac; no
+ *  Mac has a touch screen.) */
+export const ios = platform === 'macos' && navigator.maxTouchPoints > 1;
+document.documentElement.classList.add(ios ? 'ios' : platform);
+/** A phone or tablet, Android's or Apple's (see `lib/phone.ts`). */
+export const mobile = ios || /Android/.test(navigator.userAgent);
 
 /**
  * Value for `data-tauri-drag-region`. Only macOS drags the window from pane tops (its title
  * bar is an overlay); elsewhere the native title bar does that, and "false" stops Tauri's drag
  * script from swallowing mouse presses (and with them text selection) in those areas.
  */
-export const DRAG: 'true' | 'false' = platform === 'macos' ? 'true' : 'false';
+export const DRAG: 'true' | 'false' = platform === 'macos' && !ios ? 'true' : 'false';
 
 // A window in the background doesn't animate: its continuous animations (sync spinner and
 // progress bar, loading shimmer) pause while another window, like a compose window, has

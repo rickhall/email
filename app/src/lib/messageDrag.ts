@@ -43,9 +43,19 @@ export interface DragSource {
   onClick?: () => void;
 }
 
+/** The last press was a finger's. A tap is also told as a mouse press, but only once the finger is
+ *  up: a drag begun then would wait for the next touch, a scroll, and take that for its own. */
+let touched = false;
+if (typeof window !== 'undefined') window.addEventListener('pointerdown', (e) => (touched = e.pointerType === 'touch'), true);
+
 /** Press on a message row: moving 5px drags it (or the rows picked with it) to a folder. */
 export function startMessageDrag(e: MouseEvent, o: DragSource): void {
   if (e.button !== 0 || msgDrag()) return;
+  // A finger scrolls the list; it doesn't drag.
+  if (touched) {
+    o.onClick?.();
+    return;
+  }
   const startX = e.clientX;
   const startY = e.clientY;
   let started = false;
@@ -109,6 +119,7 @@ export function startMessageDrag(e: MouseEvent, o: DragSource): void {
   const finish = (drop: boolean) => {
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onCancel);
     window.removeEventListener('keydown', onKey, true);
     window.removeEventListener('blur', onCancel);
     clearTimeout(hoverTimer);
@@ -161,6 +172,7 @@ export function startMessageDrag(e: MouseEvent, o: DragSource): void {
   };
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onCancel);
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('blur', onCancel);
 }

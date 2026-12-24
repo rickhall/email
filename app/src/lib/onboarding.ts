@@ -1,6 +1,7 @@
 import { createSignal } from 'solid-js';
 import { isTauri } from '../api';
 import { localSetting, onUnlessOff } from './settings';
+import { phone } from './phone';
 
 // The setup questions (components/Onboarding.tsx): a few choices worth making early, asked once
 // a moment after the main window first has an account. Each question has an id; the ones
@@ -11,6 +12,9 @@ import { localSetting, onUnlessOff } from './settings';
 /** The questions, in the order they're asked. */
 export const QUESTIONS = ['theme', 'keys', 'pictures', 'computer'] as const;
 export type Question = (typeof QUESTIONS)[number];
+/** The ones there's something to ask here: a phone has no shortcut keys, and decides itself what
+ *  starts and what opens links. */
+const questions = (): Question[] => QUESTIONS.filter((q) => !phone() || (q !== 'keys' && q !== 'computer'));
 
 const [answered, setAnswered] = localSetting<string[]>('onboarding.answered', (raw) =>
   Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [],
@@ -24,7 +28,7 @@ export const onboardingEnabled =
 /** The questions not answered yet, in order. */
 export function unanswered(): Question[] {
   const done = new Set(answered());
-  return QUESTIONS.filter((q) => !done.has(q));
+  return questions().filter((q) => !done.has(q));
 }
 
 /** Passed (Next, or Done): not asked again. */
@@ -73,5 +77,5 @@ export function accountAsked(id: number): void {
 /** Settings › General: every question again, now. */
 export function askAgain(): void {
   setAnswered([]);
-  ask([...QUESTIONS]);
+  ask(questions());
 }

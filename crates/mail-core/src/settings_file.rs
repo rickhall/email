@@ -70,6 +70,10 @@ pub struct AccountSettings {
     /// the file. It has no sign-in or servers of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opens_through: Option<String>,
+    /// A Microsoft account: its mail through Microsoft Graph (true) or IMAP. None: a file from
+    /// before this was in it (`by_graph`), or not a Microsoft account's own mailbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_by_graph: Option<bool>,
     /// The name its mail is sent under.
     pub sender_name: String,
     #[serde(default)]
@@ -231,6 +235,7 @@ pub fn export(store: &Store, ui: Map<String, Value>, own_google_client: bool, no
             sign_in: auth_name(a.auth).into(),
             servers,
             opens_through,
+            mail_by_graph: (a.auth == AuthKind::Microsoft && a.shared_of.is_none()).then_some(a.mail_graph),
             sender_name: a.display_name.clone(),
             nickname: a.nickname.clone(),
             mark_letter: a.mark_letter.clone(),
@@ -401,6 +406,8 @@ struct Connection {
     host: String,
     port: u16,
     smtp: Option<(String, u16)>,
+    /// Its mail through Microsoft Graph, not IMAP (`by_graph`).
+    graph: bool,
 }
 
 impl Connection {
@@ -425,7 +432,14 @@ fn connection(a: &AccountSettings) -> Result<Connection> {
         (Provider::Imap, _, Some(Servers { smtp_host: Some(h), smtp_port, .. })) => Some((h.clone(), smtp_port.unwrap_or(465))),
         _ => None,
     };
-    Ok(Connection { provider, auth, host, port, smtp })
+    Ok(Connection { provider, auth, host, port, smtp, graph: auth == AuthKind::Microsoft && by_graph(a) })
+}
+
+/// Whether a Microsoft account's mail goes through Microsoft Graph: as the file says. One from
+/// before it did: for a personal address, as when it's added (some of those never open over
+/// IMAP); a work account's organization may not allow Graph, so IMAP.
+fn by_graph(a: &AccountSettings) -> bool {
+    a.mail_by_graph.unwrap_or_else(|| crate::oauth::personal_address(&a.email))
 }
 
 /// The accounts here, of those in `ticked`, that `apply` would point at other servers or sign in
@@ -542,6 +556,11 @@ pub fn apply(store: &Store, file: &SettingsFile, ticked: &[String], settings: bo
                         store.set_imap_server(l.id, &c.host, c.port)?;
                         store.set_account_auth(l.id, c.auth)?;
                         store.set_smtp_server(l.id, smtp)?;
+                        // Signing in otherwise: its mail the file's way too. Else it stays as it
+                        // is here: Graph needs a sign-in of its own.
+                        if l.auth != c.auth {
+                            store.set_mail_graph(l.id, c.graph)?;
+                        }
                     }
                     l.id
                 }
@@ -549,6 +568,7 @@ pub fn apply(store: &Store, file: &SettingsFile, ticked: &[String], settings: bo
                     let added = store.insert_account(&a.email, &a.sender_name, c.provider, &c.host, c.port)?;
                     store.set_account_auth(added.id, c.auth)?;
                     store.set_smtp_server(added.id, smtp)?;
+                    store.set_mail_graph(added.id, c.graph)?;
                     applied.added.push(added.id);
                     added.id
                 }
@@ -709,6 +729,54 @@ mod tests {
         }
         let file = parse(&serde_json::to_vec(&json).unwrap()).unwrap();
         assert!(file.accounts.iter().all(|a| a.notifications == AccountNotifications::default()));
+    }
+
+    #[test]
+    fn a_microsoft_accounts_mail_goes_the_way_it_does_there() {
+        let (from, dir) = johns();
+        let m = from.insert_account("john@outlook.example", "John Doe", Provider::Outlook, "outlook.office365.com", 993).unwrap();
+        from.set_account_auth(m.id, AuthKind::Microsoft).unwrap();
+        from.set_mail_graph(m.id, true).unwrap();
+        let mut file = parse(&serde_json::to_vec(&export(&from, Map::new(), false, 1).unwrap()).unwrap()).unwrap();
+        let says = |f: &SettingsFile| f.accounts.iter().map(|a| (a.email.clone(), a.mail_by_graph)).collect::<HashMap<_, _>>();
+        let said = says(&file);
+        assert_eq!(said["john@outlook.example"], Some(true));
+        assert_eq!(said["john@example.net"], Some(false));
+        for other in ["john.doe@example.com", "jd@example.org", "team@example.net"] {
+            assert_eq!(said[other], None, "{other}");
+        }
+        let graph = |s: &Store| s.accounts().unwrap().into_iter().map(|a| (a.email, a.mail_graph)).collect::<HashMap<_, _>>();
+        let (to, dir2) = store();
+        apply(&to, &file, &all(&file), true).unwrap();
+        let here = graph(&to);
+        assert!(here["john@outlook.example"], "it signs in for Graph");
+        assert!(["john@example.net", "john.doe@example.com", "jd@example.org", "team@example.net"].iter().all(|a| !here[*a]), "{here:?}");
+
+        // A file from before it said so: a personal address as when it's added, a work one on IMAP.
+        file.accounts.iter_mut().for_each(|a| a.mail_by_graph = None);
+        let (to_old, dir3) = store();
+        apply(&to_old, &file, &all(&file), true).unwrap();
+        let here = graph(&to_old);
+        assert!(here["john@outlook.example"]);
+        assert!(!here["john@example.net"]);
+
+        // One here already, signed in the same way, keeps its own way; one that signed in with a
+        // password takes the file's, and back.
+        let (used, dir4) = store();
+        let a = used.insert_account("john@outlook.example", "John", Provider::Outlook, "outlook.office365.com", 993).unwrap();
+        used.set_account_auth(a.id, AuthKind::Microsoft).unwrap();
+        used.set_smtp_server(a.id, Some(crate::oauth::microsoft_smtp("john@outlook.example"))).unwrap();
+        apply(&used, &file, &all(&file), false).unwrap();
+        assert!(!graph(&used)["john@outlook.example"], "Graph needs a sign-in it hasn't had");
+        used.set_account_auth(a.id, AuthKind::Password).unwrap();
+        apply(&used, &file, &all(&file), false).unwrap();
+        assert!(graph(&used)["john@outlook.example"]);
+        file.accounts.iter_mut().filter(|a| a.email == "john@outlook.example").for_each(|a| a.sign_in = "password".into());
+        apply(&used, &file, &all(&file), false).unwrap();
+        assert!(!graph(&used)["john@outlook.example"], "no Graph with a password");
+        for d in [dir, dir2, dir3, dir4] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]

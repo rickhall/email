@@ -37,27 +37,33 @@ after(async () => {
 const PLATFORMS = {
   linux: { ua: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', platform: 'Linux x86_64', name: 'Linux' },
   windows: { ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', platform: 'Win32', name: 'Windows' },
+  android: { ua: 'Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.0.0 Mobile Safari/537.36', platform: 'Linux aarch64', name: 'Android' },
+  ios: { ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148', platform: 'iPhone', name: 'iOS' },
   macos: { ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', platform: 'MacIntel', name: 'macOS' },
 };
 
-/** The app in a new page. `platform` ('linux', 'windows', 'macos'): run as on that system,
+/** The app in a new page. `platform` ('linux', 'windows', 'macos', 'android', 'ios'): run as on that system,
  *  whatever this computer is (else as this one), for a test of one system's chrome.
  *  `graphQuestion`: the mock's Microsoft account on IMAP is asked, a few seconds after start,
  *  whether to get its mail through Microsoft Graph, as the app does once; else it's taken as
- *  asked, so the question can't come over a slow test's steps. */
-async function open({ threaded, query = '', init, platform, graphQuestion = false }) {
+ *  asked, so the question can't come over a slow test's steps. `touch`: it has a touch screen. */
+async function open({ threaded, query = '', init, platform, graphQuestion = false, touch = false }) {
   const as = platform ? PLATFORMS[platform] : null;
   const context = await browser.newContext({
     viewport: { width: 1400, height: 850 },
+    ...(touch ? { hasTouch: true } : {}),
     locale: 'en-US',
     timezoneId: 'America/New_York',
     ...(as ? { userAgent: as.ua } : {}),
+    ...(platform === 'android' || platform === 'ios' ? { hasTouch: true, isMobile: true } : {}),
   });
   if (as) {
     await context.addInitScript(({ platform, name }) => {
       Object.defineProperty(Navigator.prototype, 'platform', { get: () => platform });
       Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => ({ platform: name, brands: [], mobile: false }) });
     }, as);
+    // (Chrome says one finger, whatever the device.)
+    if (platform === 'ios') await context.addInitScript(() => Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { get: () => 5 }));
   }
   await context.clock.setFixedTime(NOW);
   if (!graphQuestion) {
@@ -6842,6 +6848,7 @@ describe('images', () => {
       const subject = (await row.locator('.row-subject').textContent()).trim();
       await row.click();
       await hasText(reader(page), subject, 'the reply-to-be is open');
+      const replyDate = await page.locator('.reader .band-meta time').getAttribute('datetime');
       await page.locator('[aria-label="Move to…"]').first().click();
       await page.locator('.move-picker .mp-filter').fill('Sent');
       await page.locator('.move-picker .mp-row', { hasText: 'Sent' }).first().click();
@@ -6849,21 +6856,27 @@ describe('images', () => {
       await page.fill('.search-field input', '');
       const sent = page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Sent/ }).first();
       const banner = page.locator('.reader .remote-banner');
+      // Each message is waited for, by its date: the reader follows a click a moment later, and
+      // what's in it until then (its banner, a menu opened on that) is the message before's.
+      const openReply = async () => {
+        await sent.click();
+        await page.locator(`.folder-layer .row[data-id="${reply}"]`).click();
+        await page.locator(`.reader .band-meta time[datetime="${replyDate}"]`).waitFor();
+        await page.locator('.reader iframe').waitFor();
+      };
       // The original's images don't load yet: nor the reply's.
-      await sent.click();
-      await page.locator(`.folder-layer .row[data-id="${reply}"]`).click();
+      await openReply();
       await banner.waitFor();
       // Always from the original's sender: the reply's load too (a rule for its own sender, the
       // user, wouldn't).
       await page.fill('.search-field input', 'from:lumengoods');
       await page.locator(`.search-layer .row[data-id="${original}"]`).click();
+      await page.locator(`.reader .band-meta time:not([datetime="${replyDate}"])`).waitFor();
       await choose(banner.locator('.sel.remote-always'), 'From news@lumengoods.com');
       await banner.waitFor({ state: 'detached' });
       await page.fill('.search-field input', '');
-      await sent.click();
-      await page.locator(`.folder-layer .row[data-id="${reply}"]`).click();
+      await openReply();
       await hasText(reader(page), subject, 'the reply is open');
-      await page.locator('.reader iframe').waitFor();
       await banner.waitFor({ state: 'detached', timeout: 3000 }).catch(() => assert.fail('the banner stays: its images are blocked'));
       assert.deepEqual(errors, []);
     } finally {
@@ -8353,6 +8366,9 @@ describe('notifications', () => {
 });
 
 describe('language', () => {
+  /** The list's groups are there: until they come, a single one holds their place. */
+  const groupsShown = (page) => page.locator('.folder-layer .group-label').nth(1).waitFor();
+
   test('Settings › General › Language: Simplified Chinese (a draft, English where it has no text yet), and back', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {
@@ -8425,7 +8441,7 @@ describe('language', () => {
       const started = page.waitForEvent('load');
       await choose(page.locator('.sel.st-language'), 'Dansk');
       await started;
-      await page.waitForSelector('.folder-layer .row');
+      await groupsShown(page);
       // The list's groups by date: their names, not English's.
       const heads = () => page.locator('.folder-layer .group-head .group-label').allTextContents();
       const dated = await heads();
@@ -8610,6 +8626,7 @@ describe('language', () => {
       const placeholder = await page.locator('.search-field input').getAttribute('placeholder');
       assert.match(placeholder, / durchsuchen · Alles$/);
       // The list's groups by date.
+      await groupsShown(page);
       const dated = await page.locator('.folder-layer .group-head .group-label').allTextContents();
       assert.ok(dated.some((h) => ['Heute', 'Gestern', 'Letzte Woche'].includes(h)), `German periods among ${dated}`);
       // View options.
@@ -9846,6 +9863,61 @@ describe('drag to folder', () => {
     }
   });
 
+  test('a finger scrolls: the list after a tap on a message, and the sidebar from a favorite or an account; nothing is dragged', async () => {
+    const { page, errors, context, close } = await open({ threaded: false, query: '&many', touch: true });
+    try {
+      const touch = await context.newCDPSession(page);
+      const at = (type, x, y) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+      const swipe = async (x, from, to) => {
+        const step = Math.sign(to - from) * 20;
+        await at('touchStart', x, from);
+        for (let y = from + step; Math.abs(to - y) >= 20; y += step) await at('touchMove', x, y);
+        await at('touchEnd');
+        await page.waitForTimeout(100);
+      };
+      for (const name of ['Receipts', 'Archive']) {
+        await page.locator('.sidebar .account .folder', { hasText: name }).first().click({ button: 'right' });
+        await page.locator('.ctx-menu .vm-item', { hasText: 'Add to favorites' }).click();
+        await page.locator('.sidebar .favorites .folder', { hasText: name }).waitFor();
+      }
+      // Seen at any moment, not only at the end: a drag, and the places the favorites and accounts are in.
+      const order = () => page.evaluate(() => [...document.querySelectorAll('.sidebar [data-fav-key], .sidebar .account')].map((e) => e.dataset.favKey ?? e.dataset.accountId).join());
+      const before = await order();
+      await page.evaluate(() => {
+        window.dragged = 0;
+        new MutationObserver(() => {
+          if (document.querySelector('.drag-ghost') || document.body.classList.contains('dragging-message')) window.dragged++;
+        }).observe(document.body, { childList: true, attributes: true });
+      });
+      // A tap comes to the page as a mouse press once the finger is already up.
+      const row = rows(page).nth(1);
+      await row.tap();
+      await page.waitForFunction((id) => document.querySelector('.folder-layer .row.selected')?.dataset.id === id, await row.getAttribute('data-id'));
+      const list = await page.locator('.folder-layer .list-scroll').first().boundingBox();
+      await swipe(list.x + 100, list.y + 500, list.y + 200);
+      await swipe(list.x + 100, list.y + 500, list.y + 200);
+      assert.equal(await page.evaluate(() => window.dragged), 0, 'no message is dragged');
+      assert.ok((await page.locator('.folder-layer .list-scroll').first().evaluate((e) => e.scrollTop)) > 0, 'the list scrolled');
+      for (const what of ['.sidebar [data-fav-key]', '.sidebar .account .account-head']) {
+        const b = await page.locator(what).first().boundingBox();
+        await swipe(b.x + 40, b.y + b.height / 2, b.y + b.height / 2 + 160);
+      }
+      assert.equal(await order(), before, 'the favorites and accounts stay in their order');
+      // A mouse still drags.
+      await page.locator('.folder-layer .list-scroll').first().evaluate((e) => (e.scrollTop = 0));
+      const m = await rows(page).nth(2).boundingBox();
+      await page.mouse.move(m.x + 80, m.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(m.x + 120, m.y + 60, { steps: 5 });
+      await page.locator('.drag-ghost').waitFor();
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('Esc cancels a drag into the folder panel, which stays open', async () => {
     const { page, errors, close } = await open({ threaded: false });
     try {
@@ -10037,6 +10109,39 @@ describe('drag to folder', () => {
       await page.waitForTimeout(5300);
       await other.click();
       await page.locator('.folder-layer .row', { hasText: subject }).first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('the folder panel (the sidebar folded)', () => {
+  test('a folder or a saved search picked in it closes it, the one already open too', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      // A saved search, among the favorites.
+      await page.locator('.search-field input').fill('invoice');
+      await page.locator('.save-search-btn').click();
+      await page.locator('.prompt').getByRole('button', { name: 'Add' }).click();
+      await page.locator('.sidebar .favorites .saved-search').waitFor();
+      await page.keyboard.press('ControlOrMeta+1');
+      await page.waitForSelector('.app.rail-mode');
+      const panel = page.locator('div.flyout');
+      const pick = async (what) => {
+        await page.locator('.rail-all-folders').click();
+        await panel.waitFor();
+        await what.click();
+        await panel.waitFor({ state: 'detached', timeout: 5000 });
+      };
+      const folder = panel.locator('.account .folder', { hasText: 'Receipts' }).first();
+      const search = panel.locator('.favorites .saved-search');
+      await pick(folder);
+      await page.waitForFunction(() => !document.querySelector('.search-field input').value);
+      await pick(folder);
+      await pick(search);
+      await page.waitForFunction(() => document.querySelector('.search-field input').value === 'invoice');
+      await pick(search);
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -14515,4 +14620,55 @@ describe('a conversation as a chat', () => {
       await close();
     }
   });
+});
+
+// (Only what's left out there: the app isn't laid out for a phone yet.)
+describe('on a phone', () => {
+  for (const platform of ['android', 'ios', 'macos']) {
+    const phone = platform !== 'macos';
+    test(`${platform}: what needs another window, a keyboard or a computer is ${phone ? 'left out' : 'there'}`, async () => {
+      const { page, errors, close } = await open({ threaded: true, platform, query: '&onboarding&chat' });
+      try {
+        // The setup questions: not the keys, nor what starts and what opens links.
+        const dialog = page.locator('.setup-questions');
+        await dialog.waitFor();
+        assert.match(await dialog.locator('.ob-count').textContent(), phone ? /1 of 2/ : /1 of 4/);
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'detached' });
+
+        // A message's menus, in the list and on its card: no Print….
+        const prints = (menu) => menu.locator('.vm-item', { hasText: 'Print' }).count();
+        const row = page.locator('.folder-layer .row', { hasText: 'Saturday' }).first();
+        await row.click({ button: 'right' });
+        const menu = page.locator('.ctx-menu');
+        await menu.locator('.vm-item', { hasText: 'Show source' }).waitFor();
+        assert.equal((await prints(menu)) > 0, !phone);
+        await page.keyboard.press('Escape');
+        await row.click();
+        await page.locator('.card-msg .card-acts [aria-label="More actions"]').last().click({ force: true });
+        const card = page.locator('.card-menu');
+        await card.waitFor();
+        assert.equal((await prints(card)) > 0, !phone);
+        await page.keyboard.press('Escape');
+
+        // Settings: no AI apps, no keyboard; under General, not what the phone itself decides.
+        await page.keyboard.press('ControlOrMeta+,');
+        const nav = page.locator('.st-nav');
+        await nav.waitFor();
+        const sections = (await nav.locator('.st-nav-item').allTextContents()).map((s) => s.trim());
+        for (const s of ['AI apps', 'Keyboard and trackpad']) assert.equal(sections.includes(s), !phone, `${s}: ${sections}`);
+        assert.ok(sections.includes('Notifications'), String(sections));
+        await nav.locator('.st-nav-item', { hasText: 'General' }).click();
+        await page.locator('.st-field', { hasText: 'Setup questions' }).waitFor();
+        for (const f of ['At login', 'Default mail app']) assert.equal((await page.locator('.st-field', { hasText: f }).count()) > 0, !phone, f);
+
+        // An iPhone has a Mac's keys, not its window: no title bar over the page to drag it by.
+        assert.equal(await page.evaluate(() => document.documentElement.classList.contains('macos')), !phone);
+        assert.equal((await page.locator('[data-tauri-drag-region="true"]').count()) > 0, !phone);
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    });
+  }
 });

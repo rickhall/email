@@ -861,14 +861,15 @@ impl Core {
         }
         // Its mail through Graph: Graph's sign-in, which renews Graph's own token too.
         if account.mail_graph {
-            return self.enable_graph(account.id, open).await;
+            self.enable_graph(account.id, open).await?;
+        } else {
+            let (email, refresh) = self.microsoft_sign_in(Some(&account.email), open, false, false).await?;
+            if !email.eq_ignore_ascii_case(&account.email) {
+                bail!("You signed in as {email}, not {}. Sign in with that account instead.", account.email);
+            }
+            self.secrets.set(&account.email, &refresh)?;
+            self.restart_account(account.id)?;
         }
-        let (email, refresh) = self.microsoft_sign_in(Some(&account.email), open, false, false).await?;
-        if !email.eq_ignore_ascii_case(&account.email) {
-            bail!("You signed in as {email}, not {}. Sign in with that account instead.", account.email);
-        }
-        self.secrets.set(&account.email, &refresh)?;
-        self.restart_account(account.id)?;
         for shared in self.shared_accounts(account.id)? {
             self.restart_account(shared.id)?;
         }
@@ -1218,7 +1219,7 @@ impl Core {
 
     /// The browser sign-in: (address, refresh token), checked by signing in to IMAP with it.
     /// `mail_by_graph`: the account's mail goes through Microsoft Graph, so a mailbox IMAP
-    /// won't open is what's expected, not a failure.
+    /// won't open, or an account it refuses, is no failure.
     async fn microsoft_sign_in(&self, login_hint: Option<&str>, open: impl FnOnce(String), graph: bool, mail_by_graph: bool) -> Result<(String, String)> {
         let (email, refresh, access) = self.microsoft_browser(login_hint, open, graph).await?;
         self.microsoft_imap_check(&email, access, mail_by_graph).await?;
@@ -1278,8 +1279,8 @@ impl Core {
         let result = loop {
             tries += 1;
             match imap::connect(&cfg).await {
-                Err(e) if imap::is_not_opened_error(&e) && mail_by_graph => {
-                    tracing::info!("microsoft sign-in: the mailbox doesn't open over IMAP; its mail goes through Microsoft Graph");
+                Err(e) if mail_by_graph => {
+                    tracing::info!("microsoft sign-in: the mailbox doesn't open over IMAP; its mail goes through Microsoft Graph: {e:#}");
                     return Ok(());
                 }
                 Err(e) if imap::is_not_opened_error(&e) && tries < 4 => {

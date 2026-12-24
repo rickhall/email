@@ -14,6 +14,7 @@ import { ArchiveIcon, ClockIcon, DeleteForeverIcon, ForwardIcon, InboxIcon, Junk
 import { forwardAsAttachments, startReply } from '../lib/compose';
 import { openContextMenu, type MenuItem } from './ContextMenu';
 import { printMessage } from './BodyMenu';
+import { phone } from '../lib/phone';
 import { t } from '../locales';
 
 // ------------------------------------------------------------- popover placement
@@ -900,17 +901,19 @@ function CardMenu(props: {
             </button>
           )}
         </For>
-        {/* This message alone (Ctrl/⌘+P prints the conversation). */}
-        <button
-          role="menuitem"
-          class="vm-item"
-          onClick={() => {
-            props.onClose(true);
-            printMessage(props.target.ids[0]);
-          }}
-        >
-          <span class="vm-label">{t('messageMenu.print')}</span>
-        </button>
+        {/* This message alone (Ctrl/⌘+P prints the conversation). Not on a phone: it opens a window. */}
+        <Show when={!phone()}>
+          <button
+            role="menuitem"
+            class="vm-item"
+            onClick={() => {
+              props.onClose(true);
+              printMessage(props.target.ids[0]);
+            }}
+          >
+            <span class="vm-label">{t('messageMenu.print')}</span>
+          </button>
+        </Show>
       </div>
     </Portal>
   );

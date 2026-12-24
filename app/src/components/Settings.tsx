@@ -43,6 +43,7 @@ import { SendAsGroup } from './SendAs';
 import { autoUpdates, checkForUpdate, restartToUpdate, setAutoUpdates, updateStatus, watchUpdateStatus } from '../lib/updates';
 import { AiSection } from './AiSettings';
 import { platform } from '../lib/platform';
+import { phone } from '../lib/phone';
 import { Modal } from './Modal';
 import { askAgain, askNewAccounts, setAskNewAccounts } from '../lib/onboarding';
 import { Choice, DefaultMailApp, PictureLevels, StartAtLogin, ThemePicker } from './SettingsControls';
@@ -71,6 +72,8 @@ const SECTIONS: { id: SettingsSection; title: string }[] = [
   { id: 'keyboard', title: t('settings.sections.keyboard') },
   { id: 'troubleshooting', title: t('settings.sections.troubleshooting') },
 ];
+/** Not on a phone: other programs can't reach the app there, and there's no keyboard to set up. */
+const NOT_ON_PHONE: SettingsSection[] = ['aiapps', 'keyboard'];
 
 const [open, setOpen] = createSignal(false);
 const [section, setSectionSig] = createSignal<SettingsSection>(loadPref<SettingsSection>('ui.settingsSection', 'accounts'));
@@ -95,7 +98,7 @@ export function showAccountPage(accountId: number): void {
 const SERVICES = 'services';
 /** Settings › Accounts › an account's page, at its Services tab (where its contacts are connected). */
 export function openAccountServices(accountId: number): void {
-  if (inWindow && !isSettingsWindow) {
+  if (inWindow() && !isSettingsWindow) {
     void openSettingsWindow({ at: SERVICES, accountId }).catch((e) => console.warn('open_settings', e));
     return;
   }
@@ -105,12 +108,13 @@ export function openAccountServices(accountId: number): void {
 }
 
 /** Settings in a window of its own (the desktop app, on this branch: the proof of concept);
- *  the browser preview, which the tests drive, keeps the dialog. */
-const inWindow = isTauri;
+ *  the browser preview, which the tests drive, keeps the dialog, and a phone has only the one
+ *  window. */
+const inWindow = () => isTauri && !phone();
 
 /** Open Settings (at `at`, else where it was last). */
 export function openSettings(at?: SettingsSection): void {
-  if (inWindow && !isSettingsWindow) {
+  if (inWindow() && !isSettingsWindow) {
     const accountId = folderById(selectedFolderId())?.accountId ?? (accounts()?.length === 1 ? accounts()![0]!.id : null);
     void openSettingsWindow({ at: at ?? null, accountId }).catch((e) => console.warn('open_settings', e));
     return;
@@ -1379,9 +1383,11 @@ function GeneralSection() {
         </Field>
       </SettingsGroup>
       <SettingsGroup title={t('settings.general.startup')}>
-        <Field label={t('settings.general.atLogin')} class="st-field-top">
-          <StartAtLogin />
-        </Field>
+        <Show when={!phone()}>
+          <Field label={t('settings.general.atLogin')} class="st-field-top">
+            <StartAtLogin />
+          </Field>
+        </Show>
         <Field label={t('settings.general.setupQuestions')} class="st-field-top">
           <div class="st-stack">
             <button class="btn secondary" onClick={askAgain}>
@@ -1500,11 +1506,13 @@ function GeneralSection() {
           </div>
         </Field>
       </SettingsGroup>
-      <SettingsGroup title={t('settings.general.emailLinks')}>
-        <Field label={t('settings.general.defaultApp')}>
-          <DefaultMailApp />
-        </Field>
-      </SettingsGroup>
+      <Show when={!phone()}>
+        <SettingsGroup title={t('settings.general.emailLinks')}>
+          <Field label={t('settings.general.defaultApp')}>
+            <DefaultMailApp />
+          </Field>
+        </SettingsGroup>
+      </Show>
       <SettingsGroup title={t('settings.general.anotherComputer')}>
         <Field label={t('settings.general.settings')} class="st-field-top">
           <SendSettings />
@@ -1736,7 +1744,7 @@ function SettingsBody(props: { focus: () => void; onClose?: () => void }) {
     <>
       <nav class="st-nav" aria-label={t('settings.sectionsLabel')}>
         <h2>{t('settings.title')}</h2>
-        <For each={SECTIONS}>
+        <For each={SECTIONS.filter((s) => !phone() || !NOT_ON_PHONE.includes(s.id))}>
           {(s) => (
             <>
               <button

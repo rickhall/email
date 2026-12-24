@@ -20,7 +20,7 @@ import { openAccountServices } from './Settings';
 import { PasswordDialog } from './PasswordPrompt';
 import { restartToUpdate, updateStatus } from '../lib/updates';
 import { showToast } from './Toast';
-import { toggleSidebar } from '../lib/layout';
+import { setFlyout, toggleSidebar } from '../lib/layout';
 import { DRAG, platform } from '../lib/platform';
 import { msgDrag } from '../lib/messageDrag';
 import { folderLayout, isInboxPath, ROLE_ORDER, roleFolders, type TreeNode } from '../lib/folderLayout';
@@ -508,6 +508,13 @@ function Badge(props: { n: number; muted?: boolean }) {
   );
 }
 
+/** A folder picked: slid out over the list (`Flyout`), the folders go away again, for the one
+ *  already open too. */
+function pickFolder(id: number) {
+  selectFolder(id);
+  setFlyout(false);
+}
+
 /** A folder's row: a special one (Inbox, Archive…) in its account, or a favorite. A special folder
  *  with subfolders (`node`) has a chevron in its left margin, so it lines up with those without. */
 function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?: boolean; node?: TreeNode }) {
@@ -548,7 +555,7 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
           favSuppressClick = false;
           return;
         }
-        selectFolder(props.folder.id);
+        pickFolder(props.folder.id);
       }}
       onContextMenu={(e) => folderMenu(e, props.folder)}
       title={
@@ -617,6 +624,7 @@ function SavedSearchRow(props: { search: SavedSearch }) {
         }
         setMainView('mail');
         openSavedSearch(props.search);
+        setFlyout(false);
       }}
       onContextMenu={(e) => savedSearchMenu(e, props.search, e.currentTarget)}
       title={tip()}
@@ -652,7 +660,7 @@ function TreeItem(props: { node: TreeNode }) {
         data-account-id={selectable() ? n().folder!.accountId : undefined}
         onClick={() => {
           const f = n().folder;
-          if (f && f.selectable) selectFolder(f.id);
+          if (f && f.selectable) pickFolder(f.id);
           else if (hasKids()) toggleNode(n());
         }}
         onContextMenu={(e) => {
@@ -721,7 +729,8 @@ function moveFavByKey(e: KeyboardEvent, key: string | null) {
 /** Press on a favorite (a folder or a saved search): a click opens it; moving 5px up or down
  *  drags it to a new place. */
 function startFavDrag(e: PointerEvent, key: string | null) {
-  if (e.button !== 0 || key == null) return;
+  // (A finger scrolls the list instead.)
+  if (e.button !== 0 || e.pointerType === 'touch' || key == null) return;
   const list = (e.currentTarget as HTMLElement).closest('.favorites');
   if (!list) return;
   const rows = [...list.querySelectorAll<HTMLElement>(':scope > [data-fav-key]')];
@@ -800,7 +809,8 @@ let suppressClick = false;
 
 /** Press on an account header: a click toggles it; moving 5px drags it to a new place. */
 function startAccountDrag(e: PointerEvent, id: number, index: number) {
-  if (e.button !== 0) return;
+  // (A finger scrolls the list instead.)
+  if (e.button !== 0 || e.pointerType === 'touch') return;
   const container = (e.currentTarget as HTMLElement).closest('.sidebar-scroll');
   if (!container) return;
   const sections = [...container.querySelectorAll<HTMLElement>(':scope > .account')];
