@@ -34,7 +34,7 @@ fn err(e: anyhow::Error) -> String {
 
 #[tauri::command]
 async fn list_accounts(core: State<'_, Arc<Core>>) -> Res<Vec<Account>> {
-    core.accounts().map_err(err)
+    timed("list_accounts", || core.accounts()).map_err(err)
 }
 
 /// Args arrive as top-level camelCase keys (`displayName`, `imapHost`, ...).
@@ -56,7 +56,7 @@ async fn add_account(
 
 #[tauri::command]
 async fn list_folders(core: State<'_, Arc<Core>>, account_id: i64) -> Res<Vec<Folder>> {
-    core.folders(account_id).map_err(err)
+    timed("list_folders", || core.folders(account_id)).map_err(err)
 }
 
 #[tauri::command]
@@ -92,10 +92,14 @@ async fn list_groups(
 }
 
 /// `allow_remote` is enforced by the reader's iframe CSP; the core always returns the same
-/// sanitized HTML.
+/// sanitized HTML. `ahead`: not opened yet, so nothing is downloaded for it and no window waits
+/// (it isn't `timed`: what one does wait on goes first).
 #[tauri::command]
-async fn get_message(core: State<'_, Arc<Core>>, id: i64, allow_remote: Option<bool>) -> Res<Option<MessageDetail>> {
+async fn get_message(core: State<'_, Arc<Core>>, id: i64, allow_remote: Option<bool>, ahead: Option<bool>) -> Res<Option<MessageDetail>> {
     let _ = allow_remote;
+    if ahead.unwrap_or(false) {
+        return core.stored_message(id).map_err(err);
+    }
     timed("get_message", || core.get_message(id)).map_err(err)
 }
 
@@ -323,14 +327,15 @@ async fn account_storage(core: State<'_, Arc<Core>>) -> Res<Vec<AccountStorage>>
     tauri::async_runtime::spawn_blocking(move || core.account_storage()).await.map_err(|e| e.to_string())?.map_err(err)
 }
 
-/// Run a read the window waits on, logging it when slow (to see whether reads slow down over a
-/// long session). `wait_ms` is the part spent waiting for the read connection while another
-/// read held it, `reads` how many times it was taken; `what` names the command and, for the
+/// Run a read the window waits on, over the connections kept for those (`store::for_window`),
+/// logging it when slow (to see whether reads slow down over a long session). `wait_ms` is the
+/// part spent waiting for a connection while other reads held them, `reads` how many times one
+/// was taken; `what` names the command and, for the
 /// common ones, its arguments (formatted only when logged).
 fn timed<T>(what: impl std::fmt::Display, f: impl FnOnce() -> T) -> T {
     mail_core::store::take_read_wait();
     let started = std::time::Instant::now();
-    let out = f();
+    let out = mail_core::store::for_window(f);
     let ms = started.elapsed().as_millis() as u64;
     let (wait, reads) = mail_core::store::take_read_wait();
     if ms > 200 {
@@ -611,7 +616,12 @@ async fn directory_disconnect(core: State<'_, Arc<Core>>, account_id: i64) -> Re
 
 #[tauri::command]
 async fn directory_search(core: State<'_, Arc<Core>>, account_id: i64, query: String, limit: usize) -> Res<Vec<mail_core::directory::Person>> {
-    core.directory_search(account_id, &query, limit).await.map_err(err)
+    core.directory_search(account_id, &query, limit).await.map_err(|e| match e.downcast_ref::<mail_core::oauth::SignInNeeded>() {
+        // (The page says this, in the user's language, with a button.)
+        Some(why) if why.second_step() => "sign-in-needed:second-step".into(),
+        Some(_) => "sign-in-needed".into(),
+        None => err(e),
+    })
 }
 
 #[tauri::command]
@@ -678,10 +688,10 @@ fn open_link(app: &tauri::AppHandle, from: &str, url: &str) {
     }
 }
 
+/// A sign-in page, opened as a link is, from the window in use: it was just asked for there.
 fn open_sign_in(app: &tauri::AppHandle, url: &str) {
-    if let Err(e) = app.opener().open_url(url, None::<&str>) {
-        tracing::warn!("opening the sign-in page: {e}");
-    }
+    let from = app.webview_windows().into_iter().find(|(_, w)| w.is_focused().unwrap_or(false)).map(|(label, _)| label);
+    open_link(app, from.as_deref().unwrap_or("main"), url);
 }
 
 #[tauri::command]
@@ -768,7 +778,7 @@ async fn result_folders(core: State<'_, Arc<Core>>, ids: Vec<i64>, folder_id: Op
 
 #[tauri::command]
 async fn message_in_folder(core: State<'_, Arc<Core>>, id: i64, folder_id: Option<i64>) -> Res<bool> {
-    core.message_in_folder(id, folder_id).map_err(err)
+    timed("message_in_folder", || core.message_in_folder(id, folder_id)).map_err(err)
 }
 
 /// Where opened attachments are written before handing them to the default app. Cleared at
@@ -1188,7 +1198,7 @@ async fn next_unread(
 
 #[tauri::command]
 async fn list_tags(core: State<'_, Arc<Core>>) -> Res<Vec<mail_core::tags::TagDef>> {
-    core.tags().map_err(err)
+    timed("list_tags", || core.tags()).map_err(err)
 }
 
 /// Create (keyword omitted) or update a tag definition; returns its keyword.
@@ -1414,6 +1424,9 @@ async fn forward_events(app: tauri::AppHandle, core: Arc<Core>) {
                 Ok(CoreEvent::MessagesChanged { folder_ids }) => folders_dirty.extend(folder_ids),
                 Ok(CoreEvent::FoldersChanged { account_id }) => { accounts_dirty.insert(account_id); }
                 Ok(CoreEvent::MessageReady { id }) => { let _ = app.emit("message-ready", IdPayload { id }); }
+                Ok(CoreEvent::MessageReplaced { from, to, folder_id, thread_id }) => {
+                    let _ = app.emit("message-replaced", serde_json::json!({ "from": from, "to": to, "folderId": folder_id, "threadId": thread_id }));
+                }
                 Ok(CoreEvent::ActionFailed { message, code }) => { let _ = app.emit("action-failed", ActionFailedPayload { message, code }); }
                 Ok(CoreEvent::Sync(status)) => { let _ = app.emit("sync-status", status); }
                 Ok(CoreEvent::Sent { account_id, id }) => {
@@ -2260,10 +2273,17 @@ async fn show_data_dir(app: tauri::AppHandle) -> Res<()> {
     app.opener().reveal_item_in_dir(dir.join("mail.db")).map_err(|e| e.to_string())
 }
 
-/// The web inspector for the calling window.
+/// The web inspector for the main window (which comes forward with it), or for the calling one.
 #[tauri::command]
-async fn open_devtools(window: tauri::WebviewWindow) -> Res<()> {
-    window.open_devtools();
+async fn open_devtools(app: tauri::AppHandle, window: tauri::WebviewWindow, main: bool) -> Res<()> {
+    if !main {
+        window.open_devtools();
+    } else if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        w.open_devtools();
+    }
     Ok(())
 }
 
@@ -2296,6 +2316,40 @@ async fn reply_context(core: State<'_, Arc<Core>>, id: i64, mode: ReplyMode) -> 
 #[tauri::command]
 async fn cancel_send(core: State<'_, Arc<Core>>, id: i64) -> Res<Option<serde_json::Value>> {
     core.cancel_send(id).map_err(err)
+}
+
+#[tauri::command]
+async fn unsent(core: State<'_, Arc<Core>>, id: i64) -> Res<Option<mail_core::model::Unsent>> {
+    core.unsent(id).map_err(err)
+}
+
+#[tauri::command]
+async fn send_again(core: State<'_, Arc<Core>>, id: i64) -> Res<()> {
+    core.send_again(id).map_err(err)
+}
+
+/// When message `id` goes out, if it's to be sent later (#26) and its time hasn't come.
+#[tauri::command]
+async fn scheduled(core: State<'_, Arc<Core>>, id: i64) -> Res<Option<mail_core::model::Scheduled>> {
+    core.scheduled(id).map_err(err)
+}
+
+/// Message `id`, to be sent later (#26), at another time (Unix ms), or now (none): its queue entry.
+#[tauri::command]
+async fn reschedule_send(core: State<'_, Arc<Core>>, id: i64, send_at: Option<i64>) -> Res<Option<i64>> {
+    core.reschedule_send(id, send_at).await.map_err(err)
+}
+
+/// Message `id`, to be sent later, for the composer to show while it's taken back.
+#[tauri::command]
+async fn scheduled_draft(core: State<'_, Arc<Core>>, id: i64) -> Res<mail_core::model::TakenBack> {
+    core.scheduled_draft(id).map_err(err)
+}
+
+/// Take back message `id`, to be sent later, to edit it.
+#[tauri::command]
+async fn edit_scheduled(core: State<'_, Arc<Core>>, id: i64) -> Res<mail_core::model::TakenBack> {
+    core.edit_scheduled(id).await.map_err(err)
 }
 
 #[tauri::command]
@@ -2375,7 +2429,10 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
-        .plugin(tauri_plugin_opener::init())
+        // (On Linux without its click handler for links in the page, a chat's or a plain-text
+        // message's: it starts xdg-open, so the browser didn't come forward. They're new windows
+        // then, as the links in a message's frame are: `open_link`.)
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(!cfg!(target_os = "linux")).build())
         .plugin(tauri_plugin_dialog::init())
         // Paste as plain text (⇧⌘V / Ctrl+Shift+V) reads the clipboard's text itself.
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -2611,6 +2668,12 @@ pub fn run() {
             open_devtools,
             suggest_addresses,
             cancel_send,
+            unsent,
+            send_again,
+            scheduled,
+            reschedule_send,
+            scheduled_draft,
+            edit_scheduled,
             list_tags,
             set_tag,
             delete_tag,

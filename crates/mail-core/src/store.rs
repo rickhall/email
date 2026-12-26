@@ -60,8 +60,26 @@ fn sender_auth_of(account: Option<&Account>, from_addr: &str, own: bool, raw: &[
     }
 }
 
+/// A message's send state: null, it isn't in the queue; -1, it couldn't be sent; 0, it's on its
+/// way (the undo window, a retry); -2, its keywords say when it goes out (#26, one waiting in the
+/// server's Drafts); else that time, Unix seconds (one only here). Read with `send_state`.
+const SEND_STATE: &str = "coalesce(
+                     (SELECT CASE WHEN o.failed IS NOT NULL THEN -1 WHEN o.scheduled=1 THEN max(1, o.not_before/1000) ELSE 0 END
+                      FROM outgoing o WHERE o.id = m.pending_send),
+                     CASE WHEN m.keywords LIKE '%$send-%' AND EXISTS (SELECT 1 FROM entries se JOIN folders sf ON sf.id = se.folder_id
+                         WHERE se.message_id = m.id AND sf.role = 'drafts') THEN -2 END)";
+
+/// `SEND_STATE` as a row has it, with the message's keywords: sending, not sent, and when it
+/// goes out.
+fn send_state(s: Option<i64>, keywords: &str) -> (bool, bool, Option<i64>) {
+    match s {
+        Some(-2) => (false, false, crate::tags::sends_at(&crate::tags::parse(keywords))),
+        s => (s == Some(0), s == Some(-1), s.filter(|&at| at > 0)),
+    }
+}
+
 /// A message as listed with its folder: id, folder, subject, from_name, from_addr, date, snippet,
-/// flags, has_attachments, has_body, keywords, (outgoing failed?), draft_id, size, to_addrs,
+/// flags, has_attachments, has_body, keywords, send state (`SEND_STATE`), draft_id, size, to_addrs,
 /// from_vouched, sender_failed.
 fn placed_summary(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
     let flags: i64 = r.get(7)?;
@@ -82,8 +100,9 @@ fn placed_summary(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
         answered: flags & flags::ANSWERED != 0,
         forwarded: crate::tags::is_forwarded(&keywords),
         snoozed_until: crate::tags::snoozed_until(&keywords),
-        sending: r.get::<_, Option<bool>>(11)? == Some(false),
-        send_failed: r.get::<_, Option<bool>>(11)? == Some(true),
+        sending: send_state(r.get(11)?, &keywords).0,
+        send_failed: send_state(r.get(11)?, &keywords).1,
+        send_at: send_state(r.get(11)?, &keywords).2,
         draft_id: r.get(12)?,
         size: r.get(13)?,
         to: crate::contacts::parse_list(&r.get::<_, String>(14)?),
@@ -200,6 +219,8 @@ CREATE INDEX IF NOT EXISTS messages_omitted ON messages(account_id) WHERE omitte
 -- the messages marked as a chat (#131, `tags::CHAT_KEYWORD`), for Chats (`list_chats`): without
 -- it, each read of the chats looked through every message
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(thread_id) WHERE keywords LIKE '% $chat %';
+-- The snoozed ones, looked for every half minute (`snoozed_due`) among all an account's messages.
+CREATE INDEX IF NOT EXISTS messages_snoozed ON messages(account_id) WHERE keywords LIKE '%$snooze-%';
 
 -- Message-IDs each message refers to (In-Reply-To + References), for threading.
 CREATE TABLE IF NOT EXISTS msgrefs (
@@ -256,7 +277,19 @@ CREATE TABLE IF NOT EXISTS outgoing (
     replied       INTEGER,           -- message to mark replied once sent
     forwarded     INTEGER,           -- message to mark forwarded once sent
     draft         TEXT,              -- the composer's state, to reopen after undo or failure
-    created       INTEGER NOT NULL DEFAULT (unixepoch())
+    created       INTEGER NOT NULL DEFAULT (unixepoch()),
+    -- Sent later (#26): 1 waiting for its time (`not_before`), 2 that has come, 3 being taken off
+    -- the server to be sent from here (`claim`), 4 thrown away, to be taken off the server
+    scheduled     INTEGER,
+    -- …and where it waits: 0 only here, 1 it may have reached the server's Drafts, 2 it has,
+    -- 3 only here for good (the server can't keep it); its Message-ID there; when to put it there
+    -- (ms; null: another computer did)
+    server        INTEGER NOT NULL DEFAULT 0,
+    server_id     TEXT,
+    upload_at     INTEGER,
+    claim         TEXT,              -- our keyword on it while we take it (`tags::SENDING_PREFIX`)
+    -- It was being sent when the app quit or the connection was lost: it may have gone out
+    unsure        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS pending_ops (
@@ -817,6 +850,20 @@ const MIGRATIONS: &[(&str, fn(&Connection) -> Result<()>)] = &[
         }
         for column in ["first", "last", "email_labels", "phone_labels"] {
             add_column(db, "address_book", column, "TEXT")?;
+        }
+        Ok(())
+    }),
+    // messages to send at a time the user chose (#26)
+    ("send later", |db| {
+        for (column, kind) in [
+            ("scheduled", "INTEGER"),
+            ("server", "INTEGER NOT NULL DEFAULT 0"),
+            ("server_id", "TEXT"),
+            ("upload_at", "INTEGER"),
+            ("claim", "TEXT"),
+            ("unsure", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            add_column(db, "outgoing", column, kind)?;
         }
         Ok(())
     }),
@@ -1413,8 +1460,9 @@ fn thread_summary(
         },
         answered,
         forwarded,
-        sending: latest.9 == Some(false),
-        send_failed: latest.9 == Some(true),
+        sending: send_state(latest.9, &latest.8).0,
+        send_failed: send_state(latest.9, &latest.8).1,
+        send_at: send_state(latest.9, &latest.8).2,
         snoozed_until: rows.iter().filter_map(|r| crate::tags::snoozed_until(&r.8)).max(),
         elsewhere: match elsewhere {
             Some(q) => q.query_row(params![folder_id, thread_id], |r| r.get(0)).optional()?.flatten(),
@@ -1446,6 +1494,16 @@ fn chat_names(db: &Connection, thread_id: Option<i64>) -> Result<std::collection
 const LIVE: &str = "EXISTS (SELECT 1 FROM entries le JOIN folders lf ON lf.id = le.folder_id
                     WHERE le.message_id = {m}.id AND coalesce(lf.role, '') NOT IN ('trash', 'junk'))";
 
+/// The snoozed messages of account ?1, each with a folder it's in: from their index
+/// (`messages_snoozed`), whose condition this one must repeat word for word.
+const SNOOZED: &str = "SELECT m.id, m.keywords,
+            (SELECT e.folder_id FROM entries e JOIN folders f ON f.id = e.folder_id
+             WHERE e.message_id = m.id AND (e.uid IS NOT NULL OR e.remote_id IS NOT NULL)
+               AND coalesce(f.role, '') NOT IN ('trash', 'junk')
+             ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'all' THEN 1 ELSE 2 END LIMIT 1)
+     FROM messages m
+     WHERE m.account_id=?1 AND m.keywords LIKE '%$snooze-%'";
+
 /// Not a draft (`{m}` the messages alias): not one written here, not flagged \Draft (8,
 /// `flags::DRAFT`), not in Drafts. A chat's order, its newest message and its mark leave drafts out: a reply being
 /// written (a chat's box is saved as one, #164) isn't something said yet.
@@ -1471,24 +1529,116 @@ const SCOPE_FILTER: &str = "(
             WHERE e.message_id = m.id AND f.role IN ('trash', 'junk'))))";
 
 thread_local! {
-    /// Time this thread spent waiting for the read connection, and how often it took it,
+    /// Time this thread spent waiting for a connection to read with, and how often it took one,
     /// since [`take_read_wait`].
     static READ_WAIT: std::cell::Cell<(std::time::Duration, u32)> = const { std::cell::Cell::new((std::time::Duration::ZERO, 0)) };
 }
 
-/// How long this thread waited for the read connection, and how many times it took it, since
-/// the last call: a slow read logs it, to tell another read holding the connection from a slow
-/// query.
+/// How long this thread waited for a connection to read with, and how many times it took one,
+/// since the last call: a slow read logs it, to tell other reads holding them from a slow query.
 pub fn take_read_wait() -> (std::time::Duration, u32) {
     READ_WAIT.with(|w| w.replace((std::time::Duration::ZERO, 0)))
+}
+
+thread_local! {
+    /// This thread runs a read a window waits on: see [`for_window`].
+    static FOR_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, a read a window waits on: what it reads comes over the connections kept for that
+/// (`Store::window`), never waiting for a read or a write made in the background.
+pub fn for_window<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FOR_WINDOW.set(self.0);
+        }
+    }
+    let _restore = Restore(FOR_WINDOW.replace(true));
+    f()
+}
+
+/// Connections to one database, for reads only: each read takes a free one, or waits for the
+/// first given back. A read must not take a second while it has one: two doing so could wait
+/// for each other for good.
+struct Pool {
+    free: Mutex<Vec<Connection>>,
+    given_back: std::sync::Condvar,
+    /// The threads that have one, to catch a read taking a second.
+    #[cfg(debug_assertions)]
+    holders: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl Pool {
+    /// `n` connections to the database at `path`. Each keeps 8 MB of its pages at most: the
+    /// system keeps the file's too, and with more a list came up no faster.
+    fn open(path: &Path, n: usize) -> Result<Pool> {
+        let mut free = Vec::with_capacity(n);
+        for _ in 0..n {
+            let conn = open(path)?;
+            conn.execute_batch("PRAGMA cache_size=-8192; PRAGMA query_only=ON;")?;
+            free.push(conn);
+        }
+        Ok(Pool { free: Mutex::new(free), given_back: std::sync::Condvar::new(), #[cfg(debug_assertions)] holders: Mutex::new(Vec::new()) })
+    }
+
+    fn take(&self) -> Pooled<'_> {
+        #[cfg(debug_assertions)]
+        {
+            let me = std::thread::current().id();
+            let mut holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!holders.contains(&me), "a window's read took a second connection while it has one");
+            holders.push(me);
+        }
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(conn) = free.pop() {
+                return Pooled { conn: Some(conn), pool: self };
+            }
+            free = self.given_back.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// A connection of a [`Pool`], given back when dropped.
+struct Pooled<'a> {
+    conn: Option<Connection>,
+    pool: &'a Pool,
+}
+
+impl Drop for Pooled<'_> {
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        self.pool.holders.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| *t != std::thread::current().id());
+        if let Some(conn) = self.conn.take() {
+            self.pool.free.lock().unwrap_or_else(|e| e.into_inner()).push(conn);
+            self.pool.given_back.notify_one();
+        }
+    }
+}
+
+/// A connection to read with: the shared one, or one of those kept for the windows.
+enum ReadConn<'a> {
+    Shared(std::sync::MutexGuard<'a, Connection>),
+    Window(Pooled<'a>),
+}
+
+impl std::ops::Deref for ReadConn<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            ReadConn::Shared(c) => c,
+            ReadConn::Window(p) => p.conn.as_ref().expect("held until dropped"),
+        }
+    }
 }
 
 /// Writers (sync) and readers (UI) use separate connections so that WAL lets the UI read
 /// while a large header batch is being written.
 /// A conversation member as `list_threads` reads it: id, subject, from name, from address,
-/// flags, has attachments, snippet, Message-ID, keywords, send state (None / Some(failed)), To,
+/// flags, has attachments, snippet, Message-ID, keywords, send state (`SEND_STATE`), To,
 /// From domain vouched for.
-type Member = (i64, String, String, String, i64, bool, Option<String>, Option<String>, String, Option<bool>, String, bool);
+type Member = (i64, String, String, String, i64, bool, Option<String>, Option<String>, String, Option<i64>, String, bool);
 
 /// A message to queue for sending (see `Store::enqueue_outgoing`).
 pub struct NewOutgoing {
@@ -1500,6 +1650,36 @@ pub struct NewOutgoing {
     pub replied: Option<i64>,
     pub forwarded: Option<i64>,
     pub draft: Option<String>,
+    /// Sent later: `not_before_ms` is a time the user chose, not the undo window's end. Put in
+    /// the server's Drafts from this time on (ms).
+    pub scheduled: Option<i64>,
+}
+
+/// A message to be sent later (#26) that this computer has to do something about on the server
+/// (see `sync::later`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitingSend {
+    pub id: i64,
+    /// 1 waiting, 3 being taken off the server, 4 thrown away (`outgoing.scheduled`).
+    pub state: i64,
+    /// 0 only here, 1 it may be on the server, 2 it is (`outgoing.server`).
+    pub server: i64,
+    pub server_id: Option<String>,
+    pub not_before: i64,
+    pub upload_at: Option<i64>,
+    pub claim: Option<String>,
+    /// Shown by its copy here still (the server's hasn't taken over).
+    pub local: bool,
+}
+
+/// Where a message to be sent later waits (`Store::waiting`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Waiting {
+    /// Only on this computer: its queue entry.
+    Here(i64),
+    /// In the server's Drafts (or on its way there), under this Message-ID; with its queue entry,
+    /// if it was written here.
+    Server(String, Option<i64>),
 }
 
 /// A queued message claimed for sending.
@@ -1512,6 +1692,13 @@ pub struct OutgoingRow {
     pub attempts: i64,
     pub replied: Option<i64>,
     pub forwarded: Option<i64>,
+    /// Sent later (#26): nobody may be there to see it fail, so it's tried for longer; and never
+    /// again once it may have gone.
+    pub scheduled: bool,
+    /// It may have gone out already: only looked for in Sent, not sent.
+    pub unsure: bool,
+    /// The folders its copy left and went to, its time having come just now.
+    pub moved: Vec<i64>,
 }
 
 /// The starred contacts among those kept only here (`Store::set_card_group`).
@@ -1553,9 +1740,14 @@ fn write_card(db: &Connection, card: crate::addressbook::Card) -> Result<i64> {
 
 pub struct Store {
     db: Mutex<Connection>,
+    /// The reads of sync and the rest that no window waits on.
     read: Mutex<Connection>,
     bodies: Mutex<Connection>,
     bodies_read: Mutex<Connection>,
+    /// The reads a window waits on ([`for_window`]): on connections of their own, so a sync
+    /// step, the indexing or the address suggestions reading for a second don't hold them up.
+    window: Pool,
+    window_bodies: Pool,
     dir: std::path::PathBuf,
     /// Bumped by every local change (an action applied or undone). A sync step that read the
     /// server before the change must not write its results over it: see [`SyncSuperseded`].
@@ -1757,6 +1949,8 @@ impl Store {
             read: Mutex::new(open(&dir.join("mail.db"))?),
             bodies: Mutex::new(bodies),
             bodies_read: Mutex::new(open(&dir.join("bodies.db"))?),
+            window: Pool::open(&dir.join("mail.db"), 2)?,
+            window_bodies: Pool::open(&dir.join("bodies.db"), 1)?,
             dir: dir.to_path_buf(),
             local_epoch: AtomicU64::new(0),
             renamed: Mutex::new(Vec::new()),
@@ -1812,14 +2006,40 @@ impl Store {
         self.local_epoch.load(Ordering::SeqCst)
     }
 
-    fn rdb(&self) -> std::sync::MutexGuard<'_, Connection> {
+    /// The connection to read mail.db with: the windows' own for a read one waits on.
+    fn rdb(&self) -> ReadConn<'_> {
+        Self::read_conn(&self.window, &self.read)
+    }
+
+    /// [`Self::rdb`], for the stored messages (bodies.db).
+    fn read_bodies(&self) -> ReadConn<'_> {
+        Self::read_conn(&self.window_bodies, &self.bodies_read)
+    }
+
+    /// Holds every connection but the windows' own, as background work does, until dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_background(&self) -> [std::sync::MutexGuard<'_, Connection>; 4] {
+        [&self.db, &self.read, &self.bodies, &self.bodies_read].map(|c| c.lock().unwrap())
+    }
+
+    /// For a read that otherwise goes over the writer's connection: a window's doesn't wait for
+    /// what's being written.
+    fn db_or_window(&self) -> ReadConn<'_> {
+        Self::read_conn(&self.window, &self.db)
+    }
+
+    fn read_conn<'a>(window: &'a Pool, shared: &'a Mutex<Connection>) -> ReadConn<'a> {
         let started = std::time::Instant::now();
-        let db = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = if FOR_WINDOW.get() {
+            ReadConn::Window(window.take())
+        } else {
+            ReadConn::Shared(shared.lock().unwrap_or_else(|e| e.into_inner()))
+        };
         READ_WAIT.with(|w| {
             let (wait, n) = w.get();
             w.set((wait + started.elapsed(), n + 1));
         });
-        db
+        conn
     }
 
     // ---- accounts -------------------------------------------------------------------------
@@ -1887,7 +2107,7 @@ impl Store {
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        let db = self.db();
+        let db = self.db_or_window();
         let mut stmt = db.prepare(
             "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, auth,
                     CASE keywords WHEN 2 THEN 0 ELSE keywords END, mark_letter, mark_color, coalesce(graph, 0), nickname, shared_of,
@@ -2042,6 +2262,24 @@ impl Store {
 
     pub fn folders(&self, account_id: i64) -> Result<Vec<Folder>> {
         let db = self.rdb();
+        // (CROSS JOIN: from the queue, nearly always empty, not from every message.)
+        let unsent: std::collections::HashMap<i64, (u32, u32)> = db
+            .prepare_cached(
+                "SELECT e.folder_id, sum(o.failed IS NOT NULL), sum(o.failed IS NULL) FROM outgoing o
+                 CROSS JOIN messages m ON m.account_id=o.account_id AND m.local_copy=1 AND m.pending_send=o.id
+                 CROSS JOIN entries e ON e.message_id=m.id
+                 WHERE o.account_id=?1 AND (o.failed IS NOT NULL OR o.scheduled=1) GROUP BY e.folder_id",
+            )?
+            .query_map([account_id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+            .collect::<rusqlite::Result<_>>()?;
+        // Those waiting in the server's Drafts.
+        let waiting: std::collections::HashMap<i64, u32> = db
+            .prepare_cached(
+                "SELECT e.folder_id, count(*) FROM folders f CROSS JOIN entries e ON e.folder_id=f.id CROSS JOIN messages m ON m.id=e.message_id
+                 WHERE f.account_id=?1 AND f.role='drafts' AND m.local_copy=0 AND m.keywords LIKE '%$send-%' GROUP BY e.folder_id",
+            )?
+            .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         let mut stmt = db.prepare(
             "SELECT f.id, f.account_id, f.raw_name, f.path, f.role, f.selectable, f.total, f.unread,
                     (SELECT count(*) FROM entries e WHERE e.folder_id = f.id)
@@ -2065,6 +2303,8 @@ impl Store {
                 total: r.get(6)?,
                 unread: r.get(7)?,
                 synced_count: r.get(8)?,
+                unsent: unsent.get(&r.get(0)?).map_or(0, |n| n.0),
+                scheduled: unsent.get(&r.get(0)?).map_or(0, |n| n.1) + waiting.get(&r.get(0)?).copied().unwrap_or(0),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2123,7 +2363,7 @@ impl Store {
 
     pub fn folder(&self, folder_id: i64) -> Result<Option<(i64, String)>> {
         Ok(self
-            .db()
+            .db_or_window()
             .query_row("SELECT account_id, raw_name FROM folders WHERE id=?1", [folder_id], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
@@ -2173,7 +2413,13 @@ impl Store {
 
     pub fn set_folder_counts(&self, folder_id: i64, total: u32, unread: u32) -> Result<()> {
         self.db().execute(
-            "UPDATE folders SET total=?2, unread=?3 WHERE id=?1",
+            // (Messages to be sent later that are only here, for days maybe: counted beside the server's.)
+            "UPDATE folders SET unread=?3, total=?2 + (
+                 SELECT count(*) FROM outgoing o
+                 CROSS JOIN messages m ON m.account_id=o.account_id AND m.local_copy=1 AND m.pending_send=o.id
+                 CROSS JOIN entries e ON e.message_id=m.id AND e.folder_id=?1
+                 WHERE o.scheduled=1 AND o.server IN (0, 3))
+             WHERE id=?1",
             params![folder_id, total, unread],
         )?;
         Ok(())
@@ -2783,7 +3029,7 @@ impl Store {
         let mut stmt = db.prepare_cached(&format!(
             "SELECT m.id, m.subject, m.from_name, m.from_addr, m.date, m.snippet, m.flags,
                     m.has_attachments, m.has_body, m.keywords,
-                    (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
+                    {SEND_STATE}, m.draft_id, m.size, m.to_addrs,
                     {elsewhere}, m.from_vouched IS 1, m.sender_auth IS 3
              FROM entries e JOIN messages m ON m.id = e.message_id
              WHERE e.folder_id=?1{f} ORDER BY {order} LIMIT ?2 OFFSET ?3"
@@ -2806,8 +3052,9 @@ impl Store {
                 answered: flags & flags::ANSWERED != 0,
                 forwarded: crate::tags::is_forwarded(&r.get::<_, String>(9)?),
                 snoozed_until: crate::tags::snoozed_until(&r.get::<_, String>(9)?),
-                sending: r.get::<_, Option<bool>>(10)? == Some(false),
-                send_failed: r.get::<_, Option<bool>>(10)? == Some(true),
+                sending: send_state(r.get(10)?, &r.get::<_, String>(9)?).0,
+                send_failed: send_state(r.get(10)?, &r.get::<_, String>(9)?).1,
+                send_at: send_state(r.get(10)?, &r.get::<_, String>(9)?).2,
                 draft_id: r.get(11)?,
                 size: r.get(12)?,
                 to: crate::contacts::parse_list(&r.get::<_, String>(13)?),
@@ -2862,7 +3109,7 @@ impl Store {
             .unwrap_or_default();
         let mut members = db.prepare_cached(&format!(
             "SELECT m.id, m.subject, m.from_name, m.from_addr, m.flags, m.has_attachments, m.snippet, m.message_id,
-                    m.keywords, (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.to_addrs,
+                    m.keywords, {SEND_STATE}, m.to_addrs,
                     m.from_vouched IS 1, m.sender_auth IS 3
              FROM messages m WHERE m.thread_id=?1 AND {SCOPE_FILTER} ORDER BY m.date, m.id"
         ))?;
@@ -2916,7 +3163,7 @@ impl Store {
         ))?;
         let mut members = db.prepare_cached(&format!(
             "SELECT m.id, m.subject, m.from_name, m.from_addr, m.flags, m.has_attachments, m.snippet, m.message_id,
-                    m.keywords, (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.to_addrs,
+                    m.keywords, {SEND_STATE}, m.to_addrs,
                     m.from_vouched IS 1, m.sender_auth IS 3
              FROM messages m WHERE m.thread_id=?1 AND {SCOPE_FILTER} AND {} AND {} ORDER BY m.date, m.id",
             NOT_DRAFT.replace("{m}", "m"),
@@ -3025,7 +3272,7 @@ impl Store {
     /// it, otherwise its most specific other folder (labels before All Mail).
     pub fn thread_messages(&self, thread_id: i64, folder_id: i64, scope: ThreadScope) -> Result<ThreadView> {
         let db = self.rdb();
-        let mut stmt = db.prepare_cached(
+        let mut stmt = db.prepare_cached(&format!(
             "SELECT m.id,
                     (SELECT e.folder_id FROM entries e JOIN folders f ON f.id = e.folder_id
                      WHERE e.message_id = m.id
@@ -3040,7 +3287,7 @@ impl Store {
                     EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id = e.folder_id
                             WHERE e.message_id = m.id AND f.role IN ('trash', 'junk')),
                     m.keywords,
-                    (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
+                    {SEND_STATE}, m.draft_id, m.size, m.to_addrs,
                     m.from_vouched IS 1, m.sender_auth IS 3,
                     nullif(m.reaction, ''),
                     (SELECT t.id FROM messages t WHERE t.thread_id = m.thread_id AND t.id <> m.id
@@ -3048,8 +3295,8 @@ impl Store {
                         ORDER BY t.id LIMIT 1),
                     nullif(m.edit_of, '')
              FROM messages m WHERE m.thread_id = ?1
-             ORDER BY m.date, m.has_body DESC, m.id",
-        )?;
+             ORDER BY m.date, m.has_body DESC, m.id"
+        ))?;
         let rows = stmt.query_map(params![thread_id, folder_id], |r| {
             let flags: i64 = r.get(7)?;
             Ok((
@@ -3071,8 +3318,9 @@ impl Store {
                     answered: flags & flags::ANSWERED != 0,
                     forwarded: crate::tags::is_forwarded(&r.get::<_, String>(14)?),
                 snoozed_until: crate::tags::snoozed_until(&r.get::<_, String>(14)?),
-                    sending: r.get::<_, Option<bool>>(15)? == Some(false),
-                    send_failed: r.get::<_, Option<bool>>(15)? == Some(true),
+                    sending: send_state(r.get(15)?, &r.get::<_, String>(14)?).0,
+                    send_failed: send_state(r.get(15)?, &r.get::<_, String>(14)?).1,
+                    send_at: send_state(r.get(15)?, &r.get::<_, String>(14)?).2,
                     draft_id: r.get(16)?,
                     size: r.get(17)?,
                     to: crate::contacts::parse_list(&r.get::<_, String>(18)?),
@@ -3451,7 +3699,7 @@ impl Store {
             "SELECT m.id, coalesce(?2, {RESULT_FOLDER}, 0),
                     m.subject, m.from_name, m.from_addr, m.date, m.snippet, m.flags,
                     m.has_attachments, m.has_body, m.keywords,
-                    (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
+                    {SEND_STATE}, m.draft_id, m.size, m.to_addrs,
                     m.from_vouched IS 1, m.sender_auth IS 3
              FROM {from} WHERE {scope} ORDER BY {order} LIMIT ?3 OFFSET ?4"
         ))?;
@@ -3516,7 +3764,7 @@ impl Store {
                                  WHEN 'trash' THEN 4 WHEN 'junk' THEN 4 ELSE 1 END LIMIT 1), 0),
                     m.subject, m.from_name, m.from_addr, m.date, m.snippet, m.flags,
                     m.has_attachments, m.has_body, m.keywords,
-                    (SELECT o.failed IS NOT NULL FROM outgoing o WHERE o.id = m.pending_send), m.draft_id, m.size, m.to_addrs,
+                    {SEND_STATE}, m.draft_id, m.size, m.to_addrs,
                     m.from_vouched IS 1, m.sender_auth IS 3
              FROM messages m WHERE {scope} ORDER BY m.date DESC, m.id DESC LIMIT ?3 OFFSET ?4"
         ))?;
@@ -4025,6 +4273,23 @@ impl Store {
             .optional()?)
     }
 
+    /// Whether the message is only here: the server doesn't have it, or not that we know.
+    pub fn is_local_copy(&self, id: i64) -> Result<bool> {
+        Ok(self.rdb().query_row("SELECT local_copy FROM messages WHERE id=?1", [id], |r| r.get(0)).optional()?.unwrap_or(false))
+    }
+
+    /// The message here that `id` answers (its In-Reply-To).
+    pub fn answered_by(&self, id: i64) -> Result<Option<i64>> {
+        let db = self.rdb();
+        let row: Option<(i64, Option<String>)> =
+            db.query_row("SELECT account_id, in_reply_to FROM messages WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let Some((account_id, Some(reply_to))) = row else { return Ok(None) };
+        let Some(first) = reply_to.split_whitespace().next() else { return Ok(None) };
+        Ok(db
+            .query_row("SELECT id FROM messages WHERE account_id=?1 AND message_id=?2 ORDER BY id LIMIT 1", params![account_id, first.trim_matches(['<', '>'])], |r| r.get(0))
+            .optional()?)
+    }
+
     pub fn message_date(&self, id: i64) -> Result<i64> {
         Ok(self.rdb().query_row("SELECT date FROM messages WHERE id=?1", [id], |r| r.get(0))?)
     }
@@ -4223,7 +4488,7 @@ impl Store {
         if omitted.as_deref().is_some_and(|o| !o.trim().is_empty() && o.trim() != "[]") {
             return Ok(false);
         }
-        let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+        let bodies = self.read_bodies();
         Ok(bodies.prepare_cached("SELECT 1 FROM bodies WHERE message_id=?1")?.exists([id])?)
     }
 
@@ -4685,7 +4950,7 @@ impl Store {
         let mut texts: Vec<(i64, Option<usize>, usize, Option<(String, String)>)> = Vec::with_capacity(ids.len());
         for id in &ids {
             let (raw, cached): (Option<Vec<u8>>, Vec<(usize, Vec<u8>)>) = {
-                let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+                let bodies = self.read_bodies();
                 let raw = bodies.prepare_cached("SELECT raw FROM bodies WHERE message_id=?1")?.query_row([id], |r| r.get(0)).optional()?;
                 let mut stmt = bodies.prepare_cached("SELECT idx, data FROM attachment_cache WHERE message_id=?1 ORDER BY idx")?;
                 let cached = stmt.query_map([id], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -4708,7 +4973,7 @@ impl Store {
             let mut add_files = tx.prepare_cached("INSERT INTO file_fts (rowid, files) VALUES (?1, ?2)")?;
             let mut done = tx.prepare_cached("UPDATE messages SET body_indexed=1 WHERE id=?1")?;
             let mut waiting = tx.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND has_body=1 AND body_indexed=0")?;
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             let mut len_now = bodies.prepare_cached("SELECT length(raw) FROM bodies WHERE message_id=?1")?;
             let mut cached_now = bodies.prepare_cached("SELECT count(*) FROM attachment_cache WHERE message_id=?1")?;
             for (id, len, cached, text) in &texts {
@@ -4756,7 +5021,7 @@ impl Store {
         // (id, the body's length as read, its headers)
         let mut heads: Vec<(i64, Option<i64>, String)> = Vec::with_capacity(ids.len());
         {
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             // The headers are at the start: no need to read a big message whole.
             let mut stmt = bodies.prepare_cached("SELECT length(raw), substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
             for id in &ids {
@@ -4774,7 +5039,7 @@ impl Store {
             let mut add = tx.prepare_cached("INSERT INTO head_fts (rowid, headers) VALUES (?1, ?2)")?;
             let mut done = tx.prepare_cached("UPDATE messages SET head_indexed=1 WHERE id=?1")?;
             let mut waiting = tx.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND has_body=1 AND head_indexed=0")?;
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             let mut len_now = bodies.prepare_cached("SELECT length(raw) FROM bodies WHERE message_id=?1")?;
             for (id, len, text) in &heads {
                 // As in `index_bodies`: a message gone or given a new body since is left for later.
@@ -4989,14 +5254,14 @@ impl Store {
     }
 
     pub fn cached_attachment(&self, id: i64, idx: usize) -> Result<Option<Vec<u8>>> {
-        let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+        let bodies = self.read_bodies();
         Ok(bodies
             .query_row("SELECT data FROM attachment_cache WHERE message_id=?1 AND idx=?2", params![id, idx as i64], |r| r.get(0))
             .optional()?)
     }
 
     pub fn cached_attachment_indices(&self, id: i64) -> Result<Vec<usize>> {
-        let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+        let bodies = self.read_bodies();
         let mut stmt = bodies.prepare_cached("SELECT idx FROM attachment_cache WHERE message_id=?1")?;
         let rows = stmt.query_map([id], |r| r.get::<_, i64>(0).map(|i| i as usize))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -5026,8 +5291,13 @@ impl Store {
             .flatten())
     }
 
+    /// Whether a body is stored for the message.
+    pub fn has_body(&self, id: i64) -> Result<bool> {
+        Ok(self.read_bodies().prepare_cached("SELECT 1 FROM bodies WHERE message_id=?1")?.exists([id])?)
+    }
+
     pub fn body(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+        let bodies = self.read_bodies();
         Ok(bodies
             .query_row("SELECT raw FROM bodies WHERE message_id=?1", [id], |r| r.get(0))
             .optional()?)
@@ -5419,7 +5689,9 @@ impl Store {
         // Messages downloaded for a move or copy that wasn't queued (a quit meanwhile).
         self.db().execute("DELETE FROM transfer_bodies WHERE op_id IS NULL", [])?;
         // A send interrupted mid-SMTP is tried again: SMTP has no "did it arrive?", so a rare
-        // duplicate beats a lost message.
+        // duplicate beats a lost message. Not one sent later (#26), with nobody there to have
+        // seen it: that's looked for in Sent, else the user is asked.
+        self.db().execute("UPDATE outgoing SET unsure=1 WHERE started=1 AND scheduled=2", [])?;
         self.db().execute("UPDATE outgoing SET started=0 WHERE started=1", [])?;
         Ok(())
     }
@@ -5430,8 +5702,8 @@ impl Store {
     pub fn enqueue_outgoing(&self, q: &NewOutgoing) -> Result<i64> {
         let db = self.db();
         db.execute(
-            "INSERT INTO outgoing (account_id, raw, envelope_from, recipients, not_before, replied, forwarded, draft)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO outgoing (account_id, raw, envelope_from, recipients, not_before, replied, forwarded, draft, scheduled, upload_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 q.account_id,
                 q.raw,
@@ -5440,7 +5712,9 @@ impl Store {
                 q.not_before_ms,
                 q.replied,
                 q.forwarded,
-                q.draft
+                q.draft,
+                q.scheduled.map(|_| 1),
+                q.scheduled
             ],
         )?;
         Ok(db.last_insert_rowid())
@@ -5456,23 +5730,34 @@ impl Store {
     pub fn cancel_outgoing(&self, id: i64) -> Result<Option<String>> {
         let db = self.db();
         let draft: Option<Option<String>> = db
-            .query_row("SELECT draft FROM outgoing WHERE id=?1 AND started=0", [id], |r| r.get(0))
+            // (One in the server's Drafts is taken back there, `sync::later`.)
+            .query_row("SELECT draft FROM outgoing WHERE id=?1 AND started=0 AND NOT (server IN (1, 2) OR coalesce(scheduled, 0) IN (3, 4))", [id], |r| r.get(0))
             .optional()?;
         let Some(draft) = draft else { return Ok(None) };
         db.execute("DELETE FROM outgoing WHERE id=?1 AND started=0", [id])?;
         Ok(Some(draft.unwrap_or_default()))
     }
 
-    /// The next message due to be sent (not failed), marked as started.
+    /// The next message due to be sent (not failed), marked as started; not one waiting in the
+    /// server's Drafts, which is taken off there first (`sync::later`). One sent later (#26) is
+    /// dated now and its copy goes from Drafts to Sent, as if it had been sent just then.
     pub fn claim_due_outgoing(&self, account_id: i64, now_ms: i64) -> Result<Option<OutgoingRow>> {
-        let db = self.db();
-        let row: Option<OutgoingRow> = db
+        self.claim_outgoing(account_id, now_ms, None)
+    }
+
+    /// The same, or only the entry `only`.
+    fn claim_outgoing(&self, account_id: i64, now_ms: i64, only: Option<i64>) -> Result<Option<OutgoingRow>> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let row: Option<(OutgoingRow, bool)> = tx
             .query_row(
-                "SELECT id, raw, envelope_from, recipients, attempts, replied, forwarded FROM outgoing
-                 WHERE account_id=?1 AND not_before<=?2 AND failed IS NULL AND started=0 ORDER BY id LIMIT 1",
-                params![account_id, now_ms],
+                "SELECT id, raw, envelope_from, recipients, attempts, replied, forwarded, scheduled, unsure FROM outgoing
+                 WHERE account_id=?1 AND not_before<=?2 AND failed IS NULL AND started=0
+                   AND server IN (0, 3) AND coalesce(scheduled, 0) NOT IN (3, 4) AND (?3 IS NULL OR id=?3) ORDER BY id LIMIT 1",
+                params![account_id, now_ms, only],
                 |r| {
-                    Ok(OutgoingRow {
+                    let scheduled: Option<i64> = r.get(7)?;
+                    let o = OutgoingRow {
                         id: r.get(0)?,
                         raw: r.get(1)?,
                         envelope_from: r.get(2)?,
@@ -5480,14 +5765,424 @@ impl Store {
                         attempts: r.get(4)?,
                         replied: r.get(5)?,
                         forwarded: r.get(6)?,
-                    })
+                        scheduled: scheduled.is_some(),
+                        unsure: r.get(8)?,
+                        moved: Vec::new(),
+                    };
+                    Ok((o, scheduled == Some(1)))
                 },
             )
             .optional()?;
-        if let Some(o) = &row {
-            db.execute("UPDATE outgoing SET started=1 WHERE id=?1", [o.id])?;
+        let Some((mut o, waiting)) = row else { return Ok(None) };
+        tx.execute("UPDATE outgoing SET started=1 WHERE id=?1", [o.id])?;
+        if waiting {
+            let now = now_ms / 1000;
+            o.raw = crate::compose::redated(&o.raw, now);
+            tx.execute("UPDATE outgoing SET raw=?2, scheduled=2 WHERE id=?1", params![o.id, o.raw])?;
+            let copy: Option<i64> = tx
+                .query_row("SELECT id FROM messages WHERE account_id=?1 AND local_copy=1 AND pending_send=?2", [account_id, o.id], |r| r.get(0))
+                .optional()?;
+            let sent: Option<i64> =
+                tx.query_row("SELECT id FROM folders WHERE account_id=?1 AND role='sent' LIMIT 1", [account_id], |r| r.get(0)).optional()?;
+            if let Some(copy) = copy {
+                let from: Vec<i64> =
+                    tx.prepare("SELECT folder_id FROM entries WHERE message_id=?1")?.query_map([copy], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                for f in &from {
+                    tx.execute("UPDATE folders SET total=max(0, total-1) WHERE id=?1", [f])?;
+                }
+                tx.execute("DELETE FROM entries WHERE message_id=?1", [copy])?;
+                o.moved = from;
+                match sent {
+                    Some(sent) => {
+                        tx.execute("INSERT INTO entries (folder_id, message_id, uid, date) VALUES (?1, ?2, NULL, ?3)", params![sent, copy, now])?;
+                        tx.execute("UPDATE folders SET total=total+1 WHERE id=?1", [sent])?;
+                        tx.execute("UPDATE messages SET date=?2, flags=flags & ~?3 WHERE id=?1", params![copy, now, flags::DRAFT])?;
+                        o.moved.push(sent);
+                    }
+                    // (No Sent folder: no copy of it while it goes, as for any message.)
+                    None => {
+                        tx.execute("DELETE FROM messages WHERE id=?1", [copy])?;
+                    }
+                }
+            }
         }
-        Ok(row)
+        tx.commit()?;
+        Ok(Some(o))
+    }
+
+    /// Where message `message_id` waits to be sent later (#26), and until when (Unix seconds),
+    /// unless its time has come here.
+    pub fn waiting(&self, message_id: i64) -> Result<Option<(Waiting, i64)>> {
+        let db = self.rdb();
+        let here: Option<(i64, i64, i64, Option<String>)> = db
+            .query_row(
+                "SELECT o.id, o.not_before/1000, o.server, o.server_id FROM messages m JOIN outgoing o ON o.id = m.pending_send
+                 WHERE m.id=?1 AND m.local_copy=1 AND o.scheduled=1 AND o.failed IS NULL AND o.started=0",
+                [message_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        match here {
+            Some((id, at, 1 | 2, Some(server_id))) => return Ok(Some((Waiting::Server(server_id, Some(id)), at))),
+            Some((id, at, ..)) => return Ok(Some((Waiting::Here(id), at))),
+            None => {}
+        }
+        let there: Option<(String, String, Option<i64>)> = db
+            .query_row(
+                "SELECT m.message_id, m.keywords,
+                        (SELECT o.id FROM outgoing o WHERE o.account_id=m.account_id AND o.server_id=m.message_id AND o.scheduled=1)
+                 FROM messages m WHERE m.id=?1 AND m.local_copy=0 AND m.message_id <> '' AND m.keywords LIKE '%$send-%'
+                   AND EXISTS (SELECT 1 FROM entries e JOIN folders f ON f.id=e.folder_id WHERE e.message_id=m.id AND f.role='drafts')",
+                [message_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(there.and_then(|(server_id, keywords, id)| {
+            let at = crate::tags::sends_at(&crate::tags::parse(&keywords))?;
+            Some((Waiting::Server(server_id, id), at))
+        }))
+    }
+
+    /// When message `server_id` in the server's Drafts goes out (Unix seconds), as last synced.
+    pub fn waiting_time(&self, account_id: i64, server_id: &str) -> Result<Option<i64>> {
+        let keywords: Vec<String> = {
+            let db = self.rdb();
+            let mut stmt = db.prepare("SELECT coalesce(keywords, '') FROM messages WHERE account_id=?1 AND message_id=?2")?;
+            stmt.query_map(params![account_id, server_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        Ok(keywords.iter().filter_map(|k| crate::tags::sends_at(&k.split_whitespace().collect::<Vec<_>>())).min())
+    }
+
+    /// What the composer had of a message in the queue.
+    pub fn outgoing_draft(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.rdb().query_row("SELECT draft FROM outgoing WHERE id=?1", [id], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// The same for the UI: its queue entry (0: another computer's) and its time.
+    pub fn scheduled(&self, message_id: i64) -> Result<Option<crate::model::Scheduled>> {
+        Ok(self.waiting(message_id)?.map(|(w, send_at)| crate::model::Scheduled {
+            id: match w {
+                Waiting::Here(id) => id,
+                Waiting::Server(_, id) => id.unwrap_or(0),
+            },
+            send_at,
+        }))
+    }
+
+    /// Another time for a message to be sent later that's only here. Its account, or None: its
+    /// time has come, or it's on the server.
+    pub fn reschedule(&self, id: i64, at_ms: i64) -> Result<Option<i64>> {
+        Ok(self
+            .db()
+            .query_row(
+                "UPDATE outgoing SET not_before=?2 WHERE id=?1 AND scheduled=1 AND server IN (0, 3) AND failed IS NULL AND started=0 RETURNING account_id",
+                [id, at_ms],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The account's messages to be sent later that this computer has to see to on the server.
+    pub fn waiting_sends(&self, account_id: i64) -> Result<Vec<WaitingSend>> {
+        let db = self.rdb();
+        let mut stmt = db.prepare_cached(
+            "SELECT id, scheduled, server, server_id, not_before, upload_at, claim,
+                    EXISTS (SELECT 1 FROM messages m WHERE m.pending_send=o.id AND m.local_copy=1)
+             FROM outgoing o WHERE account_id=?1 AND scheduled IN (1, 3, 4) AND server <> 3 AND failed IS NULL AND started=0 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([account_id], |r| {
+            Ok(WaitingSend {
+                id: r.get(0)?,
+                state: r.get(1)?,
+                server: r.get(2)?,
+                server_id: r.get(3)?,
+                not_before: r.get(4)?,
+                upload_at: r.get(5)?,
+                claim: r.get(6)?,
+                local: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The messages in the server's Drafts with a time to be sent at (Unix seconds), as last
+    /// synced: their Message-ID there, and whether they were written here.
+    pub fn tagged_sends(&self, account_id: i64) -> Result<Vec<(String, i64, bool)>> {
+        let db = self.rdb();
+        let mut stmt = db.prepare_cached(
+            "SELECT DISTINCT m.message_id, m.keywords, EXISTS (SELECT 1 FROM outgoing o WHERE o.account_id=?1 AND o.server_id=m.message_id AND o.upload_at IS NOT NULL)
+             FROM folders f CROSS JOIN entries e ON e.folder_id=f.id CROSS JOIN messages m ON m.id=e.message_id
+             WHERE f.account_id=?1 AND f.role='drafts' AND m.local_copy=0 AND m.message_id <> '' AND m.keywords LIKE '%$send-%'",
+        )?;
+        let rows = stmt.query_map([account_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, keywords, own) = row?;
+            if let Some(at) = crate::tags::sends_at(&crate::tags::parse(&keywords)) {
+                out.push((id, at, own));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Message `id` is about to go to the server's Drafts as `server_id`: from now on it may be
+    /// there, so it's only sent once it's been taken off. What to put there and whom it goes to,
+    /// or None: it was sent, taken back or changed meanwhile, or is due before `after_ms`. Its copy
+    /// here waits for the server's under that Message-ID, with the same time.
+    pub fn begin_waiting_upload(&self, id: i64, server_id: &str, after_ms: i64) -> Result<Option<(Vec<u8>, Vec<String>, i64)>> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let row: Option<(Vec<u8>, String, i64)> = tx
+            .query_row(
+                "UPDATE outgoing SET server=1, server_id=?2
+                 WHERE id=?1 AND scheduled=1 AND failed IS NULL AND started=0 AND (server=1 OR (server=0 AND not_before > ?3))
+                 RETURNING raw, recipients, not_before",
+                params![id, server_id, after_ms],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((raw, recipients, at)) = row else { return Ok(None) };
+        let keywords = crate::tags::join(&[crate::tags::send_keyword(at / 1000)]);
+        tx.execute("UPDATE messages SET message_id=?2, keywords=?3 WHERE pending_send=?1 AND local_copy=1", params![id, server_id, keywords])?;
+        tx.commit()?;
+        Ok(Some((raw, serde_json::from_str(&recipients).unwrap_or_default(), at)))
+    }
+
+    /// The server gave it a Message-ID of its own.
+    pub fn waiting_given(&self, id: i64, server_id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("UPDATE outgoing SET server_id=?2 WHERE id=?1", params![id, server_id])?;
+        tx.execute("UPDATE messages SET message_id=?2 WHERE pending_send=?1 AND local_copy=1", params![id, server_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The server has it, with its time.
+    pub fn waiting_uploaded(&self, id: i64) -> Result<()> {
+        self.db().execute("UPDATE outgoing SET server=2 WHERE id=?1 AND server=1", [id])?;
+        Ok(())
+    }
+
+    /// The server can't keep it (and hasn't got it): it waits here, and this computer sends it.
+    pub fn waiting_stays_here(&self, id: i64) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let server_id: Option<Option<String>> = tx
+            .query_row("SELECT server_id FROM outgoing WHERE id=?1 AND scheduled=1 AND server IN (0, 1)", [id], |r| r.get(0))
+            .optional()?;
+        let Some(server_id) = server_id else { return Ok(()) };
+        tx.execute("UPDATE outgoing SET server=3, server_id=NULL WHERE id=?1", [id])?;
+        if let Some(s) = server_id {
+            tx.execute(
+                "UPDATE messages SET message_id=?2, keywords='' WHERE pending_send=?1 AND local_copy=1",
+                params![id, crate::compose::sent_id(&s)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// About to take message `server_id` off the server's Drafts, to send it from here: kept
+    /// first, as `raw`, so it can't be lost in between. None: it was deleted here meanwhile.
+    /// `reply_to`: the Message-ID it answers, for the answered mark.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_taking(&self, account_id: i64, server_id: &str, from: &str, raw: &[u8], recipients: &[String], claim: &str, now_ms: i64, reply_to: Option<&str>) -> Result<Option<i64>> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let wanted: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages m JOIN entries e ON e.message_id=m.id JOIN folders f ON f.id=e.folder_id
+                            WHERE m.account_id=?1 AND m.message_id=?2 AND f.role='drafts')",
+            params![account_id, server_id],
+            |r| r.get(0),
+        )?;
+        if !wanted {
+            return Ok(None);
+        }
+        let to = serde_json::to_string(recipients)?;
+        let own: Option<i64> = tx
+            .query_row(
+                "UPDATE outgoing SET scheduled=3, claim=?3, raw=?4, recipients=?5 WHERE account_id=?1 AND server_id=?2 AND scheduled=1 AND started=0 RETURNING id",
+                params![account_id, server_id, claim, raw, to],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = match own {
+            Some(id) => id,
+            None => {
+                let replied: Option<i64> = match reply_to {
+                    Some(r) => tx
+                        .query_row("SELECT id FROM messages WHERE account_id=?1 AND message_id=?2 ORDER BY id LIMIT 1", params![account_id, r], |r| r.get(0))
+                        .optional()?,
+                    None => None,
+                };
+                tx.execute(
+                    "INSERT INTO outgoing (account_id, raw, envelope_from, recipients, not_before, replied, scheduled, server, server_id, claim)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 3, 2, ?7, ?8)",
+                    params![account_id, raw, from, to, now_ms, replied, server_id, claim],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// It's off the server, and ours alone: due now, from here (`claim_due_outgoing`), under
+    /// the Message-ID it goes out with. Its row in Drafts, whoever's it was, becomes our copy.
+    pub fn taken(&self, id: i64, now_ms: i64) -> Result<()> {
+        let row: Option<(i64, String, Vec<u8>)> = self
+            .db()
+            .query_row("SELECT account_id, server_id, raw FROM outgoing WHERE id=?1 AND scheduled=3", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((account_id, server_id, raw)) = row else { return Ok(()) };
+        let (copy, drafts) = {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            let copy: Option<i64> = tx
+                .query_row(
+                    "SELECT m.id FROM messages m JOIN entries e ON e.message_id=m.id JOIN folders f ON f.id=e.folder_id
+                     WHERE m.account_id=?1 AND m.message_id=?2 AND f.role='drafts' ORDER BY m.id LIMIT 1",
+                    params![account_id, server_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(copy) = copy {
+                tx.execute(
+                    "DELETE FROM entries WHERE message_id=?1 AND folder_id NOT IN (SELECT id FROM folders WHERE role='drafts')",
+                    [copy],
+                )?;
+                tx.execute("UPDATE entries SET uid=NULL, remote_id=NULL WHERE message_id=?1", [copy])?;
+                tx.execute(
+                    "UPDATE messages SET local_copy=1, pending_send=?2, message_id=?3, keywords='', gm_msgid=NULL, identity=NULL, flags=flags | ?4 WHERE id=?1",
+                    params![copy, id, crate::compose::sent_id(&server_id), flags::DRAFT | flags::SEEN],
+                )?;
+            }
+            let drafts: Option<i64> =
+                tx.query_row("SELECT id FROM folders WHERE account_id=?1 AND role='drafts' LIMIT 1", [account_id], |r| r.get(0)).optional()?;
+            // (Together: with its row here due before it's a copy of ours, it'd go without one.)
+            if copy.is_some() || drafts.is_none() {
+                tx.execute("UPDATE outgoing SET scheduled=1, server=0, server_id=NULL, claim=NULL, not_before=?2 WHERE id=?1", [id, now_ms])?;
+            }
+            tx.commit()?;
+            (copy, drafts)
+        };
+        self.local_epoch.fetch_add(1, Ordering::SeqCst);
+        match (copy, drafts) {
+            (Some(copy), _) => {
+                let (snippet, has_attachments) = crate::mime::body_summary(&raw);
+                self.store_body(copy, &raw, snippet.as_deref(), has_attachments, None)?;
+            }
+            (None, Some(drafts)) => {
+                self.insert_scheduled_copy(account_id, drafts, &raw, id)?;
+                self.db().execute("UPDATE outgoing SET scheduled=1, server=0, server_id=NULL, claim=NULL, not_before=?2 WHERE id=?1", [id, now_ms])?;
+            }
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
+    /// It wasn't taken after all: it waits on the server as before.
+    pub fn not_taken(&self, id: i64) -> Result<()> {
+        let db = self.db();
+        // Another computer's: nothing of it is kept here.
+        db.execute("DELETE FROM outgoing WHERE id=?1 AND scheduled=3 AND upload_at IS NULL", [id])?;
+        db.execute("UPDATE outgoing SET scheduled=1, server=2, claim=NULL WHERE id=?1 AND scheduled=3", [id])?;
+        Ok(())
+    }
+
+    /// The server's Drafts no longer have `server_id`, though it may have gone out from here
+    /// or elsewhere: kept as not sent, for the user to say (`fail_outgoing`).
+    pub fn lost_track(&self, id: i64, message: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.db().execute("UPDATE outgoing SET scheduled=3 WHERE id=?1 AND scheduled=1", [id])?;
+        self.taken(id, now)?;
+        // (To Sent, as any message that was to go: nothing is sent.)
+        let account: Option<i64> = self.db().query_row("SELECT account_id FROM outgoing WHERE id=?1", [id], |r| r.get(0)).optional()?;
+        if let Some(a) = account {
+            let _ = self.claim_outgoing(a, now, Some(id))?;
+        }
+        self.fail_outgoing(id, message)
+    }
+
+    /// Message `server_id` isn't waiting any more (sent or deleted elsewhere, or edited): its
+    /// queue entry here goes. What the composer had of it, if it was written here.
+    pub fn forget_waiting(&self, account_id: i64, server_id: &str) -> Result<Option<String>> {
+        let draft: Option<Option<String>> = self
+            .db()
+            .query_row(
+                "DELETE FROM outgoing WHERE account_id=?1 AND server_id=?2 AND scheduled IN (1, 3, 4) RETURNING draft",
+                params![account_id, server_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(draft.flatten())
+    }
+
+    /// Message `server_id` isn't to be sent any more, and stays in Drafts as a plain draft: its
+    /// queue entry goes. What the composer had of it, if it was written here.
+    pub fn stop_waiting(&self, account_id: i64, server_id: &str) -> Result<Option<String>> {
+        // (Our copy, if the server's hasn't taken over yet, waits for it still.)
+        self.db().execute("UPDATE messages SET pending_send=NULL WHERE account_id=?1 AND message_id=?2 AND local_copy=1", params![account_id, server_id])?;
+        self.forget_waiting(account_id, server_id)
+    }
+
+    /// The copies in Drafts of a message that's gone from there, where the server's hadn't taken
+    /// over yet. The folders they were in.
+    pub fn drop_waiting_copy(&self, account_id: i64, server_id: &str) -> Result<Vec<i64>> {
+        let ids: Vec<i64> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT id FROM messages WHERE account_id=?1 AND message_id=?2 AND local_copy=1 AND draft_id IS NULL")?;
+            stmt.query_map(params![account_id, server_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut folders = Vec::new();
+        for &id in &ids {
+            folders.extend(self.message_folder_ids(id)?);
+            let db = self.db();
+            db.execute("UPDATE folders SET total=max(0, total-1) WHERE id IN (SELECT folder_id FROM entries WHERE message_id=?1)", [id])?;
+            db.execute("DELETE FROM entries WHERE message_id=?1", [id])?;
+        }
+        self.purge_orphans(&ids)?;
+        Ok(folders)
+    }
+
+    /// Another time (Unix ms) for a message waiting on the server, or none any more: as the
+    /// server has it now. The folders it's in.
+    pub fn set_waiting_time(&self, account_id: i64, server_id: &str, at_ms: Option<i64>) -> Result<Vec<i64>> {
+        let ids: Vec<(i64, String)> = {
+            let db = self.db();
+            if let Some(at) = at_ms {
+                db.execute("UPDATE outgoing SET not_before=?3 WHERE account_id=?1 AND server_id=?2 AND scheduled=1", params![account_id, server_id, at])?;
+            }
+            let mut stmt = db.prepare("SELECT id, keywords FROM messages WHERE account_id=?1 AND message_id=?2")?;
+            stmt.query_map(params![account_id, server_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut folders = Vec::new();
+        for (id, keywords) in ids {
+            let mut k: Vec<String> = crate::tags::parse(&keywords).into_iter().filter(|k| !crate::tags::is_send_mark(k)).collect();
+            k.extend(at_ms.map(|at| crate::tags::send_keyword(at / 1000)));
+            self.db().execute("UPDATE messages SET keywords=?2 WHERE id=?1", params![id, crate::tags::join(&k)])?;
+            folders.extend(self.message_folder_ids(id)?);
+        }
+        self.local_epoch.fetch_add(1, Ordering::SeqCst);
+        Ok(folders)
+    }
+
+    /// Deleted here before the server's copy took over from ours: its queue entry stays until
+    /// it's off the server too. The folders its copy was in.
+    pub fn throw_away_waiting(&self, id: i64) -> Result<Vec<i64>> {
+        self.db().execute("UPDATE outgoing SET scheduled=4 WHERE id=?1 AND scheduled=1", [id])?;
+        self.drop_local_copy(id)
+    }
+
+    /// Queue entries of messages the server's Drafts had, that are in no folder here any more:
+    /// sent or deleted elsewhere.
+    pub fn forget_gone_waiting(&self, account_id: i64) -> Result<usize> {
+        Ok(self.db().execute(
+            "DELETE FROM outgoing WHERE account_id=?1 AND scheduled=1 AND server=2 AND started=0 AND failed IS NULL
+               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.account_id=?1 AND (m.message_id=outgoing.server_id OR m.pending_send=outgoing.id))",
+            [account_id],
+        )?)
     }
 
     /// Sent: gone from the queue.
@@ -5503,16 +6198,63 @@ impl Store {
         Ok(())
     }
 
+    /// It may have gone out: looked for in Sent at `at_ms`, never sent again by itself.
+    pub fn unsure_outgoing(&self, id: i64, at_ms: i64) -> Result<()> {
+        self.db().execute("UPDATE outgoing SET started=0, unsure=1, attempts=attempts+1, not_before=?2 WHERE id=?1", params![id, at_ms])?;
+        Ok(())
+    }
+
     /// The server refused it: kept (with its draft) for the user to fix or retry.
     pub fn fail_outgoing(&self, id: i64, message: &str) -> Result<()> {
         self.db().execute("UPDATE outgoing SET started=0, failed=?2 WHERE id=?1", params![id, message])?;
         Ok(())
     }
 
+    /// Why message `message_id` (its copy in Sent) wasn't sent, if it failed.
+    pub fn unsent(&self, message_id: i64) -> Result<Option<crate::model::Unsent>> {
+        Ok(self
+            .rdb()
+            .query_row(
+                "SELECT o.id, o.failed, coalesce(o.draft, '') <> '' FROM messages m JOIN outgoing o ON o.id = m.pending_send
+                 WHERE m.id=?1 AND m.local_copy=1 AND o.failed IS NOT NULL AND o.started=0",
+                [message_id],
+                |r| Ok(crate::model::Unsent { id: r.get(0)?, reason: r.get(1)?, editable: r.get(2)? }),
+            )
+            .optional()?)
+    }
+
+    /// Queue a message that failed to go out now, dated now (its copy in Sent too): days may have
+    /// passed, and it would arrive under the old date. One tried before keeps a try counted, so
+    /// Sent Items is looked in first where that's possible (`send_one`): it may have gone after
+    /// all. Its account, or None if it didn't fail or is gone.
+    pub fn send_again(&self, id: i64, now_ms: i64) -> Result<Option<i64>> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let row: Option<(i64, Vec<u8>)> = tx
+            .query_row("SELECT account_id, raw FROM outgoing WHERE id=?1 AND failed IS NOT NULL AND started=0", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((account_id, raw)) = row else { return Ok(None) };
+        let now = now_ms / 1000;
+        tx.execute(
+            "UPDATE outgoing SET raw=?2, failed=NULL, unsure=0, attempts=min(attempts, 1), not_before=?3 WHERE id=?1",
+            params![id, crate::compose::redated(&raw, now), now_ms],
+        )?;
+        let copy: Option<i64> = tx
+            .query_row("SELECT id FROM messages WHERE account_id=?1 AND local_copy=1 AND pending_send=?2", [account_id, id], |r| r.get(0))
+            .optional()?;
+        if let Some(copy) = copy {
+            tx.execute("UPDATE messages SET date=?2 WHERE id=?1", [copy, now])?;
+            tx.execute("UPDATE entries SET date=?2 WHERE message_id=?1", [copy, now])?;
+        }
+        tx.commit()?;
+        Ok(Some(account_id))
+    }
+
     /// When the next waiting message is due (ms), if any.
     pub fn next_outgoing_due(&self, account_id: i64) -> Result<Option<i64>> {
         Ok(self.rdb().query_row(
-            "SELECT min(not_before) FROM outgoing WHERE account_id=?1 AND failed IS NULL AND started=0",
+            "SELECT min(not_before) FROM outgoing WHERE account_id=?1 AND failed IS NULL AND started=0
+               AND server IN (0, 3) AND coalesce(scheduled, 0) NOT IN (3, 4)",
             [account_id],
             |r| r.get(0),
         )?)
@@ -5564,6 +6306,14 @@ impl Store {
     /// row over when it syncs (see `upsert_headers_since`). Returns the message id.
     pub fn insert_local_copy(&self, account_id: i64, folder_id: i64, raw: &[u8], outgoing_id: i64) -> Result<i64> {
         self.insert_local(account_id, folder_id, raw, Some(outgoing_id), None)
+    }
+
+    /// The same for a message to be sent later (#26), in `folder_id` (Drafts): a draft in every
+    /// view until its time comes.
+    pub fn insert_scheduled_copy(&self, account_id: i64, folder_id: i64, raw: &[u8], outgoing_id: i64) -> Result<i64> {
+        let id = self.insert_local_copy(account_id, folder_id, raw, outgoing_id)?;
+        self.db().execute("UPDATE messages SET flags=flags | ?2 WHERE id=?1", params![id, flags::DRAFT])?;
+        Ok(id)
     }
 
     fn insert_local(
@@ -5910,6 +6660,11 @@ impl Store {
             .optional()?)
     }
 
+    /// The draft's copy in Drafts.
+    pub fn draft_copy(&self, draft_id: i64) -> Result<Option<i64>> {
+        Ok(self.rdb().query_row("SELECT id FROM messages WHERE draft_id=?1", [draft_id], |r| r.get(0)).optional()?)
+    }
+
     /// Discard (or sent): the draft and its copy in Drafts go. Returns the folders it was in.
     pub fn delete_draft(&self, draft_id: i64) -> Result<Vec<i64>> {
         let folders = self.delete_draft_copy(draft_id)?;
@@ -5944,6 +6699,12 @@ impl Store {
     /// people written to (`build` reads them only for mail from the user), and anyone can send
     /// mail that claims to be from the user's own address; in Sent, it really was sent.
     pub fn contact_rows(&self) -> Result<Vec<(String, String, String, i64)>> {
+        self.contact_rows_in(None)
+    }
+
+    /// [`Self::contact_rows`] from these accounts' mail alone (None: from all).
+    pub fn contact_rows_in(&self, accounts: Option<&[i64]>) -> Result<Vec<(String, String, String, i64)>> {
+        let only = accounts.map(serde_json::to_string).transpose()?;
         let db = self.rdb();
         // Not from Spam: spammers borrow familiar names ("Ya Hall" on a throwaway address).
         let mut stmt = db.prepare(
@@ -5953,9 +6714,10 @@ impl Store {
                          THEN m.to_addrs ELSE '' END,
                     m.date FROM messages m
              WHERE m.id NOT IN (SELECT e.message_id FROM entries e JOIN folders f ON f.id = e.folder_id
-                                WHERE f.role = 'junk')",
+                                WHERE f.role = 'junk')
+               AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let rows = stmt.query_map([only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -6332,7 +7094,7 @@ impl Store {
         let accounts = self.accounts()?;
         let mut found = Vec::with_capacity(rows.len());
         {
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             let mut head = bodies.prepare_cached("SELECT substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
             for (id, account_id, from_addr, own) in rows {
                 let raw: Option<Vec<u8>> = head.query_row([id], |r| r.get(0)).optional()?;
@@ -6368,7 +7130,7 @@ impl Store {
         let Some(&last) = ids.last() else { return Ok(None) };
         let mut found = Vec::with_capacity(ids.len());
         {
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             let mut head = bodies.prepare_cached("SELECT substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
             for id in ids {
                 let raw: Option<Vec<u8>> = head.query_row([id], |r| r.get(0)).optional()?;
@@ -7089,15 +7851,7 @@ impl Store {
     /// Spam (deleted, it isn't wanted back).
     pub fn snoozed_due(&self, account_id: i64, now: i64) -> Result<Vec<(i64, i64)>> {
         let db = self.rdb();
-        let mut stmt = db.prepare_cached(
-            "SELECT m.id, m.keywords,
-                    (SELECT e.folder_id FROM entries e JOIN folders f ON f.id = e.folder_id
-                     WHERE e.message_id = m.id AND (e.uid IS NOT NULL OR e.remote_id IS NOT NULL)
-                       AND coalesce(f.role, '') NOT IN ('trash', 'junk')
-                     ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'all' THEN 1 ELSE 2 END LIMIT 1)
-             FROM messages m
-             WHERE m.account_id=?1 AND m.keywords LIKE '%$snooze-%'",
-        )?;
+        let mut stmt = db.prepare_cached(SNOOZED)?;
         let rows = stmt.query_map([account_id], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?))
         })?;
@@ -8132,6 +8886,23 @@ mod tests {
         assert_eq!((all.total, all.threads.len()), (2, 2));
         let first = store.list_chats(None, &[], 0, 1).unwrap();
         assert_eq!((first.total, first.threads.len()), (2, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Looked for every half minute: from their index, not by reading every message (the index's
+    /// condition is the one asked, written the same way).
+    #[test]
+    fn snoozed_mail_is_found_by_its_index() {
+        let dir = std::env::temp_dir().join(format!("mail-core-snoozed-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let plan: Vec<String> = {
+            let db = store.rdb();
+            let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {SNOOZED}")).unwrap();
+            stmt.query_map([1], |r| r.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert!(plan.iter().any(|p| p.contains("messages_snoozed")), "{plan:?}");
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9803,12 +10574,12 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap();
         drop(store);
-        let (missed, _) = MIGRATIONS[MIGRATIONS.len() - 8];
+        let (missed, _) = MIGRATIONS[MIGRATIONS.len() - 9];
         assert_eq!(missed, "muted accounts", "the test drops that step's column");
         {
             let db = Connection::open(dir.join("mail.db")).unwrap();
             db.execute("DELETE FROM migrations WHERE name=?1", [missed]).unwrap();
-            db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 7)).unwrap();
+            db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 8)).unwrap();
         }
         let store = Store::open(&dir).unwrap();
         let id = store.accounts().unwrap()[0].id;
@@ -9980,7 +10751,7 @@ mod tests {
             // senders, for each account's notifications, for mail through Graph, for List-Ids and
             // for muted accounts, for senders' checks, for reactions, for the chat index and for
             // chat edits
-            SCHEMA_VERSION - 17
+            SCHEMA_VERSION - 18
         ))
         .unwrap();
         drop(db);
@@ -10004,7 +10775,7 @@ mod tests {
         };
         // As version 24 left it: no column for muting (the senders' checks step comes after).
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 8)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 9)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         // Added, not muted; what was set before is kept.
@@ -10159,7 +10930,7 @@ mod tests {
         // step adds it, and the background batches fill it in.
         drop(store);
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 7)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 8)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         let auth = |id: i64| -> Option<i64> { store.rdb().query_row("SELECT sender_auth FROM messages WHERE id=?1", [id], |r| r.get(0)).unwrap() };
@@ -10187,7 +10958,7 @@ mod tests {
             // at 22, before the Graph step (23), the one for List-Ids (24), the one for muted
             // accounts (25), the one for senders' checks (26), the one for reactions (27), the chat
             // index (28) and the one for chat edits (29)
-            SCHEMA_VERSION - 10
+            SCHEMA_VERSION - 11
         ))
         .unwrap();
         drop(db);
@@ -10208,7 +10979,7 @@ mod tests {
         // As a build of #104 left it: its step (the sender_auth column) as 25, so at 25 without
         // the muted accounts' column; the step for muted accounts (25) is skipped, as done.
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 7)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 8)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         assert_eq!(store.accounts().unwrap().len(), 1, "the accounts read, the column there");

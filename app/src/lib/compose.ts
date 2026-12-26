@@ -1,9 +1,10 @@
 import { createSignal } from 'solid-js';
 import { cellLines } from './tables';
-import { accounts, folderById, selectedFolderId } from '../state';
+import { accounts, folderById, noteEdited, selectedFolderId } from '../state';
 import { api, errorMessage, events, type Addr, type Attachment, type FileInfo, type ReplyMode, type SendRequest } from '../api';
 import { hideToast, showToast } from '../components/Toast';
 import { broadcast, closeThisWindow, composeDraftId, isComposeWindow, isSettingsWindow, onBroadcast, openComposeWindow } from './windows';
+import { fmtSendAt } from './format';
 import { parseMailto } from './mailto';
 import { defaultSignature, loadSignatures, withSignature } from './signatures';
 import { defaultIdentity, identityById, loadIdentities } from './identities';
@@ -57,6 +58,14 @@ export interface ComposeState {
   /** opened from a draft on the server (written in another app): that message, which goes to
    *  Trash once this one is saved with a change, or sent */
   replaces?: number | null;
+  /** Taken back to edit from a message to be sent later (#26): when it was to go (Unix seconds),
+   *  offered again. */
+  wasFor?: number | null;
+  /** Opened, and being taken back still: that message (`takeBack`). It isn't saved or sent until
+   *  that's done, or it could go out twice. */
+  takingBack?: number | null;
+  /** Opened again by Undo, or after it couldn't be sent: no draft to go back to. */
+  reopened?: boolean;
   /** A chat's reply box kept as this draft (#164): what's needed to put it back in the box.
    *  Opened in a compose window, it's an ordinary reply from then on (`loadDraft`). */
   chat?: ChatBox;
@@ -181,8 +190,8 @@ function defaultAccount(): number | null {
 }
 
 /** Save `state` as a new draft and open it in its own window. A new message, reply or forward
- *  gets the account's default signature for it (one reopened keeps what it had). */
-async function openDraftWindow(state: Omit<ComposeState, 'key'>): Promise<void> {
+ *  gets the account's default signature for it (one reopened keeps what it had). Its id. */
+async function openDraftWindow(state: Omit<ComposeState, 'key'>): Promise<number | null> {
   try {
     const ids = await loadIdentities().catch(() => []);
     if (state.fromIdentity === undefined) state = { ...state, fromIdentity: defaultIdentity(state.accountId, ids) };
@@ -193,8 +202,10 @@ async function openDraftWindow(state: Omit<ComposeState, 'key'>): Promise<void> 
     }
     const id = await api.saveDraft(null, request({ ...state, key: 0 }, null));
     await openComposeWindow(id);
+    return id;
   } catch (e) {
     showToast({ kind: 'error', text: errorMessage(e) });
+    return null;
   }
 }
 
@@ -368,44 +379,75 @@ function textHtml(text: string): string {
  * from the server (written in another app, or on the phone) becomes a draft here, with its
  * recipients, subject, text and attachments; the server's copy goes to Trash once this one is
  * changed and saved, or sent, so Drafts shows one of them. Closed unchanged, nothing happens.
+ * `more`: what else is known of it.
  */
-export async function openDraftMessage(m: { id: number; accountId: number; draftId: number | null }): Promise<void> {
+export async function openDraftMessage(m: { id: number; accountId: number; draftId: number | null }, more: Partial<ComposeState> = {}): Promise<void> {
+  noteEdited(m.id);
   if (m.draftId != null) return editDraft(m.draftId);
+  await openOnce(m.id, () => openServerDraft(m, more));
+}
+
+/** The draft each message from Drafts was opened as (null: opening now). */
+const openedAs = new Map<number, number | null>();
+
+/** Open message `id` from Drafts in the composer, once: asked again, its window comes forward.
+ *  (Two windows of one message would become two messages.) */
+async function openOnce(id: number, open: () => Promise<number | null>): Promise<void> {
+  const had = openedAs.get(id);
+  if (had === null) return;
+  openedAs.set(id, null);
+  let as: number | null = null;
   try {
-    const d = await api.getMessage(m.id, false);
-    if (!d) throw new Error(t('composer.draftGone'));
-    // Its attachments as files here: they must outlive the server's copy.
-    const paths = d.attachments.length ? await api.draftAttachmentFiles(m.id) : [];
-    const files = paths.length ? await api.fileInfo(paths) : [];
-    const html = d.html ? bodyHtml(d.html) : textHtml(d.text ?? '');
-    const bcc = d.bcc ?? [];
-    // From the address it was written from, if that's one of the account's others.
-    const from = d.from.addr.toLowerCase();
-    const ids = await loadIdentities().catch(() => []);
-    const fromIdentity = ids.find((i) => i.accountId === m.accountId && i.email.toLowerCase() === from)?.id ?? null;
-    await openDraftWindow({
-      mode: 'new',
-      accountId: m.accountId,
-      fromIdentity,
-      to: d.to,
-      cc: d.cc,
-      bcc,
-      showCc: d.cc.length + bcc.length > 0,
-      subject: d.subject,
-      html,
-      replyingTo: null,
-      forwarding: null,
-      quoteHtml: null,
-      fwdAttachments: [],
-      files,
-      // Its signature, if any, is part of the text already.
-      signatureId: null,
-      signatureHtml: null,
-      replaces: m.id,
-    });
+    if (had !== undefined) {
+      const d = (await api.openDraft(had).catch(() => null)) as ComposeState | null;
+      // (It may be gone: sent, or thrown away.)
+      if (d && (d.replaces === id || d.takingBack === id)) {
+        as = had;
+        return editDraft(had);
+      }
+    }
+    as = await open();
   } catch (e) {
     showToast({ kind: 'error', text: errorMessage(e) });
+  } finally {
+    if (as == null) openedAs.delete(id);
+    else openedAs.set(id, as);
   }
+}
+
+async function openServerDraft(m: { id: number; accountId: number }, more: Partial<ComposeState>): Promise<number | null> {
+  const d = await api.getMessage(m.id, false);
+  if (!d) throw new Error(t('composer.draftGone'));
+  // Its attachments as files here: they must outlive the server's copy.
+  const paths = d.attachments.length ? await api.draftAttachmentFiles(m.id) : [];
+  const files = paths.length ? await api.fileInfo(paths) : [];
+  const html = d.html ? bodyHtml(d.html) : textHtml(d.text ?? '');
+  const bcc = d.bcc ?? [];
+  // From the address it was written from, if that's one of the account's others.
+  const from = d.from.addr.toLowerCase();
+  const ids = await loadIdentities().catch(() => []);
+  const fromIdentity = ids.find((i) => i.accountId === m.accountId && i.email.toLowerCase() === from)?.id ?? null;
+  return await openDraftWindow({
+    mode: 'new',
+    accountId: m.accountId,
+    fromIdentity,
+    to: d.to,
+    cc: d.cc,
+    bcc,
+    showCc: d.cc.length + bcc.length > 0,
+    subject: d.subject,
+    html,
+    replyingTo: null,
+    forwarding: null,
+    quoteHtml: null,
+    fwdAttachments: [],
+    files,
+    // Its signature, if any, is part of the text already.
+    signatureId: null,
+    signatureHtml: null,
+    replaces: m.id,
+    ...more,
+  });
 }
 
 /** "Sending… Undo" while message `id` waits to go (until `sendAt`); Undo takes it back and
@@ -509,7 +551,70 @@ export async function letGoChatDraft(draftId: number): Promise<void> {
 /** A message taken back (undo, or edit after a failure): back into a compose window. */
 export function reopen(draft: unknown): void {
   const d = draft as ComposeState | null;
-  if (d && typeof d === 'object' && 'accountId' in d) void openDraftWindow(d);
+  if (d && typeof d === 'object' && 'accountId' in d) void openDraftWindow({ ...d, reopened: true });
+}
+
+/** Messages to be sent later whose Send now was clicked: until when it can be undone (ms), then
+ *  their queue entry once they're on their way (null: not yet). Kept here, not in the bar over the
+ *  message, which comes and goes as mail changes. */
+const [goingNow, setGoingNow] = createSignal<ReadonlyMap<number, { until: number; qid: number | null }>>(new Map());
+export { goingNow };
+const nowTimers = new Map<number, { timer: ReturnType<typeof setTimeout>; toast: number }>();
+
+function setGoing(id: number, how: { until: number; qid: number | null } | null) {
+  const all = new Map(goingNow());
+  if (how) all.set(id, how);
+  else all.delete(id);
+  setGoingNow(all);
+}
+
+/** Send message `id`, to be sent at `sendAt` (Unix seconds), now: after the time to undo, as Send.
+ *  Until that's over nothing has changed: it waits for its own time. */
+export function sendScheduledNow(id: number, sendAt: number): void {
+  if (goingNow().has(id)) return;
+  const go = async () => {
+    nowTimers.delete(id);
+    setGoing(id, { until: 0, qid: null });
+    // (Deleted, or gone at its own time, while it could be undone: nothing to do.)
+    if (!(await api.scheduled(id).catch(() => true))) return setGoing(id, null);
+    try {
+      setGoing(id, { until: 0, qid: await api.rescheduleSend(id, null) });
+    } catch (e) {
+      setGoing(id, null);
+      // (Its own time came meanwhile: it went all the same.)
+      if (sendAt * 1000 > Date.now()) showToast({ kind: 'error', text: errorMessage(e) });
+    }
+  };
+  const ms = undoSeconds() * 1000;
+  if (ms < 1000) return void go();
+  setGoing(id, { until: Date.now() + ms, qid: null });
+  const toast = showToast({ kind: 'ok', text: t('composer.sending'), action: { label: t('common.undo'), run: () => undoSendNow(id) }, ms });
+  nowTimers.set(id, { timer: setTimeout(() => void go(), ms), toast });
+}
+
+/** Undo Send now: it waits for its time, as before. */
+export function undoSendNow(id: number): void {
+  const n = nowTimers.get(id);
+  if (!n) return;
+  clearTimeout(n.timer);
+  hideToast(n.toast);
+  nowTimers.delete(id);
+  setGoing(id, null);
+}
+
+/** Edit message `id`, to be sent at `sendAt` (#26). The composer opens at once and takes it back
+ *  (`takeBack`), which takes some seconds for one on the server. */
+export async function editScheduled(id: number, folderId: number | undefined, sendAt: number): Promise<void> {
+  noteEdited(id);
+  await openOnce(id, async () => {
+    const it = await api.scheduledDraft(id);
+    const d = it.draft as ComposeState | null;
+    const more = { edited: false, wasFor: sendAt, replaces: null, takingBack: id };
+    if (d && typeof d === 'object' && 'accountId' in d) return openDraftWindow({ ...d, ...more });
+    // Written on another computer: from what the server has of it.
+    const accountId = folderId == null ? null : folderById(folderId)?.accountId;
+    return accountId == null ? null : openServerDraft({ id, accountId }, { ...more, replyingTo: it.replyingTo });
+  });
 }
 
 if (isComposeWindow) {
@@ -528,7 +633,25 @@ export const chatSends = new Map<number, ((message: string | null) => void) | nu
 // The main window only: Settings' window has these events too, and would show each toast again.
 if (!isComposeWindow && !isSettingsWindow) {
   // A compose window sent a message (and closed): the undo window plays out here.
-  onBroadcast('compose-sent', ({ id, sendAt }) => sendingToast(id, sendAt, reopen));
+  onBroadcast('compose-sent', ({ id, sendAt, later, messageId }) => {
+    if (!later) return sendingToast(id, sendAt, reopen);
+    const toast = showToast({
+      kind: 'ok',
+      text: t('sendLater.scheduled', { when: fmtSendAt(sendAt / 1000) }),
+      action: {
+        label: t('common.undo'),
+        run: () => {
+          hideToast(toast);
+          // (The time it had is offered again.)
+          void api.cancelSend(id).then(
+            (d) => reopen(d && { ...(d as ComposeState), wasFor: Math.floor(sendAt / 1000), replaces: messageId ?? null }),
+            (e) => showToast({ kind: 'error', text: errorMessage(e) }),
+          );
+        },
+      },
+      ms: 8000,
+    });
+  });
   void events.onMessageSent(({ id }) => {
     if (chatSends.delete(id)) return;
     showToast({ kind: 'ok', text: t('composer.sent'), ms: 2500 });
@@ -556,12 +679,121 @@ export { compose };
 /** Load this window's draft. */
 export async function loadDraft(): Promise<void> {
   if (composeDraftId == null) return;
-  const { chat: _chat, ...d } = (await api.openDraft(composeDraftId)) as ComposeState;
+  const { reopened, ...was } = (await api.openDraft(composeDraftId)) as ComposeState;
+  if (!reopened && (was.edited || was.replaces != null || was.takingBack != null)) opened = was;
   // A chat's draft (#164) is an ordinary reply here: the chat leaves it alone once it's been
   // saved from this window.
+  const { chat: _chat, ...d } = was;
   setCompose({ ...d, key: ++keySeq });
+  takeBack();
 }
 
+/** How taking back this window's message goes: under way, refused (why; it's still scheduled), or
+ *  it wasn't there any more (sent, or edited or deleted elsewhere: what's here is a copy). */
+const [taking, setTaking] = createSignal<'now' | 'gone' | { failed: string } | null>(null);
+export { taking };
+let takingDone: Promise<void> = Promise.resolve();
+/** Changed since the window opened. */
+let changedHere = false;
+/** The draft (or scheduled message) this window was opened to edit, as it was: what discarding the
+ *  changes goes back to. Null for a message started here. */
+let opened: ComposeState | null = null;
+/** Whether there's one. */
+export const editing = (): boolean => opened != null;
+/** Opened to edit one that was scheduled, and taken back. */
+let tookBack = false;
+/** That one, as it was: scheduled again when the changes are thrown away. */
+let asItWas: ComposeState | null = null;
+
+/** Take back the message this window was opened to edit (#26). */
+export function takeBack(): void {
+  const id = compose()?.takingBack;
+  if (id == null || taking() === 'now') return;
+  asItWas ??= compose();
+  setTaking('now');
+  takingDone = (async () => {
+    try {
+      await api.editScheduled(id);
+      // (`edited`: it was written, so closing the window asks about it, and it's in Drafts.)
+      setCompose({ ...compose()!, takingBack: null, edited: true, replaces: id });
+      setTaking(null);
+      tookBack = true;
+      await saveNow();
+    } catch (e) {
+      if (await api.scheduled(id).then((s) => s != null, () => true)) return void setTaking({ failed: errorMessage(e) });
+      setCompose({ ...compose()!, takingBack: null, wasFor: null });
+      setTaking('gone');
+      if (changedHere) await saveNow();
+    }
+  })();
+}
+
+/** The window is on its way out: anything else that would close it waits for how that goes, as
+ *  two at once would put a message back twice. */
+const [leaving, setLeaving] = createSignal(false);
+export { leaving };
+let left = false;
+export async function leave(how: () => Promise<unknown>): Promise<void> {
+  if (left || sending || leaving()) return;
+  setLeaving(true);
+  try {
+    await how();
+  } finally {
+    setLeaving(false);
+  }
+}
+async function shut(): Promise<void> {
+  left = true;
+  await closeThisWindow();
+}
+
+/** Closing the window: once taking it back is over. Nothing changed in what it was opened to edit:
+ *  it's left as it was, scheduled again if it was (true: the window has seen to it, and closes). */
+export async function closeUnchanged(): Promise<boolean> {
+  await takingDone;
+  // (Sent while this waited: that closes it.)
+  if (sending) return true;
+  if (changedHere) return false;
+  if (await putBack()) return true;
+  // (One whose time passed, or that was left unscheduled: asked about.)
+  if (!opened || compose()?.wasFor) return false;
+  await discardChanges();
+  return true;
+}
+
+/** Close, with what this window was opened to edit as it was then; a message started here is
+ *  thrown away. */
+export async function discardChanges(): Promise<void> {
+  clearTimeout(saveTimer);
+  await saving;
+  if (await putBack()) return;
+  // One from the server that wasn't written here before: the core puts it back.
+  if (!opened?.edited || composeDraftId == null) return discardAndClose();
+  try {
+    if (changedHere) await api.saveDraft(composeDraftId, request(opened, composeDraftId));
+  } catch (e) {
+    return void showToast({ kind: 'error', text: errorMessage(e) });
+  }
+  await shut();
+}
+
+/** Put the message this window was opened to edit back as it was, scheduled, and close (false: it
+ *  wasn't scheduled, or its time has passed). */
+async function putBack(): Promise<boolean> {
+  const c = compose();
+  if (!c) return false;
+  if (c.takingBack != null) {
+    await discardAndClose();
+    return true;
+  }
+  if (!tookBack || !c.wasFor || c.wasFor * 1000 <= Date.now()) return false;
+  return send({ ...asItWas!, takingBack: null, replaces: c.replaces }, c.wasFor);
+}
+
+/** The last save, until it's done. */
+let saving: Promise<unknown> = Promise.resolve();
+/** It's being sent, or has been: not a second time, and no save brings its draft back. */
+let sending = false;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 /** Saved shortly after the last change (and right away before sending or closing). */
 function scheduleSave() {
@@ -571,9 +803,11 @@ function scheduleSave() {
 export async function saveNow(): Promise<void> {
   clearTimeout(saveTimer);
   const c = compose();
-  if (!c || composeDraftId == null) return;
+  if (!c || composeDraftId == null || c.takingBack != null || sending || left) return;
   try {
-    await api.saveDraft(composeDraftId, request(c, composeDraftId));
+    const save = api.saveDraft(composeDraftId, request(c, composeDraftId));
+    saving = save.catch(() => {});
+    await save;
   } catch (e) {
     console.warn('saving draft', e);
   }
@@ -601,47 +835,94 @@ export function attachedBytes(c: ComposeState): number {
 export function updateCompose(patch: Partial<ComposeState>): void {
   const c = compose();
   if (!c) return;
+  changedHere = true;
   setCompose({ ...c, ...patch, edited: true });
   scheduleSave();
 }
 
-/** Queue the message; the window closes and the main window shows "Sending… Undo". */
-export async function send(c: ComposeState): Promise<void> {
+/** Queue the message; the window closes and the main window shows "Sending… Undo". `at`: send it
+ *  then (#26, Unix seconds). Whether it was. */
+export async function send(c: ComposeState, at?: number): Promise<boolean> {
+  // It's scheduled still: the bar under the buttons says so.
+  if (c.takingBack != null || sending) return false;
   const bad = [...c.to, ...c.cc, ...c.bcc].find((a) => !isAddress(a.addr));
   if (bad) {
     showToast({ kind: 'error', text: t('composer.notAddress', { addr: bad.addr }) });
-    return;
+    return false;
   }
   if (c.to.length + c.cc.length + c.bcc.length === 0) {
     showToast({ kind: 'error', text: t('composer.noRecipients') });
-    return;
+    return false;
   }
   const gmail = accounts()?.find((a) => a.id === c.accountId)?.provider === 'gmail';
   if (gmail && attachedBytes(c) > GMAIL_LIMIT) {
     showToast({ kind: 'error', text: t('composer.gmailLimit') });
-    return;
+    return false;
   }
   clearTimeout(saveTimer);
+  sending = true;
+  // (A save under way would bring back the draft this deletes.)
+  await saving;
+  let queued = false;
   try {
-    const q = await api.sendMessage({ ...request(c, composeDraftId), delaySecs: undoSeconds() });
-    broadcast('compose-sent', { id: q.id, sendAt: q.sendAt });
-    await closeThisWindow();
+    const later = at != null;
+    const q = await api.sendMessage({ ...request(c, composeDraftId), delaySecs: undoSeconds(), ...(later ? { sendAt: at * 1000 } : {}) });
+    queued = true;
+    broadcast('compose-sent', { id: q.id, sendAt: q.sendAt, later, messageId: q.messageId });
+    await shut();
+    return true;
   } catch (e) {
+    if (!queued) {
+      sending = false;
+      scheduleSave();
+    }
     showToast({ kind: 'error', text: errorMessage(e) });
+    return false;
   }
+}
+
+/** Delete the message, and the one it was opened from, which stays in Trash. */
+export async function deleteAndClose(): Promise<void> {
+  await takingDone;
+  const c = compose();
+  if (c?.replaces != null) {
+    // (Saved as changed, it takes the other's place, which then isn't put back.)
+    if (!c.edited) {
+      setCompose({ ...c, edited: true });
+      await saveNow();
+    }
+    setCompose({ ...compose()!, replaces: null });
+    await saveNow();
+  }
+  await discardAndClose();
 }
 
 /** Throw the draft away and close. */
 export async function discardAndClose(): Promise<void> {
   clearTimeout(saveTimer);
   if (composeDraftId != null) await api.deleteDraft(composeDraftId).catch(() => {});
-  await closeThisWindow();
+  await shut();
+}
+
+/** One that couldn't be taken back, kept all the same: a draft of its own, beside the message that's
+ *  still scheduled. */
+export function keepCopy(): void {
+  const c = compose();
+  if (c?.takingBack != null) setCompose({ ...c, takingBack: null, wasFor: null });
+}
+
+/** Keep one that was scheduled as an ordinary draft, and close. */
+export async function unscheduleAndClose(): Promise<void> {
+  const c = compose();
+  if (c) setCompose({ ...c, wasFor: null });
+  await saveAndClose();
 }
 
 /** Keep the draft (in Drafts) and close. */
 export async function saveAndClose(): Promise<void> {
+  keepCopy();
   await saveNow();
-  await closeThisWindow();
+  await shut();
 }
 
 // ------------------------------------------------------------- addresses

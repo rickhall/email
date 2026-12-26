@@ -85,6 +85,35 @@ export interface Folder {
   total: number;
   unread: number;
   syncedCount: number;
+  /** messages of ours in it that couldn't be sent (Sent's red badge) */
+  unsent: number;
+  /** messages of ours in it to be sent later (#26) */
+  scheduled: number;
+}
+
+/** A message of ours to be sent later (#26): its queue entry, as the send events name it (0: it
+ *  was written on another computer), and when it goes (Unix seconds). */
+export interface Scheduled {
+  id: number;
+  sendAt: number;
+}
+
+/** A message to be sent later, taken back to edit. */
+export interface TakenBack {
+  /** the composer's state, if it was written on this computer */
+  draft: unknown | null;
+  /** the message is still in Drafts, as a draft that isn't sent: what's edited replaces it */
+  inDrafts: boolean;
+  /** the message it answers, for one opened from Drafts */
+  replyingTo: number | null;
+}
+
+/** Why a message of ours wasn't sent: its queue entry (sendAgain, cancelSend), the reason, and
+ *  whether it can go back into the composer. */
+export interface Unsent {
+  id: number;
+  reason: string;
+  editable: boolean;
 }
 
 /** What empty_folder did: how many messages, and the action, to undo while it waits. */
@@ -125,6 +154,8 @@ export interface MessageSummary {
   sending: boolean;
   /** our message, refused by the server: not sent */
   sendFailed: boolean;
+  /** our message (a conversation's newest), to be sent later (#26): then, Unix seconds */
+  sendAt?: number | null;
   /** a draft being written here (open it in a compose window) */
   draftId: number | null;
   /** snoozed until then (a reminder still to go off), Unix seconds */
@@ -196,6 +227,8 @@ export interface MessageDetail {
   text: string | null;
   attachments: Attachment[];
   hasRemoteContent: boolean;
+  /** Trackers taken out of its HTML: they never load, whatever's allowed. */
+  trackers: number;
   /** The user chose "Load images" for this message before. */
   remoteAllowed: boolean;
   /** The sender's own domain, for "Everyone at …" (null for gmail.com and the like). */
@@ -257,7 +290,7 @@ export interface UnsubscribeOffer {
   method: UnsubscribeMethod;
   /** its https: address (one-click's, or the page to open) */
   https: string | null;
-  /** the address its mailto: writes to */
+  /** the addresses its mailto: writes to, all of them */
   mailto: string | null;
   /** its List-Id, which the list is known by (else the sender's address) */
   listId: string | null;
@@ -555,6 +588,8 @@ export interface ThreadSummary {
   /** the newest message is ours, waiting to be sent / refused by the server */
   sending: boolean;
   sendFailed: boolean;
+  /** our message (a conversation's newest), to be sent later (#26): then, Unix seconds */
+  sendAt?: number | null;
   /** the latest snooze time among its messages, Unix seconds */
   snoozedUntil?: number | null;
   /** Listed in All Mail, Important or Starred: the folder it's otherwise in (shown on its row) */
@@ -614,6 +649,15 @@ export interface FoldersChangedPayload {
 export interface MessagesChangedPayload {
   folderIds: number[];
 }
+/** Message `from`, in Drafts, is `to` now, there (in conversation `threadId`): edited, scheduled,
+ *  or put back. What showed the one shows the other. */
+export interface MessageReplacedPayload {
+  from: number;
+  to: number;
+  folderId: number;
+  threadId: number | null;
+}
+
 export interface MessageReadyPayload {
   id: number;
 }
@@ -694,6 +738,8 @@ export interface SendRequest {
   replaces?: number | null;
   /** send_message: seconds it waits for Undo (0: at once); none: 10. At most 60. */
   delaySecs?: number;
+  /** send_message: send it later (#26), at this time (Unix ms); it waits in Drafts till then */
+  sendAt?: number | null;
   /** a reaction to `replyingTo` (#131): this emoji, in Gmail's format; the core puts what other
    *  mail programs show over `html` (the quote) */
   reaction?: string | null;
@@ -798,6 +844,8 @@ export interface ReplyContext {
 export interface SendQueued {
   id: number;
   sendAt: number;
+  /** its copy in Drafts or Sent */
+  messageId: number | null;
 }
 
 export interface SendEventPayload {
@@ -817,6 +865,9 @@ export interface ActionResult {
   /** null when nothing was queued (e.g. no-op, or read/star which apply at once) */
   opId: number | null;
   undoable: boolean;
+  /** the messages went or changed: without an `opId` too, for one that was only here (a draft
+   *  not uploaded yet, a message to be sent later) */
+  changed: boolean;
 }
 
 export interface ActionFailedPayload {
@@ -863,6 +914,7 @@ export interface EventMap {
   'folders-changed': FoldersChangedPayload;
   'messages-changed': MessagesChangedPayload;
   'message-ready': MessageReadyPayload;
+  'message-replaced': MessageReplacedPayload;
   'sync-status': SyncStatus;
   'update-status': UpdateStatus;
   'menu-action': MenuActionPayload;
@@ -952,7 +1004,7 @@ export interface CommandMap {
   delete_signature: { args: { id: number }; ret: void };
   set_signature_defaults: { args: { accountId: number; newId: number | null; replyId: number | null }; ret: void };
   list_groups: { args: { folderId: number; threaded: boolean; sort: ListSort; filter?: ListFilter; bounds: number[] }; ret: ListGroup[] };
-  get_message: { args: { id: number; allowRemote: boolean }; ret: MessageDetail | null };
+  get_message: { args: { id: number; allowRemote: boolean; ahead?: boolean }; ret: MessageDetail | null };
   search_index_of: {
     args: { accountId: number | null; folderId: number | null; query: string; fields: SearchField[] | null; filter?: ListFilter | null; sort?: ListSort; id: number };
     ret: number | null;
@@ -1059,6 +1111,12 @@ export interface CommandMap {
   show_log: { args: undefined; ret: void };
   send_message: { args: { request: SendRequest }; ret: SendQueued };
   cancel_send: { args: { id: number }; ret: unknown | null };
+  unsent: { args: { id: number }; ret: Unsent | null };
+  send_again: { args: { id: number }; ret: void };
+  scheduled: { args: { id: number }; ret: Scheduled | null };
+  reschedule_send: { args: { id: number; sendAt: number | null }; ret: number | null };
+  scheduled_draft: { args: { id: number }; ret: TakenBack };
+  edit_scheduled: { args: { id: number }; ret: TakenBack };
   reply_context: { args: { id: number; mode: ReplyMode }; ret: ReplyContext };
   save_draft: { args: { id: number | null; request: SendRequest }; ret: number };
   open_draft: { args: { id: number }; ret: unknown };
@@ -1071,7 +1129,7 @@ export interface CommandMap {
   suggest_addresses: { args: { query: string; limit: number | null }; ret: Addr[] };
   account_details: { args: undefined; ret: AccountDetails[] };
   show_data_dir: { args: undefined; ret: void };
-  open_devtools: { args: undefined; ret: void };
+  open_devtools: { args: { main: boolean }; ret: void };
   message_in_folder: { args: { id: number; folderId: number | null }; ret: boolean };
   set_allow_remote: { args: { id: number; allow: boolean }; ret: void };
   allow_remote_sender: { args: { id: number }; ret: string };

@@ -1,5 +1,6 @@
 import { createSignal, onCleanup } from 'solid-js';
 import { api, errorMessage, events, type MessageDetail } from '../api';
+import { onBroadcast } from './windows';
 
 // ------------------------------------------------------------- shared detail cache
 
@@ -9,6 +10,13 @@ const cacheKey = (id: number, remote: boolean) => `${id}:${remote ? 1 : 0}`;
 
 export function cacheGet(id: number, remote: boolean): MessageDetail | undefined {
   const k = cacheKey(id, remote);
+  const early = ahead.get(id);
+  if (early) {
+    // Opened: from here on it's kept like any other read.
+    ahead.delete(id);
+    cachePut(early.plain, false);
+    if (early.withImages) cachePut(early.withImages, true);
+  }
   const v = cache.get(k);
   if (v) {
     cache.delete(k);
@@ -29,6 +37,7 @@ export function cachePut(d: MessageDetail, remote: boolean): void {
 /** Forget every cached body (images now load for a whole sender). */
 export function cacheClear(): void {
   cache.clear();
+  forgetAhead();
 }
 
 /** Mark cached copies as "Load images" remembered. */
@@ -39,6 +48,63 @@ export function cacheMarkRemoteAllowed(id: number): void {
   }
 }
 
+// ------------------------------------------------------------- reading ahead
+
+/** The messages likely opened next (the rows beside the open one), read already so they show at
+ *  once. Apart from the cache, as they're only good while nothing changed: any change to the
+ *  mail or to a rule about images (one may be in Spam now, or no longer load its images) and
+ *  they're read again. */
+const ahead = new Map<number, { plain: MessageDetail; withImages: MessageDetail | null }>();
+let aheadWanted: number[] = [];
+let aheadRun = 0;
+let aheadTimer: ReturnType<typeof setTimeout> | undefined;
+/** After the open message is in, so as not to compete with it; a key held down reads none. */
+const AHEAD_WAIT_MS = 200;
+/** At most this often after changes: a sync makes many in a row. */
+const AHEAD_AGAIN_MS = 1000;
+let aheadAgainAt = 0;
+
+/** Read these messages before they're opened, those downloaded (nothing is marked read). */
+export function readAhead(ids: number[]): void {
+  if (ids.length === aheadWanted.length && ids.every((id, i) => aheadWanted[i] === id)) return;
+  aheadWanted = ids;
+  aheadAgainAt = Math.min(aheadAgainAt, performance.now());
+  startAhead(AHEAD_WAIT_MS);
+}
+
+function startAhead(wait: number): void {
+  const run = ++aheadRun;
+  clearTimeout(aheadTimer);
+  if (!aheadWanted.length) return;
+  aheadTimer = setTimeout(async () => {
+    // (Not sooner: the one being opened now is among them, and the reader hasn't asked for it yet.)
+    for (const id of ahead.keys()) if (!aheadWanted.includes(id)) ahead.delete(id);
+    for (const id of aheadWanted) {
+      if (ahead.has(id) || cache.has(cacheKey(id, false))) continue;
+      const plain = await api.getMessageAhead(id, false).catch(() => null);
+      // (Its images always load: opening it asks for it with them next.)
+      const withImages = plain?.remoteAllowed && plain.hasRemoteContent ? await api.getMessageAhead(id, true).catch(() => null) : null;
+      if (run !== aheadRun) return; // others are wanted now, or something changed as it was read
+      if (plain) ahead.set(id, { plain, withImages });
+    }
+  }, wait);
+}
+
+function forgetAhead(): void {
+  ahead.clear();
+  // Soon the first time (opening an unread message is such a change, as it's marked read), then
+  // a while after the last time; one already to come is enough.
+  const now = performance.now();
+  if (aheadAgainAt > now) return;
+  const wait = Math.max(AHEAD_WAIT_MS, aheadAgainAt + AHEAD_AGAIN_MS - now);
+  aheadAgainAt = now + wait;
+  startAhead(wait);
+}
+void events.onMessagesChanged(forgetAhead);
+onBroadcast('setting-changed', ({ name }) => {
+  if (name === 'remoteSenders' || name === 'domainRules') cacheClear();
+});
+
 // ------------------------------------------------------------- message-ready
 
 /** id -> time a `message-ready` arrived; closes the race where the event beats the null reply. */
@@ -48,6 +114,7 @@ void events.onMessageReady(({ id }) => {
   // Its body came, or changed (a draft saved again): a copy kept from before is out of date.
   cache.delete(cacheKey(id, false));
   cache.delete(cacheKey(id, true));
+  if (aheadWanted.includes(id)) forgetAhead();
   readyAt.set(id, performance.now());
   if (readyAt.size > 500) readyAt.clear();
   readyListeners.forEach((fn) => fn(id));

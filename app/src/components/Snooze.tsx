@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, For, type JSX, onMount, Show } from 'solid-js';
 import { monthGrid, parseTime, stepTime } from '../lib/clock';
 import { Portal } from 'solid-js/web';
 import { placeNear, useDismiss } from './Actions';
@@ -74,16 +74,21 @@ const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.g
 
 /** A date and time of the user's choosing: a month calendar (click a day, or arrow keys) and a
  *  time typed ("9", "2pm", "14:15") or stepped with ↑/↓ (15 minutes; Shift: an hour). The
+ *  `start`: the time it has now (Unix seconds), shown to begin with. The
  *  app's own controls: WebKitGTK's date-time field kept taking the focus back to its popup. */
-function CustomTime(props: { now: Date; onPick: (until: number) => void }) {
+function CustomTime(props: { now: Date; start?: number | null; /** the button's text */ go: string; onPick: (until: number) => void }) {
   const today = new Date(props.now.getFullYear(), props.now.getMonth(), props.now.getDate());
-  const [day, setDay] = createSignal(plusDays(today, 1));
-  const [shown, setShown] = createSignal(new Date(today.getFullYear(), today.getMonth(), 1));
-  const [minutes, setMinutes] = createSignal(8 * 60);
-  const [text, setText] = createSignal(fmtMinutes(8 * 60));
+  const start = props.start && props.start * 1000 > props.now.getTime() ? new Date(props.start * 1000) : null;
+  const first = start ? new Date(start.getFullYear(), start.getMonth(), start.getDate()) : plusDays(today, 1);
+  const at = start ? start.getHours() * 60 + start.getMinutes() : 8 * 60;
+  const [day, setDay] = createSignal(first);
+  const month = start ? first : today;
+  const [shown, setShown] = createSignal(new Date(month.getFullYear(), month.getMonth(), 1));
+  const [minutes, setMinutes] = createSignal(at);
+  const [text, setText] = createSignal(fmtMinutes(at));
   const [bad, setBad] = createSignal(false);
-  /** A time typed or stepped to: kept from day to day. Until then the time follows the day. */
-  const [chosenTime, setChosenTime] = createSignal(false);
+  /** A time typed or stepped to, or the one it had: kept from day to day. Until then the time follows the day. */
+  const [chosenTime, setChosenTime] = createSignal(!!start);
   const until = () => Math.floor(new Date(day().getFullYear(), day().getMonth(), day().getDate(), 0, minutes()).getTime() / 1000);
   const ok = () => !bad() && until() > Date.now() / 1000;
   const grid = createMemo(() => monthGrid(shown().getFullYear(), shown().getMonth(), FIRST_DAY));
@@ -205,7 +210,7 @@ function CustomTime(props: { now: Date; onPick: (until: number) => void }) {
         {/* Off but still reachable with Tab (aria-disabled): a disabled button is skipped, and
             Tab would leave the menu, which closes it. */}
         <button class="btn primary small" aria-disabled={!ok()} onClick={() => ok() && props.onPick(until())}>
-          {t('snooze.snooze')}
+          {props.go}
         </button>
       </div>
       <div class="snz-summary" aria-live="polite">
@@ -217,10 +222,86 @@ function CustomTime(props: { now: Date; onPick: (until: number) => void }) {
 
 export function SnoozeMenu(props: {
   anchor: HTMLElement;
-  /** already snoozed until then: offered to cancel */
+  /** already snoozed until then: offered to cancel, and the time to start with */
   snoozedUntil: number | null;
   onPick: (until: number) => void;
   onUnsnooze: () => void;
+  onClose: (refocus: boolean) => void;
+}) {
+  return (
+    <TimeMenu
+      anchor={props.anchor}
+      label={t('snooze.remindMe')}
+      title={t('snooze.remindMeTitle')}
+      go={t('snooze.snooze')}
+      start={props.snoozedUntil}
+      first={(now) => (
+        <Show when={props.snoozedUntil}>
+          {(until) => (
+            <button role="menuitem" class="vm-item" onClick={() => props.onUnsnooze()}>
+              <span class="vm-label">{t('snooze.unsnooze')}</span>
+              <span class="snooze-when">{t('snooze.setFor', { when: fmtWake(until(), now) })}</span>
+            </button>
+          )}
+        </Show>
+      )}
+      onPick={props.onPick}
+      onClose={props.onClose}
+    />
+  );
+}
+
+/** When a message goes out (#26): the same times as snooze's. `before`: the time it had, when
+ *  it was taken back to edit. `current`: the time it has. `onNow`: Send, when the button beside the menu schedules it; `onDraft`: don't send it. */
+export function SendLaterMenu(props: { anchor: HTMLElement; before?: number | null; current?: number | null; onNow?: () => void; onDraft?: () => void; onPick: (at: number) => void; onClose: (refocus: boolean) => void }) {
+  return (
+    <TimeMenu
+      anchor={props.anchor}
+      label={t('sendLater.title')}
+      go={t('sendLater.schedule')}
+      note={t('sendLater.note')}
+      start={props.current ?? props.before}
+      first={(now) => (
+        <>
+          <Show when={props.onNow}>
+            <button role="menuitem" class="vm-item" onClick={() => props.onNow?.()}>
+              <span class="vm-label">{t('sendLater.now')}</span>
+            </button>
+          </Show>
+          <Show when={props.onDraft}>
+            <button role="menuitem" class="vm-item" onClick={() => props.onDraft?.()}>
+              <span class="vm-label">{t('sendLater.asDraft')}</span>
+            </button>
+          </Show>
+          <Show when={(props.before ?? 0) > now.getTime() / 1000 && props.before}>
+            {(at) => (
+              <button role="menuitem" class="vm-item" onClick={() => props.onPick(at())}>
+                <span class="vm-label">{t('sendLater.asBefore')}</span>
+                <span class="snooze-when">{fmtWake(at(), now)}</span>
+              </button>
+            )}
+          </Show>
+        </>
+      )}
+      onPick={props.onPick}
+      onClose={props.onClose}
+    />
+  );
+}
+
+/** A menu of times: `first`'s own entries, the usual ones, and a day and time of one's own. */
+function TimeMenu(props: {
+  anchor: HTMLElement;
+  label: string;
+  title?: string;
+  /** the button that takes the day and time chosen */
+  go: string;
+  /** at the foot */
+  note?: string;
+  /** the day and time to start with (Unix seconds) */
+  start?: number | null;
+  first: (now: Date) => JSX.Element;
+  onPick: (at: number) => void;
   onClose: (refocus: boolean) => void;
 }) {
   let el: HTMLDivElement | undefined;
@@ -241,7 +322,7 @@ export function SnoozeMenu(props: {
         ref={el}
         class="view-menu snooze-menu"
         role="menu"
-        aria-label={t('snooze.remindMe')}
+        aria-label={props.label}
         style={{ left: `${pos().left}px`, top: `${pos().top}px`, right: 'auto', width: `${MENU_W}px` }}
         onKeyDown={(e) => {
           e.stopPropagation();
@@ -272,17 +353,10 @@ export function SnoozeMenu(props: {
           }
         }}
       >
-        <div class="vm-section" title={t('snooze.remindMeTitle')}>
-          {t('snooze.remindMe')}
+        <div class="vm-section" title={props.title}>
+          {props.label}
         </div>
-        <Show when={props.snoozedUntil}>
-          {(until) => (
-            <button role="menuitem" class="vm-item" onClick={() => props.onUnsnooze()}>
-              <span class="vm-label">{t('snooze.unsnooze')}</span>
-              <span class="snooze-when">{t('snooze.setFor', { when: fmtWake(until(), now) })}</span>
-            </button>
-          )}
-        </Show>
+        {props.first(now)}
         <For each={choices}>
           {(c) => (
             <button role="menuitem" class="vm-item" onClick={() => props.onPick(c.until)}>
@@ -292,7 +366,10 @@ export function SnoozeMenu(props: {
           )}
         </For>
         <div class="vm-sep" />
-        <CustomTime now={now} onPick={props.onPick} />
+        <CustomTime now={now} start={props.start} go={props.go} onPick={props.onPick} />
+        <Show when={props.note}>
+          <p class="snz-note">{props.note}</p>
+        </Show>
       </div>
     </Portal>
   );

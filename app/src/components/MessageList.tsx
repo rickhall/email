@@ -2,9 +2,11 @@ import { type JSX, batch, on, createEffect, createMemo, createSelector, createSi
 import { createVirtualizer } from '@tanstack/solid-virtual';
 import { api, events, type Account, type Addr, type Folder, type ListSort, type MessageSummary, type SearchField, type ThreadSummary } from '../api';
 import { createPagedList } from '../lib/messageList';
+import { readAhead } from '../lib/body';
 import { senderPictures } from '../lib/senderIcons';
 import { Avatar } from './Avatar';
-import { clock, dayStart, fmtNum, fmtSize, smartDate } from '../lib/format';
+import { fmtWake } from './Snooze';
+import { clock, dayStart, fmtNum, fmtSendAt, fmtSize, longDate, rowDate } from '../lib/format';
 import {
   datePeriods,
   insertRow,
@@ -181,10 +183,22 @@ function Hl(props: { text: string; re: RegExp | null }) {
   );
 }
 
-/** "Sending…" / "Not sent" in place of the date for our own outgoing mail. */
-export function SendState(props: { m: { sending: boolean; sendFailed: boolean }; fallback: JSX.Element; class?: string }) {
+/** "Sending…" / "Not sent" in place of the date for our own outgoing mail, or when it goes out
+ *  (sent later, #26). */
+export function SendState(props: { m: { sending: boolean; sendFailed: boolean; sendAt?: number | null }; fallback: JSX.Element; class?: string }) {
   return (
-    <Show when={props.m.sending || props.m.sendFailed} fallback={props.fallback}>
+    <Show
+      when={props.m.sending || props.m.sendFailed}
+      fallback={
+        <Show when={props.m.sendAt} fallback={props.fallback}>
+          {(at) => (
+            <span class={`send-state scheduled ${props.class ?? 'row-date'}`} title={t('sendLater.goesOut', { when: fmtSendAt(at()) })}>
+              {t('sendLater.sends', { when: fmtWake(at()) })}
+            </span>
+          )}
+        </Show>
+      }
+    >
       <span class={`send-state ${props.class ?? 'row-date'}`} classList={{ failed: props.m.sendFailed }}>
         {props.m.sendFailed ? t('messageList.notSent') : t('messageList.sending')}
       </span>
@@ -285,7 +299,7 @@ function RowContent(props: {
         <Show when={props.showSize}>
           <span class="row-size">{fmtSize(props.m.size ?? 0)}</span>
         </Show>
-        <SendState m={props.m} fallback={<span class="row-date">{smartDate(props.m.date)}</span>} />
+        <SendState m={props.m} fallback={<span class="row-date" title={longDate(props.m.date)}>{rowDate(props.m.date)}</span>} />
       </div>
       <div class="row-line2">
         <span class="row-subject">
@@ -372,7 +386,7 @@ function ThreadRowContent(props: { t: ThreadSummary; me: { name: string; email: 
           </Show>
           <SnoozeMark until={props.t.snoozedUntil} />
         </span>
-        <SendState m={props.t} fallback={<span class="row-date">{smartDate(props.t.date)}</span>} />
+        <SendState m={props.t} fallback={<span class="row-date" title={longDate(props.t.date)}>{rowDate(props.t.date)}</span>} />
       </div>
       <div class="row-line2">
         <span class="row-subject">{props.t.subject || t('common.noSubject')}</span>
@@ -818,6 +832,16 @@ export function MessageList(props: {
     }
   });
 
+  // The rows beside the open one, likely opened next (the older one first, which archiving or
+  // deleting opens too): read ahead, so they show at once.
+  createEffect(() => {
+    if (multiPicked() || search !== searchActive()) return;
+    const i = selIndex();
+    if (selectedId() == null || model.row(i)?.id !== selectedId()) return;
+    const near = [model.row(i + 1), model.row(i - 1)].filter((r) => !!r);
+    readAhead(near.map((r) => (threaded ? (r as ThreadSummary).latestMessageId : r.id)));
+  });
+
   const isSelected = createSelector(selectedId);
   const rowMenu = useRowMenu();
   /** The row a right-click menu is up for: ringed (inline, as `rowHead`), as it needn't be the open one. */
@@ -1250,6 +1274,13 @@ export function MessageList(props: {
         if (disposed || (!force && taken())) return;
         if (m?.id !== target) {
           // List shifted between index_of and the page fetch: find it nearby.
+          k = model.indexOfId(target);
+          m = k >= 0 ? model.row(k) : undefined;
+        }
+        // Asked for as it came in (a draft just scheduled): the rows are still the ones before it.
+        for (let i = 0; !m && force && i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          if (disposed) return;
           k = model.indexOfId(target);
           m = k >= 0 ? model.row(k) : undefined;
         }

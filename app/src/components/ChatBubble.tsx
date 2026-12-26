@@ -3,6 +3,7 @@ import { api, type Attachment, type FolderRole, type MessageSummary } from '../a
 import { createMessageBody } from '../lib/body';
 import { longDate, timeOfDay } from '../lib/format';
 import { readChangeCount } from '../state';
+import { UnsentActions } from './Unsent';
 import { t } from '../locales';
 import { ChevronIcon, MoreIcon, ReplyIcon, RoleIcon, SmileIcon } from './Icons';
 import type { ActionTarget, useRowMenu } from './Actions';
@@ -71,8 +72,9 @@ export function Bubble(props: {
   onText: (full: string) => void;
   /** It's being sent and can still be taken back: Undo beside "Sending…". */
   undo?: () => void;
-  /** Its server refused it: why, and Edit, which takes it back into the box. */
-  failed?: { message: string; edit: () => void };
+  /** Its server refused it while the chat is open: why, Send again, and Edit, which takes it
+   *  back into the box. (Refused before: `UnsentActions`.) */
+  failed?: { message: string; again: () => void; edit: () => void };
   /** The user's reaction to it is being sent: Undo beside its reactions. */
   undoReact?: () => void;
   /** Edited (#149): its earlier versions, oldest first (it shows the newest), a click on
@@ -374,11 +376,18 @@ export function Bubble(props: {
                 <>
                   <span class="send-state chat-time failed">{t('composer.sendFailed', { message: f().message })}</span>
                   <span class="dot-sep">·</span>
+                  <button type="button" class="chat-undo" onClick={() => f().again()}>
+                    {t('composer.sendAgain')}
+                  </button>
+                  <span class="dot-sep">·</span>
                   <button type="button" class="chat-undo" onClick={() => f().edit()}>
                     {t('composer.edit')}
                   </button>
                 </>
               )}
+            </Show>
+            <Show when={!props.failed && props.m.sendFailed}>
+              <UnsentActions messageId={props.m.id} />
             </Show>
             <Show when={!props.failed && props.undo}>
               {(run) => (

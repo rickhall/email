@@ -21,6 +21,7 @@
 pub mod chunked;
 pub mod export;
 pub mod graph_mail;
+pub mod later;
 pub mod service;
 
 use std::collections::{HashMap, HashSet};
@@ -154,6 +155,13 @@ pub struct SyncOptions {
     pub drafts_wait: Duration,
     /// …and this long after it last did, while it's being written.
     pub drafts_apart: Duration,
+    /// A message to be sent later (#26) goes to the server's Drafts this long after it was
+    /// scheduled: past the Undo of its notice.
+    pub later_wait: Duration,
+    /// One claimed is looked at again after this long, for another computer's claim (`later`).
+    pub later_settle: Duration,
+    /// One written on another computer is left to that for this long after its time.
+    pub later_others: Duration,
 }
 
 impl Default for SyncOptions {
@@ -165,6 +173,9 @@ impl Default for SyncOptions {
             inbox_poll: Duration::from_secs(30),
             drafts_wait: Duration::from_secs(4),
             drafts_apart: Duration::from_secs(30),
+            later_wait: Duration::from_secs(12),
+            later_settle: Duration::from_secs(3),
+            later_others: Duration::from_secs(120),
         }
     }
 }
@@ -230,6 +241,8 @@ struct Shared {
     outbox: Notify,
     /// Wakes the send task: a message was queued or taken back.
     sender: Notify,
+    /// Wakes the task for messages to be sent later (`later::later_task`).
+    later: Notify,
     /// A STATUS sweep of all folder counts is due (run by the headers task between steps).
     counts_due: std::sync::atomic::AtomicBool,
     /// Folders whose contents changed since their counts were last fetched; recounted
@@ -461,6 +474,7 @@ pub struct AccountSync {
     shared: Arc<Shared>,
     focus_tx: watch::Sender<Option<i64>>,
     urgent_tx: mpsc::UnboundedSender<Job>,
+    later_tx: mpsc::UnboundedSender<later::LaterRequest>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -488,6 +502,7 @@ impl AccountSync {
     ) -> AccountSync {
         let (focus_tx, focus) = watch::channel(None);
         let (urgent_tx, urgent_rx) = mpsc::unbounded_channel();
+        let (later_tx, later_rx) = mpsc::unbounded_channel();
         // Its mail through Graph, which it hasn't been allowed yet: nothing to sync until it is.
         let waiting_for_graph = account.mail_graph && graph.is_none();
         let service: Arc<dyn MailService> = match &graph {
@@ -528,6 +543,7 @@ impl AccountSync {
             checked: watch::Sender::new([0, u64::MAX, u64::MAX]),
             outbox: Notify::new(),
             sender: Notify::new(),
+            later: Notify::new(),
             counts_due: std::sync::atomic::AtomicBool::new(true),
             counts_dirty: Mutex::new(HashSet::new()),
             count_mismatch: Mutex::new(HashMap::new()),
@@ -553,7 +569,7 @@ impl AccountSync {
             );
             drop(urgent_rx);
             let tasks = vec![tokio::spawn(status_task(shared.clone())), tokio::spawn(send_task(shared.clone()))];
-            return AccountSync { shared, focus_tx, urgent_tx, tasks };
+            return AccountSync { shared, focus_tx, urgent_tx, later_tx, tasks };
         }
 
         let mut tasks = vec![
@@ -564,6 +580,7 @@ impl AccountSync {
             tokio::spawn(supervise("idle-inbox", shared.clone(), |s| Box::pin(idle_task(s, false)))),
             tokio::spawn(supervise("idle-focus", shared.clone(), |s| Box::pin(idle_task(s, true)))),
             tokio::spawn(snooze_task(shared.clone())),
+            tokio::spawn(later::later_task(shared.clone(), later_rx)),
             tokio::spawn(graph_task(shared.clone())),
         ];
         if shared.options.download_bodies {
@@ -575,7 +592,7 @@ impl AccountSync {
                 )));
             }
         }
-        AccountSync { shared, focus_tx, urgent_tx, tasks }
+        AccountSync { shared, focus_tx, urgent_tx, later_tx, tasks }
     }
 
     pub fn focus(&self, folder_id: i64) {
@@ -625,6 +642,14 @@ impl AccountSync {
     /// A message was queued for sending (or taken back): re-check the send queue.
     pub fn wake_sender(&self) {
         self.shared.sender.notify_one();
+        self.shared.later.notify_one();
+    }
+
+    /// Something the user asks of a message waiting on the server to be sent later (#26).
+    pub fn ask_later(&self, req: later::LaterRequest) {
+        if let Err(mpsc::error::SendError(req)) = self.later_tx.send(req) {
+            let _ = req.reply.send(Err(anyhow::anyhow!("This account isn't connected.")));
+        }
     }
 
     /// Make or delete folders, on the interactive connection.
@@ -1876,7 +1901,9 @@ async fn send_task(shared: Arc<Shared>) {
                 tokio::spawn(async move { m.warm().await });
             }
         }
-        let wait = due.map(|t| Duration::from_millis((t - now).max(0) as u64)).unwrap_or(Duration::from_secs(3600));
+        // (Never for long at once while one waits: this timer stands still while the computer
+        // sleeps, and a message to be sent later would leave that much late.)
+        let wait = due.map(|t| Duration::from_millis((t - now).max(0) as u64).min(SEND_CHECK)).unwrap_or(Duration::from_secs(3600));
         tokio::select! {
             _ = shared.sender.notified() => {}
             _ = tokio::time::sleep(wait) => {}
@@ -1886,6 +1913,15 @@ async fn send_task(shared: Arc<Shared>) {
 
 /// Connection trouble: retry after 5 s, 10 s, 20 s… then give up and report.
 const MAX_SEND_ATTEMPTS: i64 = 5;
+/// The same for one sent later (#26), whose time may come as the computer wakes with no network
+/// yet, and nobody watching: about three hours (the wait between tries grows to 5 minutes).
+const MAX_SCHEDULED_ATTEMPTS: i64 = 40;
+/// One that may have gone (`SendError::Unsure`) is looked for in Sent after this long, when the
+/// server that took it has had time to file it, and up to this often if Sent can't be read.
+const UNSURE_WAIT_MS: i64 = 15_000;
+const MAX_UNSURE_LOOKS: i64 = 12;
+/// While a message waits to be sent, the time is looked at this often.
+const SEND_CHECK: Duration = Duration::from_secs(30);
 /// Open the SMTP connection this long before a message is due (covers the 10 s undo window).
 const WARM_AHEAD_MS: i64 = 15_000;
 
@@ -1924,6 +1960,11 @@ async fn send_one(
     let account_id = shared.account.id;
     // Rows showing the local copy ("Sending…", then "Not sent" or a plain message) refresh.
     let copy = shared.store.local_copy_of(o.id).ok().flatten();
+    if !o.moved.is_empty() {
+        // Its time came (#26): from Drafts to Sent.
+        shared.emit(CoreEvent::MessagesChanged { folder_ids: o.moved.clone() });
+        shared.emit(CoreEvent::FoldersChanged { account_id });
+    }
     let copy_changed = || {
         if let Some(folder_ids) = copy.and_then(|c| shared.store.message_folder_ids(c).ok()) {
             shared.emit(CoreEvent::MessagesChanged { folder_ids });
@@ -1933,6 +1974,8 @@ async fn send_one(
         tracing::warn!(id = o.id, "send failed: {message}");
         let _ = shared.store.fail_outgoing(o.id, &message);
         copy_changed();
+        // (Sent's red badge.)
+        shared.emit(CoreEvent::FoldersChanged { account_id });
         shared.emit(CoreEvent::SendFailed { account_id, id: o.id, message });
     };
     let started = std::time::Instant::now();
@@ -1943,6 +1986,12 @@ async fn send_one(
     // all the same, so look in Sent Items before sending it again. Where Graph refuses to say, or
     // it isn't there, it's sent; where it can't be asked now, both wait.
     let gone_before = match (graph, &shared.graph) {
+        // One sent later (#26) isn't given to Graph unless it answers: a request without an
+        // answer may have sent it, and then it isn't tried again.
+        (Some(_), Some(reading)) if o.scheduled && !o.unsure => match reading.check().await {
+            Err(e) if !e.chain().any(|c| c.is::<crate::oauth::SignInNeeded>()) => Err(e),
+            _ => Ok(false),
+        },
         (Some(_), Some(reading)) if o.attempts > 0 => match reading.was_sent(&o.raw).await {
             Ok(sent) => Ok(sent),
             Err(e) if e.is::<crate::oauth::SignInNeeded>() || e.is::<crate::graph::GraphRejected>() => {
@@ -1954,6 +2003,22 @@ async fn send_one(
         _ => Ok(false),
     };
     let through_graph = match graph {
+        _ if o.unsure => match later::was_sent(shared, &o.raw).await {
+            Ok(true) => {
+                tracing::info!(id = o.id, "a message sent later is in Sent: it went, though the answer didn't come");
+                Some(Ok(()))
+            }
+            Ok(false) => return fail(later::MAYBE_SENT.into()),
+            Err(e) if o.attempts >= MAX_UNSURE_LOOKS => {
+                tracing::warn!(id = o.id, "looking for it in Sent: {}", crate::imap::readable(&e));
+                return fail(later::MAYBE_SENT.into());
+            }
+            Err(e) => {
+                tracing::info!(id = o.id, "looking for it in Sent: {}", crate::imap::readable(&e));
+                let _ = shared.store.unsure_outgoing(o.id, now_ms() + (5_000i64 << o.attempts.min(6)));
+                return;
+            }
+        },
         Some(_) if !matches!(gone_before, Ok(false)) => Some(match gone_before {
             Ok(_) => {
                 tracing::info!(id = o.id, "sent the time before, though the answer didn't come");
@@ -1976,6 +2041,7 @@ async fn send_one(
                 None
             }
             Err(e) if e.is::<crate::graph::GraphRejected>() => Some(Err(crate::smtp::SendError::Rejected(format!("{e:#}")))),
+            Err(e) if o.scheduled => Some(Err(crate::smtp::SendError::Unsure(e))),
             Err(e) => Some(Err(crate::smtp::SendError::Failed(e))),
         },
         None => None,
@@ -2000,7 +2066,11 @@ async fn send_one(
                     return;
                 }
             };
-            m.send(&o.envelope_from, &o.recipients, &o.raw).await
+            if o.scheduled {
+                m.send_once(&o.envelope_from, &o.recipients, &o.raw).await
+            } else {
+                m.send(&o.envelope_from, &o.recipients, &o.raw).await
+            }
         }
     };
     match result {
@@ -2057,7 +2127,12 @@ async fn send_one(
                 fail(message)
             }
         }
-        Err(crate::smtp::SendError::Failed(e)) if o.attempts + 1 >= MAX_SEND_ATTEMPTS => fail(format!("{e:#}")),
+        // It may have gone (#26): looked for in Sent a little later, never sent again by itself.
+        Err(crate::smtp::SendError::Unsure(e)) => {
+            tracing::warn!(id = o.id, "no answer to a message sent later: {}", crate::imap::readable(&e));
+            let _ = shared.store.unsure_outgoing(o.id, now_ms() + UNSURE_WAIT_MS);
+        }
+        Err(crate::smtp::SendError::Failed(e)) if o.attempts + 1 >= if o.scheduled { MAX_SCHEDULED_ATTEMPTS } else { MAX_SEND_ATTEMPTS } => fail(format!("{e:#}")),
         Err(crate::smtp::SendError::Failed(e)) => {
             let backoff = 5_000i64 << o.attempts.min(6);
             tracing::info!(id = o.id, attempt = o.attempts + 1, "send failed, retrying in {}s: {}", backoff / 1000, crate::imap::readable(&e));

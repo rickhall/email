@@ -464,6 +464,11 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
     } else {
         None
     };
+    // Before asking what it loads: a message with only a tracker has nothing to load.
+    let (html, trackers) = match html.map(|h| crate::trackers::remove(&h)) {
+        Some((h, n)) => (Some(h), n),
+        None => (None, 0),
+    };
     let text = msg.body_text(0).map(|t| match flowed_params(&msg) {
         Some(delsp) => decode_flowed(&t, delsp),
         None => t.into_owned(),
@@ -487,6 +492,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
         text,
         attachments,
         has_remote_content,
+        trackers,
         remote_allowed: false,
         sender_domain,
         sender_verified,
@@ -958,11 +964,68 @@ fn replace_cids(html: &str, cid_map: &HashMap<String, String>) -> String {
     out
 }
 
+/// Whether a message's HTML (as `sanitize_html` writes it: every attribute as `name="value"`)
+/// would load something from the web. Printing relies on it, besides the "Load images" bar: a
+/// page printed has one content policy for all its messages. So where it can't be sure (a web
+/// address in CSS that loads nothing), it says yes.
 fn has_remote(html: &str) -> bool {
     let lower = html.to_ascii_lowercase();
-    ["src=\"http", "src='http", "url(http", "url('http", "url(\"http", "background=\"http", "srcset=\"http"]
-        .iter()
-        .any(|p| lower.contains(p))
+    // Every place `open` starts, up to `close`: each on its own, so no text can hide a later one.
+    let any = |open: &str, close: &str, remote: &dyn Fn(&str) -> bool| {
+        lower.match_indices(open).any(|(at, _)| {
+            let rest = &lower[at + open.len()..];
+            remote(&rest[..rest.find(close).unwrap_or(rest.len())])
+        })
+    };
+    any(" src=\"", "\"", &web_address)
+        || any(" background=\"", "\"", &web_address)
+        // (A list of addresses, each with a size after it.)
+        || any(" srcset=\"", "\"", &|v| v.split([' ', ',', '\t', '\n', '\r']).any(web_address))
+        || any(" style=\"", "\"", &|v| css_has_web_address(&unescape_attribute(v)))
+        || any("<style", "</style", &css_has_web_address)
+}
+
+/// Whether a (lowercase) address is on the web, read as a browser does: spaces before it and
+/// line breaks in it don't count, a backslash is a slash, and `//host` is one too.
+pub(crate) fn web_address(url: &str) -> bool {
+    // (Not all of a picture that's in the message, which can be megabytes.)
+    let start: String = url.chars().filter(|c| *c > ' ').take(6).map(|c| if c == '\\' { '/' } else { c }).collect();
+    start.starts_with("http:") || start.starts_with("https:") || start.starts_with("//")
+}
+
+/// Whether (lowercase) CSS names an address on the web, whatever it's for: `url(…)`, `@import`,
+/// `image-set(…)`, with CSS's escapes (`\68ttp:`) undone.
+fn css_has_web_address(css: &str) -> bool {
+    let mut plain = String::with_capacity(css.len());
+    let mut chars = css.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            if c > ' ' {
+                plain.push(c);
+            }
+            continue;
+        }
+        let mut hex = String::new();
+        while hex.len() < 6
+            && let Some(h) = chars.next_if(char::is_ascii_hexdigit)
+        {
+            hex.push(h);
+        }
+        if hex.is_empty() {
+            // The character itself (a backslash is a slash in an address); a line break is nothing.
+            plain.extend(chars.next().filter(|c| *c > ' ').map(|c| if c == '\\' { '/' } else { c }));
+        } else {
+            chars.next_if(char::is_ascii_whitespace);
+            let c = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).filter(|c| *c > ' ');
+            plain.extend(c.map(|c| if c == '\\' { '/' } else { c.to_ascii_lowercase() }));
+        }
+    }
+    ["http:", "https:", "(//", "\"//", "'//"].iter().any(|p| plain.contains(p))
+}
+
+/// An attribute's value as the sanitizer escaped it.
+fn unescape_attribute(v: &str) -> String {
+    v.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -1290,6 +1353,38 @@ pub(crate) mod tests {
         assert!(!out.contains("onclick"));
         assert!(!out.contains("alert"));
         assert!(has_remote(&out));
+    }
+
+    /// Printing a conversation goes by this: a message it misses would load its pictures along
+    /// with those of one that's allowed.
+    #[test]
+    fn remote_content_is_seen_however_its_written() {
+        let remote = |html: &str| has_remote(&sanitize_html(html, &HashMap::new()));
+        for html in [
+            r#"<img src="https://example.com/p.gif">"#,
+            r#"<img src=" https://example.com/p.gif">"#,
+            "<img src='ht\ntps://example.com/p.gif'>",
+            r#"<img src="HTTPS:\\example.com\p.gif">"#,
+            r#"<img srcset="data:image/gif;base64,AA 1x, https://example.com/p.gif 2x">"#,
+            r#"<table background=" http://example.com/p.gif"><tr><td>x</td></tr></table>"#,
+            r#"<div style='background:url("https://example.com/p.gif")'>x</div>"#,
+            r#"<div style="background:url( 'https://example.com/p.gif' )">x</div>"#,
+            r#"<div style="background:url(\68 ttps://example.com/p.gif)">x</div>"#,
+            r#"<div style="background:u\72l(https\3a //example.com/p.gif)">x</div>"#,
+            r#"<style>@import "https://example.com/a.css";</style><p>x</p>"#,
+            r#"<style>p{background:image-set("//example.com/p.gif" 1x)}</style><p>x</p>"#,
+            // Text that looks like an attribute doesn't hide the real one after it.
+            r#"<p> src="</p><img src="https://example.com/p.gif">"#,
+        ] {
+            assert!(remote(html), "{html}\n{}", sanitize_html(html, &HashMap::new()));
+        }
+        for html in [
+            r#"<a href="https://example.com/">https://example.com/</a>"#,
+            r#"<img src="data:image/gif;base64,AA"><img src="cid:logo"><img src="logo.png">"#,
+            r#"<style>.a{color:red}</style><p style="background:url(data:image/gif;base64,AA);font:14px Arial">x</p>"#,
+        ] {
+            assert!(!remote(html), "{html}");
+        }
     }
 
     /// The message frame allows scripts (WebKit needs it for the app's key listener), so the

@@ -5,6 +5,8 @@ import { api, errorMessage, events, type MessageSummary, type ThreadSummary } fr
 import { createMessageBody } from '../lib/body';
 import { longDate, smartDate } from '../lib/format';
 import {
+  editedThread,
+  FOLLOW_MS,
   accounts,
   conversationScope,
   folderById,
@@ -23,7 +25,7 @@ import { chatName, isLocalChat, marksChats, setLocalChat } from '../lib/chats';
 import { showToast } from './Toast';
 import { chatLike } from '../lib/chat';
 import { WhoStrip } from './WhoStrip';
-import { AlwaysLoad, Recipients, AttachmentChips, Avatar, BodySkeleton, buildSrcdoc, PlainBody, ReaderEmpty } from './Reader';
+import { AlwaysLoad, Recipients, AttachmentChips, Avatar, BodySkeleton, buildSrcdoc, PlainBody, ReaderEmpty, TrackersBlocked } from './Reader';
 import { DRAG } from '../lib/platform';
 import { CardActions, HeaderActions, type ActionTarget } from './Actions';
 import { pendingSnooze } from './Snooze';
@@ -37,6 +39,7 @@ import { t } from '../locales';
 import { commandFor } from '../lib/shortcuts';
 import { isTextInput } from './ShortcutsSheet';
 import { InviteCard } from './InviteCard';
+import { ScheduledBanner, UnsentBanner } from './Unsent';
 import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
 import { UnsubscribeButton } from './Unsubscribe';
 import { SenderCheckMark } from './SenderCheck';
@@ -202,7 +205,7 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
         </div>
         <span class="cm-head-right">
           <span class="cm-head-date">
-            <Show when={isDraftMessage(props.m)}>
+            <Show when={isDraftMessage(props.m) && !props.m.sendAt}>
               <button
                 class="link-btn cm-edit-draft"
                 onClick={(e) => {
@@ -247,6 +250,10 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
       <Show when={detail()?.attachments.some((a) => a.name.toLowerCase() === SETTINGS_ATTACHMENT)}>
         <SettingsBanner messageId={id} class="cm-banner" />
       </Show>
+      {/* One of ours that couldn't be sent, as in the single message's reader. */}
+      <UnsentBanner messageId={id} failed={props.m.sendFailed} class="cm-banner" />
+      {/* One to be sent later (#26). */}
+      <ScheduledBanner messageId={id} folderId={props.m.folderId} sendAt={props.m.sendAt} class="cm-banner" />
       <Show when={body.shown()?.d.hasRemoteContent && !body.shown()?.remote}>
         <div class="remote-banner cm-banner">
           <ImageIcon size={14} />
@@ -265,6 +272,7 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
               onPick={(who) => (who === 'domain' ? body.alwaysFromDomain() : body.alwaysFromSender())}
             />
           </Show>
+          <TrackersBlocked count={body.shown()?.d.trackers ?? 0} />
         </div>
       </Show>
       <Show when={body.shown()?.d}>{(d) => <Show when={d().invite}>{(i) => <InviteCard detail={d()} invite={i()} class="cm-invite" />}</Show>}</Show>
@@ -462,6 +470,7 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
     scrollEl.scrollTop = want;
   }
 
+  let waited = false;
   async function load() {
     const my = ++token;
     const switched = chatSwitches;
@@ -473,9 +482,16 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
       // (archived/deleted elsewhere) → the conversation left this folder: blank the reader,
       // regardless of reveals or All mail / Include Trash (those only add other folders).
       if (!all.some((m) => m.folderId === thread.folderId)) {
+        // (A draft being edited: what takes its place opens in a moment.)
+        if (!waited && editedThread(thread.id)) {
+          waited = true;
+          setTimeout(() => void refresh(), FOLLOW_MS);
+          return;
+        }
         if (selectedThreadId() === thread.id) selectThread(null);
         return;
       }
+      waited = false;
       batch(() => {
         setState('all', reconcile(all, { key: 'id' }));
         // Not from a load that began before the switch was last used, or while it's being saved:

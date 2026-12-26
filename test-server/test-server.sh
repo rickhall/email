@@ -50,7 +50,8 @@ wait_port() {
 case "${1:-}" in
   up)
     certs
-    "$ENGINE" rm -f mail-test-dovecot mail-test-mailpit >/dev/null 2>&1 || true
+    # (-v: with the volume Dovecot's image makes for its mail, or each start leaves one behind.)
+    "$ENGINE" rm -f -v mail-test-dovecot mail-test-mailpit >/dev/null 2>&1 || true
     "$ENGINE" run -d --name mail-test-dovecot -p 127.0.0.1:31993:31993 -e USER_PASSWORD=secret \
       -v "$DIR/tls.crt:/etc/dovecot/ssl/tls.crt:ro,Z" -v "$DIR/tls.key:/etc/dovecot/ssl/tls.key:ro,Z" \
       "$DOVECOT" >/dev/null
@@ -63,6 +64,6 @@ case "${1:-}" in
     env_vars
     ;;
   env) env_vars ;;
-  down) "$ENGINE" rm -f mail-test-dovecot mail-test-mailpit >/dev/null ;;
+  down) "$ENGINE" rm -f -v mail-test-dovecot mail-test-mailpit >/dev/null ;;
   *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

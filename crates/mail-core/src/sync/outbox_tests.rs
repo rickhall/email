@@ -92,7 +92,7 @@ impl MailSession for FakeSession {
     }
 }
 
-struct NoService;
+pub(super) struct NoService;
 
 impl MailService for NoService {
     fn connect(&self) -> BoxFuture<'_, Result<Box<dyn MailSession>>> {
@@ -105,9 +105,9 @@ impl MailService for NoService {
 
 /// An account with an Inbox of messages `m0`, `m1`… (their ids on the server) and an Archive,
 /// with its sync's state but none of its tasks.
-struct Fixture {
+pub(super) struct Fixture {
     dir: std::path::PathBuf,
-    shared: Shared,
+    pub(super) shared: Shared,
     events: broadcast::Receiver<CoreEvent>,
     inbox: i64,
     archive: i64,
@@ -115,7 +115,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(name: &str, messages: usize) -> Fixture {
+    pub(super) fn new(name: &str, messages: usize) -> Fixture {
         let dir = std::env::temp_dir().join(format!("mail-core-outbox-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = Arc::new(Store::open(&dir).unwrap());
@@ -163,6 +163,7 @@ impl Fixture {
             checked: watch::Sender::new([0, u64::MAX, u64::MAX]),
             outbox: Notify::new(),
             sender: Notify::new(),
+            later: Notify::new(),
             counts_due: Default::default(),
             counts_dirty: Default::default(),
             count_mismatch: Default::default(),

@@ -254,10 +254,8 @@ export function SenderPane() {
       const results = await Promise.all([...byFolder].map(([folderId, ids]) => applyIn(action, ids, folderId)));
       settled();
       for (const res of results) {
-        if (res.opId != null) {
-          changed = true;
-          if (res.undoable) ops.push(res.opId);
-        }
+        if (res.changed) changed = true;
+        if (res.opId != null && res.undoable) ops.push(res.opId);
       }
       // Undo offered only while it can still work (less a moment for the click to get there).
       const undoLeft = ops.length ? started + UNDO_WINDOW_MS - 300 - Date.now() : 0;

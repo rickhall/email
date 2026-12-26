@@ -4,7 +4,7 @@ import { accountMenu, folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Account, type Folder, type FolderRole, type GoogleLink, type SyncStatus } from '../api';
-import { checkNow, checking, contactsStatus, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, mutedAccount, chatsAccount, setChatsAccount } from '../state';
+import { checkNow, checking, contactsStatus, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, mutedAccount, quietCount, chatsAccount, setChatsAccount } from '../state';
 import { accountsWithChats, chats, chatsToChoose, unreadChats } from '../lib/chats';
 import { ChatList } from './ChatList';
 import { AccountDot } from './FolderSwitcher';
@@ -497,16 +497,28 @@ export function SyncFooter(props: { compact?: boolean }) {
   );
 }
 
-/** `muted`: its account is muted (#110), so it's there but doesn't ask for attention. */
-function Badge(props: { n: number; muted?: boolean }) {
+/** `muted`: it's there but doesn't ask for attention (`quietCount`). `unsent`:
+ *  messages of ours that couldn't be sent, in red (muted or not), in place of the count. */
+function Badge(props: { n: number; muted?: boolean; unsent?: number }) {
   return (
-    <Show when={props.n > 0}>
-      <span class="badge" classList={{ muted: props.muted }}>
-        {props.n > 99_999 ? '99k+' : fmtNum(props.n)}
-      </span>
+    <Show when={props.unsent} fallback={
+      <Show when={props.n > 0}>
+        <span class="badge" classList={{ muted: props.muted }}>
+          {props.n > 99_999 ? '99k+' : fmtNum(props.n)}
+        </span>
+      </Show>
+    }>
+      {(n) => (
+        <span class="badge unsent" title={t('sidebar.unsent', { count: n() })} aria-label={t('sidebar.unsent', { count: n() })}>
+          {fmtNum(n())}
+        </span>
+      )}
     </Show>
   );
 }
+
+/** Messages of ours in an account that couldn't be sent, for its header or marker, folded. */
+export const unsentIn = (accountId: number) => (foldersByAccount[accountId] ?? []).reduce((n, f) => n + (f.role === 'sent' ? f.unsent : 0), 0);
 
 /** A folder picked: slid out over the list (`Flyout`), the folders go away again, for the one
  *  already open too. */
@@ -586,7 +598,7 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
             not the name mail goes out under, often the same for all of one person's accounts). */}
         <span class="folder-sub">{acct() ? accountName(acct()!) : ''}</span>
       </Show>
-      <Badge n={badgeFor(props.folder)} muted={mutedAccount(props.folder.accountId)} />
+      <Badge n={badgeFor(props.folder)} muted={quietCount(props.folder)} unsent={props.folder.unsent} />
     </button>
   );
 }
@@ -690,7 +702,7 @@ function TreeItem(props: { node: TreeNode }) {
           <FolderIcon />
         </span>
         <span class="folder-name">{n().name}</span>
-        <Show when={n().folder}>{(f) => <Badge n={badgeFor(f())} muted={mutedAccount(f().accountId)} />}</Show>
+        <Show when={n().folder}>{(f) => <Badge n={badgeFor(f())} muted={quietCount(f())} unsent={f().unsent} />}</Show>
       </div>
       <Show when={hasKids() && open()}>
         <div role="group">
@@ -948,10 +960,8 @@ function AccountSection(props: { account: Account; index: number }) {
             </span>
           </Show>
         </span>
-        <Show when={collapsed() && totalUnread() > 0}>
-          <span class="badge" classList={{ muted: props.account.muted }}>
-            {fmtNum(totalUnread())}
-          </span>
+        <Show when={collapsed()}>
+          <Badge n={totalUnread()} muted={props.account.muted} unsent={unsentIn(props.account.id)} />
         </Show>
       </button>
       <Show when={!collapsed()}>

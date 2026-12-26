@@ -6,7 +6,7 @@ import { hint } from '../lib/shortcuts';
 import type { Account, Folder } from '../api';
 import { flyout, setFlyout, toggleSidebar } from '../lib/layout';
 import { DRAG } from '../lib/platform';
-import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle, mutedAccount, chatsAccount, setChatsAccount } from '../state';
+import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle, quietCount, chatsAccount, setChatsAccount } from '../state';
 import { BellOffIcon, ChatsIcon, FoldersIcon, PeopleIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
 import { ContactSources } from './ContactSources';
 import { sourcesToChoose } from '../lib/contactSources';
@@ -14,7 +14,7 @@ import { accountsWithChats, chatsToChoose, unreadChats } from '../lib/chats';
 import { favorites, openSavedSearch, openSavedSearchId, pinFavorites, savedSearchCount, savedSearchWhere, tagOf, type SavedSearch } from '../lib/favorites';
 import { tagInfo } from '../lib/tags';
 import { SavedSearchIcon } from './SaveSearch';
-import { badgeFor, isAccountCollapsed, isInboxPath, roleFolders, SyncFooter, toggleAccount } from './Sidebar';
+import { badgeFor, isAccountCollapsed, isInboxPath, roleFolders, SyncFooter, toggleAccount, unsentIn } from './Sidebar';
 import { msgDrag } from '../lib/messageDrag';
 import { unreadBeyond, unreadMark } from './UnreadBeyond';
 import { t } from '../locales';
@@ -26,6 +26,7 @@ function RailFolder(props: { f: Folder; acct?: string }) {
   const tip = () => {
     const f = props.f;
     const parts = [f.displayName];
+    if (f.unsent > 0) parts.push(t('sidebar.unsent', { count: f.unsent }));
     if (f.unread > 0) parts.push(t('rail.unread', { count: f.unread }));
     parts.push(t('rail.total', { count: f.total }));
     if (props.acct) parts.push(props.acct);
@@ -45,9 +46,9 @@ function RailFolder(props: { f: Folder; acct?: string }) {
       onContextMenu={(e) => folderMenu(e, props.f)}
     >
       <RoleIcon role={props.f.role ?? (isInboxPath(props.f) ? 'inbox' : null)} size={17} />
-      <Show when={n() > 0}>
-        <span class="rail-badge" classList={{ muted: mutedAccount(props.f.accountId) }}>
-          {compact(n())}
+      <Show when={props.f.unsent || n() > 0}>
+        <span class="rail-badge" classList={{ muted: !props.f.unsent && quietCount(props.f), unsent: props.f.unsent > 0 }}>
+          {compact(props.f.unsent || n())}
         </span>
       </Show>
     </button>
@@ -97,9 +98,11 @@ function RailAccount(props: { account: Account }) {
   // Folded: the Inbox's unread badge moves onto the marker (placed as on the Inbox icon), and
   // the marker is selected if the open folder is in this account.
   const inboxUnread = () => roles().find((f) => f.role === 'inbox' || isInboxPath(f))?.unread ?? 0;
+  // Messages that couldn't be sent, in red, come before it.
+  const unsent = () => unsentIn(props.account.id);
   const holdsSelection = () => folderById(selectedFolderId())?.accountId === props.account.id;
   const tip = () =>
-    `${accountTitle(props.account)}${props.account.muted ? `\n${t('sidebar.muted')}` : ''}\n${collapsed() ? t('rail.showFolders') : t('rail.hideFolders')}`;
+    `${accountTitle(props.account)}${props.account.muted ? `\n${t('sidebar.muted')}` : ''}${unsent() ? `\n${t('sidebar.unsent', { count: unsent() })}` : ''}\n${collapsed() ? t('rail.showFolders') : t('rail.hideFolders')}`;
   return (
     <div class="rail-acct">
       <button
@@ -123,7 +126,7 @@ function RailAccount(props: { account: Account }) {
         </span>
         {/* Folded and muted: the corner shows the gray count when there is one, otherwise the crossed-out bell. */}
         <Show
-          when={collapsed() && inboxUnread() > 0}
+          when={collapsed() && (unsent() || inboxUnread()) > 0}
           fallback={
             <Show when={collapsed() && props.account.muted}>
               <span class="rail-muted">
@@ -132,8 +135,8 @@ function RailAccount(props: { account: Account }) {
             </Show>
           }
         >
-          <span class="rail-badge" classList={{ muted: props.account.muted }}>
-            {compact(inboxUnread())}
+          <span class="rail-badge" classList={{ muted: !unsent() && props.account.muted, unsent: unsent() > 0 }}>
+            {compact(unsent() || inboxUnread())}
           </span>
         </Show>
       </button>

@@ -329,8 +329,10 @@ export const en = {
       dataFolderNote: 'Where mail is stored on this computer.',
       showFolder: 'Show folder',
       devtools: 'Developer tools',
-      devtoolsNote: 'The web inspector for this window.',
-      open: 'Open',
+      /** Beside it, the window to open it for: the two after this. */
+      devtoolsNote: 'The web inspector.',
+      devtoolsMain: 'Main window',
+      devtoolsSettings: 'Settings window',
     },
   },
   /** The sidebar: Favorites and the accounts' folders (its sync status is `sync`). */
@@ -354,6 +356,8 @@ export const en = {
     connectionLimit: 'Connection limit reached · retrying',
     /** Beside a muted account's name. */
     muted: 'Muted: no notifications, unread counts in gray',
+    /** The red badge on Sent, or on its account folded away. */
+    unsent: { one: '{count} message wasn’t sent', other: '{count} messages weren’t sent' },
     /** Unread mail in accounts scrolled out of sight (UnreadBeyond.tsx): the button's text, and
      *  what it says for a screen reader and in its tooltip ({accounts}: "Work (3), Home (1)"). */
     unreadCount: '{count} unread',
@@ -793,6 +797,43 @@ export const en = {
     /** The day and time chosen. */
     dayAt: '{day} at {time}',
   },
+  /** Send later (#26): the menu beside Send, and a message waiting for its time in Drafts. */
+  sendLater: {
+    title: 'Send later',
+    /** Takes the day and time chosen. */
+    schedule: 'Schedule',
+    /** At the menu's foot. */
+    note: 'Email has to be open then, on any of your computers. If not, it goes out the next time you open it.',
+    /** The time it had, taken back to edit. */
+    asBefore: 'As before',
+    /** Once the compose window has closed. */
+    scheduled: 'Scheduled for {when}',
+    /** In the list, in the date's place. */
+    sends: 'Sends {when}',
+    /** Over the message, with what can be done about it. */
+    goesOut: 'Goes out {when}',
+    now: 'Send now',
+    /** In the menu, for one that was scheduled: it isn't sent. */
+    asDraft: 'Save as draft, not scheduled',
+    change: 'Change time',
+    /** In the composer, taken back from there. */
+    editing: 'Not scheduled while you edit it.',
+    /** `go`: the button's name. */
+    again: '“{go}” sets it for {when} again.',
+    /** There, while it's taken back; when that didn't work (and why); and when it was gone. */
+    taking: 'Taking it off the schedule…',
+    /** There, when the window was asked to close before that was done. */
+    closing: 'Closing…',
+    still: 'It’s still scheduled.',
+    tryAgain: 'Try again',
+    gone: 'It isn’t scheduled any more: it was sent, edited or deleted elsewhere. This is a copy.',
+    /** `composer.hint`, when the button schedules. */
+    hint: '{keys} to schedule · Esc to close',
+    /** Closing the composer with changes. */
+    keep: 'Schedule it with your changes? It goes out {when}.',
+    /** Removing the account. */
+    removing: { one: '{count} message to be sent later won’t go out from this computer.', other: '{count} messages to be sent later won’t go out from this computer.' },
+  },
   /** The ☆ in the search results' header: a search into Favorites. */
   saveSearch: {
     add: 'Add search to favorites',
@@ -1067,6 +1108,9 @@ export const en = {
     attachments: { one: '{count} attachment', other: '{count} attachments' },
     remoteBlocked: 'Remote images blocked',
     loadImages: 'Load images',
+    /** At the end of that bar; why, on hover. */
+    trackersBlocked: { one: '{count} tracker blocked', other: '{count} trackers blocked' },
+    trackersWhy: 'A tracker is a picture that’s only there to tell the sender you opened the message. It stays blocked when you load the images.',
     openFailed: 'Couldn’t open this message',
     tryAgain: 'Try again',
     downloading: 'Downloading message…',
@@ -1383,7 +1427,12 @@ export const en = {
     hint: '{keys} to send · Esc to close',
     closeLabel: 'Close message',
     keepDraft: 'Keep this message as a draft?',
+    /** The same, for a draft opened to edit. */
+    keepChanges: 'Save your changes to this draft?',
     discard: 'Discard',
+    /** The draft stays as it was. */
+    discardChanges: 'Discard changes',
+    keepEditing: 'Keep editing',
     saveDraft: 'Save draft',
     send: 'Send',
     from: 'From',
@@ -1411,6 +1460,8 @@ export const en = {
     forwardedMessage: 'Forwarded message',
     quotedMessage: 'Quoted message',
     discardConfirm: 'Discard this message?',
+    deleteDraft: 'Delete draft',
+    deleteConfirm: 'Delete this draft?',
     cantInline: 'This message can’t be answered inline.',
     foldConfirm: 'Hide the quoted text again, as it came? What you wrote in it or under it is deleted, and the parts you left out come back.',
     foldButton: 'Hide it',
@@ -1497,6 +1548,8 @@ export const en = {
     sent: 'Message sent',
     sendFailed: "Couldn't send: {message}",
     unknownError: 'unknown error',
+    /** What to do about a message that wasn't sent. */
+    sendAgain: 'Send again',
     edit: 'Edit',
     notAddress: '“{addr}” isn\'t an email address.',
     noRecipients: 'Add at least one recipient.',
@@ -2053,6 +2106,9 @@ export const en = {
     directoryPrompt: 'Type a name to find someone in your company’s directory.',
     searching: 'Searching…',
     directoryFailed: 'The directory couldn’t be searched. {error}',
+    /** In its place, with a button to do so; and when it's for a second step. */
+    directorySignIn: 'Microsoft needs you to sign in again to search the company directory.',
+    directoryStep: 'Your organization asks for a second step, such as a code on your phone.',
     directoryMore: 'Only the first {count} are shown. Type more of the name.',
     addToContacts: 'Add to contacts',
     showContact: 'Show contact',

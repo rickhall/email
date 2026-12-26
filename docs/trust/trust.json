@@ -3,8 +3,8 @@
   "subject": {
     "name": "Email",
     "repository": "https://github.com/rickhall/email",
-    "commit": "91310d9",
-    "date": "2026-12-01",
+    "commit": "84f0d5f",
+    "date": "2026-12-26",
     "platforms": [
       "linux",
       "macos",
@@ -28,14 +28,19 @@
       ]
     },
     {
-      "statement": "Email talks to your own mail servers and GitHub (for updates); everything else it contacts is a service you turn on.",
+      "statement": "Email talks to your own mail service (your mail servers, or Microsoft Graph for a Microsoft account) and GitHub (for updates); everything else it contacts is a service you turn on, or something you ask for, such as a message's pictures or unsubscribing.",
       "rests_on": [
         "connections.mail-servers",
         "connections.updates",
         "connections.google-contacts",
         "connections.microsoft-graph",
         "connections.ai",
-        "connections.sender-pictures"
+        "connections.sender-pictures",
+        "connections.outlook-contacts",
+        "connections.company-directory",
+        "connections.server-discovery",
+        "connections.message-pictures",
+        "connections.unsubscribe"
       ]
     },
     {
@@ -46,10 +51,11 @@
       ]
     },
     {
-      "statement": "Messages are cleaned of scripts and shown in a frame that allows none.",
+      "statement": "Messages are cleaned of scripts and shown in a frame that allows none (in a page of Email's own when printed).",
       "rests_on": [
         "untrusted-input.message-html",
-        "untrusted-input.message-frame"
+        "untrusted-input.message-frame",
+        "untrusted-input.printed-messages"
       ]
     },
     {
@@ -91,7 +97,7 @@
     "connections": [
       {
         "id": "connections.mail-servers",
-        "claim": "Email connects to the mail servers you set up, to read mail (IMAP) and send it (SMTP), over verified TLS. It greets SMTP servers as [127.0.0.1], not by your computer's name, which servers would copy into the Received header every recipient sees. When you add an account on a server it doesn't know the outgoing server for, and you don't enter one, it tries the usual names on your own domains (the IMAP server itself, then smtp. and mail. on its domain and on your address's) and signs in to each to find the one that takes your mail; nothing is sent. A server you enter in Settings is tried the same way before it's kept.",
+        "claim": "Email connects to the mail servers you set up, to read mail (IMAP) and send it (SMTP), over verified TLS. It greets SMTP servers as [127.0.0.1], not by your computer's name, which servers would copy into the Received header every recipient sees. When you add an account on a server it doesn't know the outgoing server for, and you don't enter one, it tries the usual names on your own domains (the IMAP server itself, then smtp. and mail. on its domain and on your address's) and signs in to each to find the one that takes your mail; nothing is sent. A server you enter in Settings is tried the same way before it's kept. A draft is saved to the account's Drafts a few seconds after its last change, and a message to be sent later waits there until its time. Answering a meeting invitation, and unsubscribing from a list by email, send a message when you click, to the address the message names.",
         "level": "declared",
         "destination": "the user's IMAP and SMTP servers",
         "operator": "user",
@@ -109,7 +115,8 @@
           "credentials",
           "message-content",
           "message-headers",
-          "attachments"
+          "attachments",
+          "draft-content"
         ],
         "reveals": [
           "ip-address",
@@ -144,10 +151,32 @@
             "path": "crates/mail-core/src/smtp.rs",
             "symbol": "check",
             "note": "connect, TLS, sign in, leave: nothing sent"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "upload_drafts",
+            "note": "drafts to the server: 4 seconds after the last change, at most every 30 (SyncOptions)"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/sync/later.rs",
+            "note": "messages to be sent later, kept in Drafts"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "answer_invite"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "unsubscribe",
+            "note": "by email: the message the list's mailto: address describes"
           }
         ],
         "verify": "Read connect_inner and tls_config: the connection is wrapped in TLS before anything is sent, and certificates are verified. Read smtp::transport, smtp::candidates and where discover is called (add_account, only without an entered or known server).",
-        "refuted_if": "A plaintext IMAP or SMTP path, certificate checks turned off, or a connection to a server the user didn't configure, other than the outgoing-server tries on the account's own domains when it's added."
+        "refuted_if": "A plaintext IMAP or SMTP path, certificate checks turned off, or a connection to a server the user didn't configure, other than the outgoing-server tries on the account's own domains when it's added. Or a message sent to an address a received message names without the user's click."
       },
       {
         "id": "connections.server-discovery",
@@ -230,10 +259,11 @@
         "direction": "outgoing",
         "scope": "internet",
         "trigger": [
+          "startup",
           "user-schedule",
           "user-action"
         ],
-        "frequency": "when the address book opens, after you change a contact, and every 15 minutes",
+        "frequency": "when Email starts, when the address book opens, after you change a contact, and every 15 minutes",
         "default": "off",
         "control": "Settings › Accounts › Google Contacts › Disconnect",
         "encryption": "tls-verified",
@@ -261,8 +291,8 @@
         "refuted_if": "A People API call for an account that isn't connected."
       },
       {
-        "id": "connections.microsoft-graph",
-        "claim": "If you turn on tags and snooze for a Microsoft account, Email uses Microsoft Graph for them. Marking a message as spam there also reports it to Microsoft.",
+        "id": "connections.outlook-contacts",
+        "claim": "If you connect Outlook contacts for a Microsoft account, Email syncs your contacts with Microsoft Graph, both ways, and fetches a contact's photo from there when it's first shown. It has a sign-in and a permission of its own.",
         "level": "declared",
         "destination": "graph.microsoft.com",
         "operator": "third-party",
@@ -270,15 +300,124 @@
         "direction": "outgoing",
         "scope": "internet",
         "trigger": [
+          "startup",
           "user-schedule",
-          "user-action"
+          "user-action",
+          "content"
         ],
-        "frequency": "every 3 minutes, and when you tag or snooze",
+        "frequency": "when Email starts, when the address book opens, after you change a contact, and every 15 minutes; a photo once for each version of the contact",
         "default": "off",
-        "control": "Settings › Accounts › Tags & snooze",
+        "control": "Settings › Accounts › Outlook contacts › Disconnect",
         "encryption": "tls-verified",
         "sends": [
+          "contacts",
+          "credentials"
+        ],
+        "reveals": [
+          "ip-address",
+          "account-identity"
+        ],
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "outlook_connect"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/ocontacts.rs",
+            "symbol": "contact_from_card"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "outlook_photo"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/oauth.rs",
+            "symbol": "MICROSOFT_CONTACTS_SCOPES"
+          },
+          {
+            "kind": "code",
+            "path": "app/src/lib/googleContacts.ts",
+            "symbol": "startGoogleSync",
+            "note": "the timer, for Google and Outlook alike"
+          }
+        ],
+        "verify": "Check the sync and the photos run only for accounts connected (google_links), with the token of the contacts' own sign-in.",
+        "refuted_if": "A contacts request for an account that isn't connected."
+      },
+      {
+        "id": "connections.company-directory",
+        "claim": "If you turn on the company directory for a work or school account, what you type in its search in Contacts, or in an address field of mail from that account, goes to Microsoft to find coworkers by name or address. Who it finds isn't kept, unless you add them to your contacts.",
+        "level": "declared",
+        "destination": "graph.microsoft.com",
+        "operator": "third-party",
+        "operator_name": "Microsoft",
+        "direction": "outgoing",
+        "scope": "internet",
+        "trigger": [
+          "user-action"
+        ],
+        "frequency": "as you type there",
+        "default": "off",
+        "control": "Settings › Accounts › Company directory",
+        "encryption": "tls-verified",
+        "sends": [
+          "other",
+          "credentials"
+        ],
+        "reveals": [
+          "ip-address",
+          "account-identity",
+          "contact-relationships"
+        ],
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "directory_search"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/directory.rs",
+            "symbol": "search"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/oauth.rs",
+            "symbol": "MICROSOFT_DIRECTORY_SCOPES",
+            "note": "names and addresses only (User.ReadBasic.All)"
+          }
+        ],
+        "verify": "Find the callers of directory_search: each must start from typing in the directory's search or an address field, for an account that has it on.",
+        "refuted_if": "A directory request with it turned off, for another account's mail, or without typing; or its results stored.",
+        "details": "\"other\" is the text typed."
+      },
+      {
+        "id": "connections.microsoft-graph",
+        "claim": "A Microsoft account you add gets and sends its mail through Microsoft Graph, in place of IMAP, and keeps its tags and snooze times there. If its organization doesn't allow Graph, the mail goes over IMAP. An account whose mail goes over IMAP can use Graph for tags and snooze alone, if you turn that on. Sending goes through Graph where that's allowed, else over SMTP. Marking a message as spam through Graph also reports it to Microsoft.",
+        "level": "declared",
+        "destination": "graph.microsoft.com",
+        "operator": "third-party",
+        "operator_name": "Microsoft",
+        "direction": "outgoing",
+        "scope": "internet",
+        "trigger": [
+          "account-sync",
+          "user-action",
+          "user-schedule"
+        ],
+        "frequency": "mail: about every minute while Email runs, and for each action; tags and snooze alone: every 3 minutes, and when you tag or snooze",
+        "default": "on",
+        "control": "Settings › Accounts › Connection switches the account's mail to IMAP; Tags & snooze has its own switch",
+        "encryption": "tls-verified",
+        "sends": [
+          "message-content",
           "message-headers",
+          "attachments",
+          "draft-content",
           "credentials"
         ],
         "reveals": [
@@ -300,10 +439,26 @@
             "kind": "code",
             "path": "crates/mail-core/src/graph.rs",
             "note": "reportMessage"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "add_microsoft_account",
+            "note": "Graph asked for at the sign-in; IMAP where it is refused"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/sync/graph_mail.rs",
+            "note": "the mail through Graph"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/oauth.rs",
+            "symbol": "microsoft_scopes"
           }
         ],
-        "verify": "Check graph_task and Graph requests run only for accounts with Graph turned on (accounts.graph).",
-        "refuted_if": "A Graph request for an account without it turned on."
+        "verify": "Read add_microsoft_account for what a new account gets. Check Graph mail requests run only for accounts with mail_graph set, and graph_task's only with graph set.",
+        "refuted_if": "A Graph request for an account that uses it for neither its mail nor its tags and snooze."
       },
       {
         "id": "connections.ai",
@@ -358,7 +513,7 @@
       },
       {
         "id": "connections.sender-pictures",
-        "claim": "If you choose a sender-picture level, Email looks up a sender's domain: a DNS query for its BIMI logo, then its website's icon. The BIMI record and the website can name pictures on other servers, which are fetched too. Everything goes over HTTPS to public addresses only, never this computer or the local network. Your DNS resolver sees each domain looked up.",
+        "claim": "If you choose a sender-picture level, Email looks up the domain of a sender whose message that domain is confirmed to have sent: a DNS query for its BIMI logo, then its website's icon. The BIMI record and the website can name pictures on other servers, which are fetched too. Everything goes over HTTPS to public addresses only, never this computer or the local network. Your DNS resolver sees each domain looked up. 'Domains you write to' includes those of people in your address book.",
         "level": "tested",
         "destination": "the sender's domain, servers its BIMI record or website names, and your DNS resolver",
         "operator": "third-party",
@@ -497,11 +652,16 @@
             "kind": "test",
             "path": "crates/mail-core/src/mime.rs",
             "symbol": "a_sender_domain_counts_only_when_the_receiving_server_vouched"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "original_loads_images"
           }
         ],
         "verify": "Read buildSrcdoc's content security policy for both cases, and what decides allowRemote. Check the web view can't load remote content another way (CSS, fonts, iframes, link prefetch).",
         "refuted_if": "Any remote request from a message before it's allowed, through any element or CSS.",
-        "details": "The tests cover the stored allow rules, not the frame's content policy that does the blocking. Once a message's pictures are allowed, its pictures can be on any server, including ones on your local network: a content policy can't limit them to public addresses."
+        "details": "The tests cover the stored allow rules, not the frame's content policy that does the blocking. Once a message's pictures are allowed, its pictures can be on any server, including ones on your local network: a content policy can't limit them to public addresses. Allowing a message's pictures also allows its style sheets and fonts from the web. A reply of yours in Sent loads its pictures where the message it answers does (original_loads_images)."
       },
       {
         "id": "connections.message-pictures-http",
@@ -550,10 +710,68 @@
             "path": "app/src-tauri/src/lib.rs",
             "symbol": "mail_image_protocol",
             "note": "refuses when Core::http_pictures is off"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/icons.rs",
+            "symbol": "picture_to_save"
           }
         ],
         "verify": "Check rescueHttpImages runs only when the message's pictures are allowed, that mail_image refuses non-public addresses and addresses with control characters, and what an email itself can do with the mailimg scheme.",
-        "refuted_if": "A fetch for a message whose pictures aren't allowed, to a private address, or one an email can trigger with a crafted address."
+        "refuted_if": "A fetch for a message whose pictures aren't allowed, to a private address, or one an email can trigger with a crafted address.",
+        "details": "Saving or copying a picture that's already shown (right-click) fetches it again from its address, http or https, from public addresses only; the setting doesn't stop that (picture_to_save)."
+      },
+      {
+        "id": "connections.unsubscribe",
+        "claim": "When you click Unsubscribe and confirm, for a newsletter that offers it in one click and whose signature covers the address, Email sends a request that says only List-Unsubscribe=One-Click to that address: over HTTPS, without cookies, and to public addresses only.",
+        "level": "tested",
+        "destination": "the https: address in the message's List-Unsubscribe header",
+        "operator": "third-party",
+        "operator_name": "whoever the message names",
+        "direction": "outgoing",
+        "scope": "internet",
+        "trigger": [
+          "user-action"
+        ],
+        "frequency": "once each time you confirm",
+        "default": "off",
+        "control": "don't click Unsubscribe",
+        "encryption": "tls-verified",
+        "sends": [],
+        "reveals": [
+          "ip-address",
+          "reading-activity"
+        ],
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/unsubscribe.rs",
+            "symbol": "one_click"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "unsubscribe_offer"
+          },
+          {
+            "kind": "test",
+            "path": "crates/mail-core/src/unsubscribe.rs",
+            "symbol": "one_click_needs_a_passing_signature_that_covers_both_headers"
+          },
+          {
+            "kind": "test",
+            "path": "crates/mail-core/src/unsubscribe.rs",
+            "symbol": "the_one_click_request_is_a_plain_form_post"
+          },
+          {
+            "kind": "test",
+            "path": "crates/mail-core/src/unsubscribe.rs",
+            "symbol": "one_click_never_goes_to_this_computer"
+          }
+        ],
+        "verify": "Find the callers of one_click, and read what it sends and which addresses it refuses.",
+        "refuted_if": "A request without the user's confirmation, for a message whose signature doesn't cover the address, to a private address, or carrying anything else about the user.",
+        "details": "The address itself usually says who is unsubscribing: the list made it for that. Other lists are left by email (connections.mail-servers) or on their page, in your browser."
       },
       {
         "id": "connections.updates",
@@ -603,9 +821,9 @@
       },
       {
         "id": "connections.ai-apps",
-        "claim": "AI apps (MCP) reach Email through a socket on this computer only, never the network, in a folder only you can open. Until you turn AI apps on, they get no mail tools; each permission (reading, drafts, organizing, deleting, sending) is a switch of its own, and deleting and sending ask you every time.",
+        "claim": "AI apps (MCP) reach Email through a socket on this computer only, never the network: in a folder only you can open on Linux and macOS, a named pipe that refuses other computers on Windows. It listens while Email runs. Until you turn AI apps on, they get no mail tools; each permission (reading, drafts, organizing, deleting, sending) is a switch of its own, and deleting and sending ask you every time. You choose the accounts they can use: those accounts' mail and contacts, and the contacts kept only on this computer.",
         "level": "declared",
-        "destination": "a Unix socket in the data folder",
+        "destination": "a Unix socket in the user's runtime or data folder; a named pipe on Windows",
         "operator": "user",
         "direction": "listening",
         "scope": "this-computer",
@@ -613,8 +831,8 @@
           "startup"
         ],
         "frequency": "listening while Email runs",
-        "default": "off",
-        "control": "Settings › AI apps",
+        "default": "always",
+        "control": "Settings › AI apps turns what they can do off (the default); the socket stays, and answers that they're off",
         "encryption": "local-only",
         "sends": [
           "message-content",
@@ -632,16 +850,27 @@
             "kind": "code",
             "path": "app/src-tauri/src/mcp.rs",
             "symbol": "socket_path"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "people_in",
+            "note": "contacts of the accounts chosen only"
+          },
+          {
+            "kind": "test",
+            "path": "crates/mail-core/src/mcp.rs",
+            "symbol": "contacts_come_only_from_the_accounts_allowed"
           }
         ],
-        "verify": "Check the listener is a Unix socket (no TCP) in a 0700 folder, and that tool_list and tool calls give nothing until allowed.",
+        "verify": "Check the listener is a Unix socket (no TCP) in a 0700 folder, or on Windows a pipe with remote clients refused, and that tool_list and tool calls give nothing until allowed.",
         "refuted_if": "A TCP listener, or a tool call that does anything before it's allowed."
       }
     ],
     "third-parties": [
       {
         "id": "third-parties.list",
-        "claim": "Besides your own mail servers and GitHub (updates): Google (sign-in, Contacts and contact photos) and Microsoft (sign-in, Graph, and spam reports with Graph) only for the features you use with their accounts; Anthropic only when you ask for writing help; senders' domains, the servers their BIMI records and websites name, and your DNS resolver, as far as the sender-picture level you choose; and the servers of pictures in messages you allow.",
+        "claim": "Besides your own mail servers and GitHub (updates): Google (sign-in, Contacts and contact photos) and Microsoft (sign-in, the mail, tags and snooze of Microsoft accounts through Graph, spam reports, and Outlook contacts and the company directory if you turn them on) only for their accounts; Anthropic only when you ask for writing help; senders' domains, the servers their BIMI records and websites name, and your DNS resolver, as far as the sender-picture level you choose; the servers of pictures in messages you allow; and a newsletter's unsubscribe address when you use it.",
         "level": "declared",
         "evidence": [
           {
@@ -657,10 +886,10 @@
     "storage": [
       {
         "id": "storage.mail-list",
-        "claim": "Folders, message headers, tags, drafts, the address book and the search index of message text are in mail.db in Email's data folder. Your lists of senders and domains whose pictures always load, and whether rules for a whole domain are on, are here too, and stay when an account is removed. On Linux and macOS the data folder holding it opens only to the user.",
+        "claim": "Folders, message headers, tags, drafts, messages waiting to be sent (with their Bcc), the address book with its photos, the lists you unsubscribed from, senders' logos and the search index of message text are in mail.db in Email's data folder. Your lists of senders and domains whose pictures always load, and whether rules for a whole domain are on, are here too. They stay when an account is removed, and so does what else isn't one account's: contacts kept only on this computer, tags, senders' logos, and addresses taken out of the suggestions. On Linux and macOS the data folder holding it opens only to the user.",
         "level": "declared",
         "location": {
-          "linux": "~/.local/share/dev.mailclient.desktop/mail.db",
+          "linux": "~/.local/share/dev.mailclient.desktop/mail.db (a Flatpak's: under ~/.var/app/dev.mailclient.desktop)",
           "macos": "~/Library/Application Support/dev.mailclient.desktop/mail.db",
           "windows": "%APPDATA%\\dev.mailclient.desktop\\mail.db"
         },
@@ -690,7 +919,7 @@
           }
         ],
         "verify": "Read the schema in store.rs and where the database is opened.",
-        "refuted_if": "Mail data kept elsewhere, or kept after the account is removed."
+        "refuted_if": "Mail data kept elsewhere, or an account's mail kept after the account is removed."
       },
       {
         "id": "storage.messages",
@@ -718,7 +947,7 @@
       },
       {
         "id": "storage.log",
-        "claim": "The log records what Email did and any problems: account addresses, folder and server names, and timings, and which tools AI apps used. No subjects or message text.",
+        "claim": "The log records what Email did and any problems: account addresses, folder, tag and server names, and timings, and which tools AI apps used. No subjects or message text.",
         "level": "declared",
         "location": {
           "linux": "~/.local/share/dev.mailclient.desktop/logs",
@@ -729,7 +958,7 @@
           "diagnostics"
         ],
         "encrypted_by_app": false,
-        "retention": "kept, rotated",
+        "retention": "at most five files of 5 MB; older ones are deleted after 14 days",
         "removed_by": [
           "user-action"
         ],
@@ -806,9 +1035,9 @@
       },
       {
         "id": "storage.settings",
-        "claim": "Your choices in Settings and View options are in the web view's own storage, in the data folder.",
+        "claim": "Your choices in Settings and View options are in the web view's own storage.",
         "level": "declared",
-        "location": "the web view's storage in the data folder",
+        "location": "the web view's own storage: in the data folder on Linux, %LOCALAPPDATA%\\dev.mailclient.desktop on Windows, its folders in ~/Library on macOS",
         "holds": [
           "settings"
         ],
@@ -829,7 +1058,7 @@
       },
       {
         "id": "storage.start-at-login",
-        "claim": "Only if the user turns on starting at login (Settings › General, off by default): on macOS the app is a login item (Apple's SMAppService; listed in System Settings › General › Login Items, where it can be switched off too, and nothing written to ~/Library), the registry's Run key on Windows, or an entry in ~/.config/autostart on Linux, naming Email's program. Turning it off removes it. A launch agent an older version wrote on macOS (~/Library/LaunchAgents/Email.plist, recognized as Email's) is removed at start, and the app made a login item in its place, as it was set to start at login.",
+        "claim": "Only if the user turns on starting at login (Settings › General, off by default): on macOS the app is a login item (Apple's SMAppService; listed in System Settings › General › Login Items, where it can be switched off too, and nothing written to ~/Library), the registry's Run key on Windows, or an entry in ~/.config/autostart on Linux, naming Email's program. Turning it off removes it. A launch agent an older version wrote on macOS (~/Library/LaunchAgents/Email.plist, recognized as Email's) is removed at start, and the app made a login item in its place, as it was set to start at login. A Flatpak asks the desktop to start it instead, and notes that in a file (start-at-login) in the data folder.",
         "level": "declared",
         "location": {
           "macos": "System Settings › General › Login Items (the system's own list)",
@@ -861,6 +1090,12 @@
             "path": "app/src-tauri/src/login_item.rs",
             "symbol": "replace_old_launch_agent",
             "note": "only a plist naming Email with --at-login"
+          },
+          {
+            "kind": "code",
+            "path": "app/src-tauri/src/login_portal.rs",
+            "symbol": "set",
+            "note": "Flatpak"
           }
         ],
         "verify": "Read set_start_at_login, login_item.rs (macOS) and where tauri_plugin_autostart is set up (Windows, Linux).",
@@ -870,7 +1105,7 @@
         "id": "storage.webview-cache",
         "claim": "The web view keeps its own cache and cookies, so pictures you loaded can stay on disk. Cookies their servers set (a tracker's, typically) are removed at every start and every hour after; Email itself uses none.",
         "level": "declared",
-        "location": "the web view's folders in the data folder (WebKitCache, cookies, storage)",
+        "location": "with the web view's own storage: in the data folder on Linux, %LOCALAPPDATA%\\dev.mailclient.desktop on Windows, its folders in ~/Library on macOS (cache, cookies, storage)",
         "holds": [
           "usage",
           "other"
@@ -894,9 +1129,9 @@
       },
       {
         "id": "storage.app-files",
-        "claim": "Window sizes and the AI-apps settings are small files in the data folder; saved attachments go to Downloads, and exports where you choose.",
+        "claim": "Window sizes and the AI-apps settings are small files in the app's settings folder. A file named keychain-vault in the data folder notes that the keychain has the app's item (it holds no secret). Saved attachments go to Downloads, and exports where you choose.",
         "level": "declared",
-        "location": "the data folder (window state, mcp.json); Downloads; your chosen export folder",
+        "location": "the settings folder (window state, mcp.json): ~/.config/dev.mailclient.desktop on Linux, the data folder on macOS and Windows; keychain-vault in the data folder; Downloads; your chosen export folder",
         "holds": [
           "settings",
           "attachments",
@@ -915,10 +1150,50 @@
           {
             "kind": "code",
             "path": "app/src-tauri/src/mcp.rs"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "VAULT_MARKER"
           }
         ],
         "verify": "Search for file writes in app/src-tauri/src.",
         "refuted_if": "Another file written with user data."
+      },
+      {
+        "id": "storage.settings-file",
+        "claim": "Settings you send to yourself are written to a file in the data folder and attached to the message: your accounts and their servers, signatures, tags, picture rules and choices, but no passwords or sign-ins.",
+        "level": "declared",
+        "location": "settings/ in the data folder, and the message you send",
+        "holds": [
+          "settings",
+          "other"
+        ],
+        "encrypted_by_app": false,
+        "retention": "files more than a week old are deleted the next time you make one",
+        "removed_by": [
+          "user-action"
+        ],
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "settings_file"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/settings_file.rs",
+            "symbol": "export"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/settings_file.rs",
+            "symbol": "remove_old"
+          }
+        ],
+        "verify": "Read export for what it writes.",
+        "refuted_if": "A password, token or key in the file.",
+        "details": "\"other\" is account addresses and server names."
       }
     ],
     "secrets": [
@@ -1005,6 +1280,42 @@
         "refuted_if": "Any way for message content to run script, reach the app's IPC, or navigate the app window."
       },
       {
+        "id": "untrusted-input.printed-messages",
+        "claim": "When you print, the cleaned messages are put in a page of Email's own, not a frame, because a frame doesn't break across pages. The page's policy allows no scripts but the app's, and no pictures from the web unless they're allowed for every message printed that has some.",
+        "level": "declared",
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "app/src/components/PrintWindow.tsx",
+            "symbol": "contentPolicy"
+          },
+          {
+            "kind": "code",
+            "path": "app/src/components/PrintWindow.tsx",
+            "symbol": "putBody",
+            "note": "each message in a shadow root"
+          },
+          {
+            "kind": "config",
+            "path": "app/src-tauri/tauri.conf.json",
+            "note": "the app's content policy"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/mime.rs",
+            "symbol": "has_remote",
+            "note": "which messages have web content"
+          },
+          {
+            "kind": "test",
+            "path": "crates/mail-core/src/mime.rs",
+            "symbol": "remote_content_is_seen_however_its_written"
+          }
+        ],
+        "verify": "Read putBody, contentPolicy and the app's content policy: nothing in a message may run as script there.",
+        "refuted_if": "A message's script running in the print window, or remote content loading for a message it isn't allowed for."
+      },
+      {
         "id": "untrusted-input.remote-content",
         "claim": "Remote content is blocked by default. A rule to always load pictures believes a message's From address as far as the account's server checks it. Gmail and Microsoft add their own Authentication-Results header to every message, and other servers can sign theirs with their own name; where the topmost header is one of these, a rule counts only when it confirms the message came from the sender's domain (DMARC, DKIM signed by it, or SPF for an envelope sender there), and the reader says when it doesn't. Elsewhere the header could be the sender's own, so a rule trusts the From address. Rules for everyone at a domain are off unless the user turns them on, and never cover shared mail services such as gmail.com.",
         "level": "tested",
@@ -1060,8 +1371,32 @@
         "details": "A server that writes no Authentication-Results lets the sender write one under any name, so a header naming the account's server proves the server checked only if that server removes forged copies of its own (RFC 8601 says it should). Matching a name only ever makes the check stricter, never looser. Existing domain rules turned the setting on when it was added, so they kept working."
       },
       {
+        "id": "untrusted-input.trackers",
+        "claim": "Obvious trackers never load, even when a message's pictures are allowed, nor in a reply, a forward or a printout: pictures from the web declared at most 3 by 3 pixels, and those from servers or paths known for counting opens.",
+        "level": "tested",
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/trackers.rs",
+            "symbol": "remove"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/mime.rs",
+            "symbol": "render"
+          },
+          {
+            "kind": "test",
+            "path": "crates/mail-core/src/trackers.rs",
+            "symbol": "trackers_never_load"
+          }
+        ],
+        "verify": "Read trackers::remove, and check that what's shown, quoted and printed is mime::render's HTML.",
+        "refuted_if": "A picture the rules describe is requested."
+      },
+      {
         "id": "untrusted-input.attachments",
-        "claim": "Only known kinds of documents, pictures, sound, video and zip files open directly; anything else (programs, scripts, shortcuts, disk images, web pages, Office files with macros, unknown types) is only saved. File names are cleaned. On Windows and macOS, attachments Email saves or opens are marked as downloaded from the internet (the Mark of the Web, the quarantine flag), so the system warns or opens them in a protected mode.",
+        "claim": "Only known kinds of documents, pictures, sound, video and zip files open directly; anything else (programs, scripts, shortcuts, disk images, web pages, Office's macro formats such as .docm, unknown types) is only saved. Office's older formats (.doc, .xls, .ppt) do open, and can have macros in them; whether those run is up to the program that opens them. File names are cleaned. On Windows and macOS, attachments Email saves or opens are marked as downloaded from the internet (the Mark of the Web, the quarantine flag), so the system warns or opens them in a protected mode.",
         "level": "tested",
         "evidence": [
           {
@@ -1086,7 +1421,7 @@
           }
         ],
         "verify": "Read is_openable (a list of types that open) and where opening checks it.",
-        "refuted_if": "A type that can run code opens directly."
+        "refuted_if": "A type that can run code opens directly, other than the older Office formats named."
       },
       {
         "id": "untrusted-input.attachment-text",
@@ -1127,6 +1462,54 @@
         ],
         "verify": "Check that pdf_text reads PDFs only through the reader the app sets (pdf_helper::read), that pdf_text_here runs only in the helper, and that index_bodies reads attachments' text only when attachment_search is on.",
         "refuted_if": "A PDF is parsed in the app's own process, attachments are read for search with the choice off, or anything is downloaded or sent for it."
+      },
+      {
+        "id": "untrusted-input.settings-file",
+        "claim": "A settings file in a message can add accounts and change servers, so Email imports one only when you click, and only from a message in your Sent folder or from an address of yours that your mail service confirmed.",
+        "level": "tested",
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "settings_from_user"
+          },
+          {
+            "kind": "test",
+            "path": "crates/mail-core/src/lib.rs",
+            "symbol": "settings_import_only_from_the_users_own_message"
+          }
+        ],
+        "verify": "Check settings_import reads and checks the message again itself.",
+        "refuted_if": "Settings imported from a stranger's message."
+      },
+      {
+        "id": "untrusted-input.other",
+        "claim": "Other things a stranger can shape are read as data only, and do nothing by themselves: meeting invitations, a message's unsubscribe headers, mailto: links from other programs (they fill in a new message, never send it), and the BIMI records and web pages read for sender pictures.",
+        "level": "declared",
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/invite.rs",
+            "symbol": "parse"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/unsubscribe.rs",
+            "symbol": "list_headers"
+          },
+          {
+            "kind": "code",
+            "path": "app/src/lib/mailto.ts",
+            "symbol": "parseMailto"
+          },
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/icons.rs",
+            "symbol": "fetch"
+          }
+        ],
+        "verify": "Follow each from where it's read to what it can start.",
+        "refuted_if": "One of them sends, fetches or changes something without the user's click (sender pictures aside, which fetch by the level chosen)."
       }
     ],
     "updates": [
@@ -1158,7 +1541,7 @@
     "supply-chain": [
       {
         "id": "supply-chain.builds",
-        "claim": "Releases are built from the public repository by GitHub Actions. Every action is pinned to a commit and Rust to a version, so the jobs that hold the signing keys run only what was reviewed; Rust and npm dependencies are pinned by their lock files.",
+        "claim": "Releases are built from the public repository by GitHub Actions. Every action is pinned to a commit and Rust to a version, so the jobs that hold the signing keys run only what was reviewed; Rust and npm dependencies are pinned by their lock files. The build machines' system packages and the Flatpak's runtime aren't pinned.",
         "level": "declared",
         "evidence": [
           {
@@ -1175,13 +1558,13 @@
           }
         ],
         "verify": "Read the workflow: every uses: names a commit, and the toolchain a version; lock files are used.",
-        "refuted_if": "A uses: by tag or branch, or dependencies fetched unpinned."
+        "refuted_if": "A uses: by tag or branch, or Rust or npm dependencies fetched unpinned."
       }
     ],
     "permissions": [
       {
         "id": "permissions.system",
-        "claim": "Email uses the network, the system keychain, notifications (on by default, showing the sender and subject unless turned off; Settings › Notifications or General › Privacy), files you choose (open, save, export), the clipboard (copying, and reading text when you paste as plain text), starting at login (only if you turn it on, Settings › General), and being the default mail app (if you ask; the Linux package registers it for mailto: links at install). It asks for your password to install .rpm updates as root (pkexec). Release builds include the web view's Developer Tools. It doesn't use the camera, microphone, location or the system's contacts.",
+        "claim": "Email uses the network, the system keychain, notifications (on by default, showing the sender and subject, and the start of a chat message, unless turned off; Settings › Notifications or General › Privacy), files you choose (open, save, export), the clipboard (copying, and reading text when you paste as plain text), starting at login (only if you turn it on, Settings › General), and being the default mail app (if you ask; the Linux package registers it for mailto: links at install). It asks for your password to install .rpm updates as root (pkexec). Release builds include the web view's Developer Tools. It doesn't use the camera, microphone, location or the system's contacts. It runs ps (Linux and macOS, every 15 minutes) to note its own memory use in the log.",
         "level": "declared",
         "evidence": [
           {
@@ -1200,6 +1583,11 @@
           {
             "kind": "config",
             "path": "app/src-tauri/linux/email.desktop"
+          },
+          {
+            "kind": "code",
+            "path": "app/src-tauri/src/lib.rs",
+            "symbol": "health_log"
           }
         ],
         "verify": "Read the capability files and the plugins used.",
@@ -1233,6 +1621,20 @@
           }
         ],
         "verify": "Follows from the connections claims.",
+        "refuted_if": "(A limitation.)"
+      },
+      {
+        "id": "weaknesses.other-trackers",
+        "claim": "Not every tracker can be told apart: in a message whose pictures are allowed, a picture you can see at an address of the sender's own may count opens too, and links may count clicks.",
+        "level": "declared",
+        "evidence": [
+          {
+            "kind": "code",
+            "path": "crates/mail-core/src/trackers.rs",
+            "symbol": "counts_opens"
+          }
+        ],
+        "verify": "Read the evidence.",
         "refuted_if": "(A limitation.)"
       },
       {

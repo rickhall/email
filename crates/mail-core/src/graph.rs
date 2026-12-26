@@ -286,7 +286,20 @@ struct Item {
     markers: Vec<String>,
 }
 
-fn markers_of(v: &Value) -> Vec<String> {
+/// What sets a message's markers to `markers`.
+pub(crate) fn markers_body(markers: &[String]) -> Value {
+    json!({ "singleValueExtendedProperties": [
+        { "id": MARKERS, "value": markers.join(" ") },
+        { "id": MARKED, "value": if markers.is_empty() { "0" } else { "1" } },
+    ]})
+}
+
+/// The `$expand` that brings messages' markers (`markers_of`), for a query.
+pub(crate) fn markers_expand() -> String {
+    encode(&format!("singleValueExtendedProperties($filter=id eq {})", literal(MARKERS)))
+}
+
+pub(crate) fn markers_of(v: &Value) -> Vec<String> {
     v["singleValueExtendedProperties"]
         .as_array()
         .into_iter()
@@ -570,10 +583,7 @@ impl Graph {
                     if *on {
                         markers.push(k);
                     }
-                    json!({ "singleValueExtendedProperties": [
-                        { "id": MARKERS, "value": markers.join(" ") },
-                        { "id": MARKED, "value": if markers.is_empty() { "0" } else { "1" } },
-                    ]})
+                    markers_body(&markers)
                 }
             };
             let path = format!("/v1.0/me/messages/{}", encode(&item.id));

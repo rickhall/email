@@ -28,6 +28,7 @@ pub mod sort;
 pub mod store;
 pub mod sync;
 pub mod tags;
+pub mod trackers;
 pub mod unsubscribe;
 
 use std::collections::HashMap;
@@ -468,6 +469,12 @@ const ICON_MISS_SECS: i64 = 7 * 24 * 3600;
 const DRAFT_AGAIN_MS: i64 = 5 * 60_000;
 /// Larger ones stay here: servers refuse them, as they would the message.
 const DRAFT_UPLOAD_MAX: usize = 30 * 1024 * 1024;
+
+/// A time to send at (ms), to the minute, as the server's Drafts keep it (`tags::SEND_PREFIX`):
+/// never before the time asked for.
+fn whole_minute(ms: i64) -> i64 {
+    (ms + 59_999) / 60_000 * 60_000
+}
 
 pub struct Core {
     /// One Google Contacts sync per account at a time.
@@ -1772,7 +1779,8 @@ impl Core {
         // goes to Trash like any message. Not `discard_draft`: that's
         // the composer's "never mind", which puts back a server draft this one replaced; one
         // deleted on purpose leaves that in Trash, or it would come back to Drafts. So is the
-        // copy in Sent of a message the server refused to send: deleting it drops the message.
+        // copy of a message the server refused to send (in Sent), or to be sent later (in Drafts):
+        // deleting it drops the message.
         let mut kept = Vec::with_capacity(message_ids.len());
         if matches!(action, actions::Action::Trash | actions::Action::DeleteForever) {
             for &id in message_ids {
@@ -1780,15 +1788,36 @@ impl Core {
                     self.delete_draft(draft)?;
                 } else if let Some(outgoing) = self.store.failed_send_of(id)? {
                     self.cancel_send(outgoing)?;
+                } else if let Some((waiting, _)) = self.store.waiting(id)?.filter(|_| self.store.is_local_copy(id).unwrap_or(false)) {
+                    match waiting {
+                        store::Waiting::Here(outgoing) => drop(self.cancel_send(outgoing)?),
+                        // On its way to the server's Drafts: from there too.
+                        store::Waiting::Server(_, outgoing) => {
+                            let folder_ids = self.store.throw_away_waiting(outgoing.unwrap_or_default())?;
+                            if let Some(s) = self.running.lock().unwrap().get(&account_id) {
+                                s.wake_sender();
+                            }
+                            let _ = self.events.send(CoreEvent::MessagesChanged { folder_ids });
+                            let _ = self.events.send(CoreEvent::FoldersChanged { account_id });
+                        }
+                    }
                 } else {
                     kept.push(id);
                 }
             }
             if kept.is_empty() {
-                return Ok(ActionResult { op_id: None, undoable: false });
+                return Ok(ActionResult { op_id: None, undoable: false, changed: !message_ids.is_empty() });
             }
         }
+        let dropped = !kept.is_empty() && kept.len() < message_ids.len();
         let message_ids = if kept.is_empty() { message_ids } else { &kept };
+        if matches!(action, actions::Action::Archive | actions::Action::Move { .. } | actions::Action::Spam) {
+            for &id in message_ids {
+                if self.store.waiting(id)?.is_some() {
+                    bail!("A message to be sent later stays in Drafts until then: edit it to stop it going out, or delete it.");
+                }
+            }
+        }
         // A chat's mark on a message going to Trash or Spam: the conversation stays a chat.
         let leaving = matches!(action, actions::Action::Trash | actions::Action::DeleteForever | actions::Action::Spam);
         let mut chats = Vec::new();
@@ -1799,7 +1828,8 @@ impl Core {
                 }
             }
         }
-        let result = queue_action(&self.store, &self.events, action, message_ids, folder_id)?;
+        let mut result = queue_action(&self.store, &self.events, action, message_ids, folder_id)?;
+        result.changed |= dropped;
         if result.op_id.is_some() {
             if let Some(s) = self.running.lock().unwrap().get(&account_id) {
                 s.wake_outbox();
@@ -1834,7 +1864,7 @@ impl Core {
             if self.store.message_account(id)? != Some(account.id) {
                 bail!("{verb} another account takes the mail of one account at a time.");
             }
-            if self.store.message_draft(id)?.is_some() || self.store.failed_send_of(id)?.is_some() {
+            if self.store.message_draft(id)?.is_some() || self.store.failed_send_of(id)?.is_some() || self.store.waiting(id)?.is_some() {
                 bail!("A draft, or a message that wasn't sent, can't be {moved} to another account: send it or delete it first.");
             }
         }
@@ -1924,7 +1954,7 @@ impl Core {
         if let Some(s) = self.running.lock().unwrap().get(&account_id) {
             s.wake_outbox();
         }
-        Ok(ActionResult { op_id: Some(op_id), undoable: true })
+        Ok(ActionResult { op_id: Some(op_id), undoable: true, changed: true })
     }
 
     /// Move messages viewed in `folder_id` to `target_folder_id`, a folder of another account
@@ -2000,7 +2030,7 @@ impl Core {
                 tracing::warn!("keeping a chat's mark: {e:#}");
             }
         }
-        Ok(ActionResult { op_id: Some(op_id), undoable: planned.delay_ms > 0 })
+        Ok(ActionResult { op_id: Some(op_id), undoable: planned.delay_ms > 0, changed: true })
     }
 
     /// A conversation is shown as a chat on every device (#131): the `$chat` keyword
@@ -2169,7 +2199,7 @@ impl Core {
         }
         let ids = self.store.all_in_folder(folder_id)?;
         let action = if ids.is_empty() {
-            ActionResult { op_id: None, undoable: false }
+            ActionResult { op_id: None, undoable: false, changed: false }
         } else {
             self.apply_action(actions::Action::DeleteForever, &ids, folder_id)?
         };
@@ -2352,7 +2382,12 @@ impl Core {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
         let raw = compose::build(&msg, &compose::new_message_id(&account.email), now.as_secs() as i64)?;
         let delay = req.delay_secs.map_or(SEND_DELAY_MS, |s| (i64::from(s) * 1000).min(MAX_SEND_DELAY_MS));
-        let send_at = now.as_millis() as i64 + delay;
+        let send_at = match req.send_at {
+            Some(at) if at <= now.as_millis() as i64 => bail!("That time has passed: choose a later one, or send it now."),
+            Some(at) => whole_minute(at),
+            None => now.as_millis() as i64 + delay,
+        };
+        let later = req.send_at.is_some();
         let id = self.store.enqueue_outgoing(&store::NewOutgoing {
             account_id: account.id,
             raw,
@@ -2362,25 +2397,46 @@ impl Core {
             replied: req.replying_to,
             forwarded: req.forwarding,
             draft: req.draft.map(|d| d.to_string()),
+            scheduled: later.then(|| now.as_millis() as i64 + self.options.later_wait.as_millis() as i64),
         })?;
         if let Some(s) = self.running.lock().unwrap().get(&account.id) {
             s.wake_sender();
         }
+        let before = draft_id.map(|d| self.store.draft_copy(d)).transpose()?.flatten().or(req.replaces);
         if let Some(d) = draft_id {
             self.delete_draft(d)?;
         }
         if let Some(old) = req.replaces {
             self.retire_replaced_draft(old);
         }
-        // Shown in Sent (and its conversation) right away, marked as sending.
-        let sent = self.store.folders(account.id)?.into_iter().find(|f| f.role == Some(FolderRole::Sent));
-        if let Some(sent) = sent {
+        // Shown in Sent (and its conversation) right away, marked as sending; one to be sent later
+        // in Drafts, until its time comes (`Store::claim_due_outgoing`).
+        let folders = self.store.folders(account.id)?;
+        let role = |r: FolderRole| folders.iter().find(|f| f.role == Some(r));
+        let mut message_id = None;
+        if let Some(folder) = later.then(|| role(FolderRole::Drafts)).flatten().or_else(|| role(FolderRole::Sent)) {
             let raw = self.store.outgoing_raw(id)?.unwrap_or_default();
-            let copy = self.store.insert_local_copy(account.id, sent.id, &raw, id)?;
+            let copy = if later {
+                self.store.insert_scheduled_copy(account.id, folder.id, &raw, id)?
+            } else {
+                self.store.insert_local_copy(account.id, folder.id, &raw, id)?
+            };
+            message_id = Some(copy);
+            if let Some(before) = before.filter(|_| later) {
+                self.replaced(before, copy, folder.id)?;
+            }
             let _ = self.events.send(CoreEvent::MessagesChanged { folder_ids: self.store.message_folder_ids(copy)? });
             let _ = self.events.send(CoreEvent::FoldersChanged { account_id: account.id });
         }
-        Ok(SendQueued { id, send_at })
+        Ok(SendQueued { id, send_at, message_id })
+    }
+
+    /// Message `from` is `to` now, in `folder_id`: what showed it goes on with that one.
+    fn replaced(&self, from: i64, to: i64, folder_id: i64) -> Result<()> {
+        if from != to {
+            let _ = self.events.send(CoreEvent::MessageReplaced { from, to, folder_id, thread_id: self.store.message_thread_id(to)? });
+        }
+        Ok(())
     }
 
     /// Put a request's attachments in its message: files, a forwarded message's, whole messages.
@@ -2481,6 +2537,9 @@ impl Core {
                 self.store.delete_draft_copy(id)?
             } else {
                 let (folders, rewritten) = self.store.upsert_draft_copy(id, account.id, drafts.id, &raw)?;
+                if let (None, Some(old), Some(copy)) = (rewritten, req.replaces, self.store.draft_copy(id)?) {
+                    self.replaced(old, copy, drafts.id)?;
+                }
                 // Its new text, for windows showing (or keeping) the one saved before.
                 if let Some(copy) = rewritten {
                     let _ = self.events.send(CoreEvent::MessageReady { id: copy });
@@ -2627,18 +2686,25 @@ impl Core {
         if let Some((account_id, state, _)) = self.store.draft(id)? {
             let replaces = serde_json::from_str::<serde_json::Value>(&state).ok().and_then(|v| v.get("replaces")?.as_i64());
             if let Some(old) = replaces {
-                if let Err(e) = self.restore_replaced_draft(account_id, old) {
-                    tracing::warn!("putting the replaced draft back in Drafts: {e:#}");
+                match self.restore_replaced_draft(account_id, old) {
+                    Ok(Some((back, drafts))) => {
+                        if let Some(copy) = self.store.draft_copy(id)? {
+                            self.replaced(copy, back, drafts)?;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("putting the replaced draft back in Drafts: {e:#}"),
                 }
             }
         }
         self.delete_draft(id)
     }
 
-    fn restore_replaced_draft(&self, account_id: i64, message_id: i64) -> Result<()> {
+    /// The message put back and Drafts, if it was in Trash.
+    fn restore_replaced_draft(&self, account_id: i64, message_id: i64) -> Result<Option<(i64, i64)>> {
         let folders = self.store.folders(account_id)?;
         let role = |r: FolderRole| folders.iter().find(|f| f.role == Some(r)).map(|f| f.id);
-        let (Some(trash), Some(drafts)) = (role(FolderRole::Trash), role(FolderRole::Drafts)) else { return Ok(()) };
+        let (Some(trash), Some(drafts)) = (role(FolderRole::Trash), role(FolderRole::Drafts)) else { return Ok(None) };
         // The same message, or, once the move reached the server and came back, the copy in
         // Trash with its Message-ID.
         let in_trash = if self.store.message_folder_ids(message_id)?.contains(&trash) {
@@ -2653,7 +2719,7 @@ impl Core {
             tracing::info!("discarded: the server draft it replaced goes back to Drafts");
             self.apply_action(actions::Action::Move { target_folder_id: drafts }, &[m], trash)?;
         }
-        Ok(())
+        Ok(in_trash.map(|m| (m, drafts)))
     }
 
     /// The files of drafts opened from server drafts (`draft-files/` in the data folder) that no
@@ -2706,6 +2772,95 @@ impl Core {
             }
         }
         Ok(serde_json::from_str(&draft).ok())
+    }
+
+    /// When message `id` goes out, if it's to be sent later (#26) and its time hasn't come.
+    pub fn scheduled(&self, id: i64) -> Result<Option<model::Scheduled>> {
+        self.store.scheduled(id)
+    }
+
+    /// Message `id`, to be sent later (#26), at another time (Unix milliseconds), or now (None):
+    /// sent now, its queue entry. One waiting in the server's Drafts is changed there first, so
+    /// no other computer sends it as it was.
+    pub async fn reschedule_send(&self, id: i64, send_at: Option<i64>) -> Result<Option<i64>> {
+        let now = chrono::Utc::now().timestamp_millis();
+        if send_at.is_some_and(|at| at <= now) {
+            bail!("That time has passed: choose a later one, or send it now.");
+        }
+        let send_at = send_at.map(whole_minute);
+        let too_late = "It's too late to change when this message goes out: it was just sent, or it's being sent now.";
+        let queued = match self.store.waiting(id)?.map(|w| w.0) {
+            Some(store::Waiting::Here(queued)) => queued,
+            Some(store::Waiting::Server(server_id, _)) => {
+                let ask = send_at.map_or(sync::later::LaterAsk::Now, sync::later::LaterAsk::At);
+                return Ok(self.ask_later(id, server_id, ask).await?.0);
+            }
+            None => bail!("{too_late}"),
+        };
+        let Some(account_id) = self.store.reschedule(queued, send_at.unwrap_or(now))? else { bail!("{too_late}") };
+        if let Some(s) = self.running.lock().unwrap().get(&account_id) {
+            s.wake_sender();
+        }
+        let _ = self.events.send(CoreEvent::MessagesChanged { folder_ids: self.store.message_folder_ids(id)? });
+        Ok(send_at.is_none().then_some(queued))
+    }
+
+    async fn ask_later(&self, message_id: i64, server_id: String, ask: sync::later::LaterAsk) -> Result<(Option<i64>, Option<String>)> {
+        let account_id = self.store.message_account(message_id)?.ok_or_else(|| anyhow!("That message isn't here any more."))?;
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.running
+            .lock()
+            .unwrap()
+            .get(&account_id)
+            .ok_or_else(|| anyhow!("This account isn't connected: sign in to it first."))?
+            .ask_later(sync::later::LaterRequest { server_id, ask, reply });
+        answer.await.map_err(|_| anyhow!("This account isn't connected."))?
+    }
+
+    /// What `edit_scheduled` will answer for message `id`, at once and without changing anything:
+    /// the composer opens with it while the message is taken back.
+    pub fn scheduled_draft(&self, id: i64) -> Result<model::TakenBack> {
+        let (queued, in_drafts) = match self.store.waiting(id)?.map(|w| w.0) {
+            Some(store::Waiting::Here(queued)) => (Some(queued), false),
+            Some(store::Waiting::Server(_, queued)) => (queued, true),
+            None => bail!("It's too late to edit this message: it was just sent, or it's being sent now."),
+        };
+        let draft = queued.map(|q| self.store.outgoing_draft(q)).transpose()?.flatten();
+        Ok(model::TakenBack { draft: draft.and_then(|d| serde_json::from_str(&d).ok()), in_drafts, replying_to: self.store.answered_by(id)? })
+    }
+
+    /// Take back message `id`, to be sent later (#26), to edit it. One on the server stays in
+    /// Drafts, as a draft like any other.
+    pub async fn edit_scheduled(&self, id: i64) -> Result<model::TakenBack> {
+        match self.store.waiting(id)?.map(|w| w.0) {
+            Some(store::Waiting::Here(queued)) => Ok(model::TakenBack { draft: self.cancel_send(queued)?, in_drafts: false, replying_to: None }),
+            Some(store::Waiting::Server(server_id, _)) => {
+                let state = self.ask_later(id, server_id, sync::later::LaterAsk::Never).await?.1;
+                let draft = state.and_then(|d| serde_json::from_str(&d).ok());
+                Ok(model::TakenBack { draft, in_drafts: true, replying_to: self.store.answered_by(id)? })
+            }
+            None => bail!("It's too late to edit this message: it was just sent, or it's being sent now."),
+        }
+    }
+
+    /// Why message `id`, one of ours, wasn't sent (None: it was, or it's still on its way).
+    pub fn unsent(&self, id: i64) -> Result<Option<model::Unsent>> {
+        self.store.unsent(id)
+    }
+
+    /// Send a message that failed (its queue entry, `Unsent::id`) again, now.
+    pub fn send_again(&self, id: i64) -> Result<()> {
+        let Some(account_id) = self.store.send_again(id, chrono::Utc::now().timestamp_millis())? else {
+            bail!("There's nothing to send again: the message has gone, or it's being sent now.");
+        };
+        if let Some(s) = self.running.lock().unwrap().get(&account_id) {
+            s.wake_sender();
+        }
+        if let Some(copy) = self.store.local_copy_of(id)? {
+            let _ = self.events.send(CoreEvent::MessagesChanged { folder_ids: self.store.message_folder_ids(copy)? });
+        }
+        let _ = self.events.send(CoreEvent::FoldersChanged { account_id });
+        Ok(())
     }
 
     /// Every account with its servers (Settings › Accounts).
@@ -2768,7 +2923,9 @@ impl Core {
     pub fn set_smtp_server(&self, account_id: i64, server: Option<(&str, u16)>) -> Result<()> {
         self.store.set_smtp_server(account_id, server)?;
         let account = self.store.accounts()?.into_iter().find(|a| a.id == account_id).ok_or_else(|| anyhow!("no such account"))?;
-        if let Some(old) = self.running.lock().unwrap().remove(&account_id) {
+        // (Not in the `if let`: it'd hold the lock while `start_account` waits for it.)
+        let old = self.running.lock().unwrap().remove(&account_id);
+        if let Some(old) = old {
             old.stop();
             self.start_account(account)?;
         }
@@ -2873,6 +3030,22 @@ impl Core {
             }
         }
         Ok(out)
+    }
+
+    /// People matching `query` for something that may use only these `accounts`: the address
+    /// book's (those of these accounts' contacts, and those kept only here, which are no
+    /// account's), and the people in their mail alone.
+    pub fn people_in(&self, accounts: &[i64], query: &str, limit: usize) -> Result<(Vec<addressbook::Card>, Vec<Addr>)> {
+        let cards: Vec<_> = self.store.cards()?.into_iter().filter(|c| c.google.is_none_or(|a| accounts.contains(&a))).collect();
+        let mut found = addressbook::suggest(&cards, query, limit);
+        // (Read each time: the list kept for the composer is of all accounts.)
+        let list = contacts::build(self.store.contact_rows_in(Some(accounts))?, &not_suggested(&self.store)?);
+        for a in contacts::suggest(&list, query, limit, chrono::Utc::now().timestamp()) {
+            if found.len() < limit && !found.iter().any(|x| x.addr.eq_ignore_ascii_case(&a.addr)) {
+                found.push(a);
+            }
+        }
+        Ok((cards, found))
     }
 
     pub fn cards(&self) -> Result<Vec<addressbook::Card>> {
@@ -3106,11 +3279,13 @@ impl Core {
         }
     }
 
-    /// The coworkers matching what's typed, by name.
+    /// The coworkers matching what's typed, by name. (`oauth::SignInNeeded`: `directory_connect`
+    /// again.)
     pub async fn directory_search(&self, account_id: i64, query: &str, limit: usize) -> Result<Vec<directory::Person>> {
-        directory::search(&self.directory(account_id)?, query, limit.clamp(1, 100)).await.map_err(|e| match e.downcast_ref::<oauth::SignInNeeded>() {
-            Some(why) => anyhow!("Microsoft wants you to sign in again ({}). Turn Company directory off and on in Settings › Accounts, on the account's Services tab.", why.0),
-            None => e,
+        directory::search(&self.directory(account_id)?, query, limit.clamp(1, 100)).await.inspect_err(|e| {
+            if let Some(why) = e.downcast_ref::<oauth::SignInNeeded>() {
+                tracing::warn!("the company directory needs a new sign-in: {}", why.0);
+            }
         })
     }
 
@@ -3644,6 +3819,19 @@ impl Core {
 
     /// The rendered message, or `None` after queueing its download at top priority.
     pub fn get_message(&self, id: i64) -> Result<Option<MessageDetail>> {
+        let detail = self.stored_message(id)?;
+        if detail.is_none() && !self.store.has_body(id)? {
+            let account_id = self.store.message_account(id)?.ok_or_else(|| anyhow!("no such message"))?;
+            if let Some(s) = self.running.lock().unwrap().get(&account_id) {
+                s.request_body(id);
+            }
+        }
+        Ok(detail)
+    }
+
+    /// [`Self::get_message`], only if it's here already: None asks for no download. For reading
+    /// ahead what may be opened next.
+    pub fn stored_message(&self, id: i64) -> Result<Option<MessageDetail>> {
         match self.store.body(id)? {
             Some(raw) => {
                 let mut detail = mime::render(id, &raw, self.store.message_date(id)?);
@@ -3689,13 +3877,7 @@ impl Core {
                 }
                 Ok(detail)
             }
-            None => {
-                let account_id = self.store.message_account(id)?.ok_or_else(|| anyhow!("no such message"))?;
-                if let Some(s) = self.running.lock().unwrap().get(&account_id) {
-                    s.request_body(id);
-                }
-                Ok(None)
-            }
+            None => Ok(None),
         }
     }
 
@@ -3807,7 +3989,7 @@ impl Core {
         let offer = UnsubscribeOffer {
             method,
             https: h.https.clone(),
-            mailto: h.mailto.as_deref().and_then(unsubscribe::parse_mailto).and_then(|m| m.to.into_iter().next()),
+            mailto: h.mailto.as_deref().and_then(unsubscribe::parse_mailto).map(|m| m.to.join(", ")),
             list_id: h.list_id.clone(),
             unsubscribed: self.store.unsubscribed_at(account_id, &key)?,
         };
@@ -3857,6 +4039,7 @@ impl Core {
                     .unwrap_or_default();
                 let came_to: Vec<String> = came_to.into_iter().chain(mime::delivered_to(&raw)).collect();
                 let req = SendRequest {
+                    send_at: None,
                     account_id: account.id,
                     to: m.to.iter().map(|a| Addr { name: None, addr: a.clone() }).collect(),
                     cc: Vec::new(),
@@ -3958,6 +4141,7 @@ impl Core {
         let what = if inv.summary.is_empty() { "invitation".to_string() } else { inv.summary.clone() };
         let name = me.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| me.addr.clone());
         let req = SendRequest {
+            send_at: None,
             account_id: account.id,
             to: vec![organizer],
             cc: Vec::new(),
@@ -4235,7 +4419,7 @@ pub(crate) fn queue_action(
     let _ = events.send(CoreEvent::MessagesChanged { folder_ids: changed });
     let _ = events.send(CoreEvent::FoldersChanged { account_id });
     if planned.ops.is_empty() {
-        return Ok(ActionResult { op_id: None, undoable: false });
+        return Ok(ActionResult { op_id: None, undoable: false, changed: false });
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
     // Ops run in queue order among those due, so an op that looks its message up (a copy an
@@ -4252,7 +4436,7 @@ pub(crate) fn queue_action(
         &serde_json::to_string(&planned.folders)?,
         not_before,
     )?;
-    Ok(ActionResult { op_id: Some(op_id), undoable: planned.delay_ms > 0 })
+    Ok(ActionResult { op_id: Some(op_id), undoable: planned.delay_ms > 0, changed: true })
 }
 
 /// Addresses never suggested: the user's own, and those they removed from the suggestions.
@@ -4407,6 +4591,8 @@ pub mod folder_rules {
                 total: 0,
                 unread: 0,
                 synced_count: 0,
+                unsent: 0,
+                scheduled: 0,
                 raw_name: raw.to_string(),
             }
         }
@@ -4802,6 +4988,27 @@ mod settings_offer_tests {
 
     /// Only the user's own message offers its settings: in Sent, or from their address as a
     /// server that checks confirms. Imported, an account waits for its sign-in.
+    /// The confirmation says where the message goes, so the offer has each address it's sent to.
+    #[test]
+    fn an_unsubscribe_offer_names_every_address() {
+        let dir = std::env::temp_dir().join(format!("mail-core-unsub-to-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let acct = core.store.insert_account("john.doe@example.com", "John", Provider::Imap, "h", 993).unwrap();
+        let inbox = store::ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true };
+        core.store.sync_folder_list(acct.id, &[inbox]).unwrap();
+        let f = core.store.folders(acct.id).unwrap()[0].id;
+        let rec = HeaderRecord { uid: 1, subject: "News".into(), from_addr: "news@example.org".into(), date: 1_800_000_000, ..Default::default() };
+        core.store.upsert_headers(acct.id, f, &[rec], &std::collections::HashMap::new()).unwrap();
+        let id = core.store.message_ids_for_uids(f, &[1]).unwrap()[0];
+        let raw = "From: news@example.org\r\nTo: john.doe@example.com\r\nSubject: News\r\n\
+            List-Unsubscribe: <mailto:leave@example.org?to=jane.doe@example.net&subject=leave>\r\n\r\nHello\r\n";
+        core.store.store_body(id, raw.as_bytes(), None, true, None).unwrap();
+        let offer = core.get_message(id).unwrap().unwrap().unsubscribe.unwrap();
+        assert_eq!(offer.mailto.as_deref(), Some("leave@example.org, jane.doe@example.net"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn settings_import_only_from_the_users_own_message() {
         let dir = std::env::temp_dir().join(format!("mail-core-settings-offer-{}", std::process::id()));
@@ -4966,6 +5173,86 @@ mod vault_tests {
 }
 
 #[cfg(test)]
+mod window_read_tests {
+    use super::*;
+    use crate::store::{ListedFolder, for_window};
+
+    /// What the window reads to show a list, open a message or a conversation, or search never
+    /// waits for sync, the indexing or the address suggestions: with every connection of theirs
+    /// held, each still answers.
+    #[test]
+    fn a_window_reads_while_the_background_holds_its_connections() {
+        let dir = std::env::temp_dir().join(format!("mail-core-window-reads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Arc::new(Core::open(&dir, Secrets::memory()).unwrap());
+        let acct = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap().id;
+        let lf = |name: &str, role| ListedFolder { raw_name: name.into(), path: vec![name.into()], role: Some(role), selectable: true };
+        core.store.sync_folder_list(acct, &[lf("INBOX", FolderRole::Inbox), lf("Archive", FolderRole::Archive)]).unwrap();
+        let inbox = core.store.folders(acct).unwrap().into_iter().find(|f| f.raw_name == "INBOX").unwrap().id;
+        let raw = "From: News <news@example.org>\r\nTo: john.doe@example.com\r\nSubject: Lunch on Friday\r\n\
+                   Message-ID: <lunch@example.org>\r\nList-Unsubscribe: <https://example.org/off>\r\n\
+                   Content-Type: text/html\r\n\r\n<p>Are you free?</p><img src=\"https://example.org/a.png\">";
+        let record = crate::store::HeaderRecord {
+            original_message_id: None,
+            uid: 1,
+            remote_id: None,
+            gm_msgid: None,
+            email_id: None,
+            gm_labels: None,
+            keywords: vec![],
+            message_id: Some("lunch@example.org".into()),
+            in_reply_to: None,
+            refs: None,
+            subject: "Lunch on Friday".into(),
+            from_name: "News".into(),
+            from_addr: "news@example.org".into(),
+            to_addrs: "john.doe@example.com".into(),
+            date: 1_700_000_000,
+            size: raw.len() as u32,
+            flags: 0,
+            has_attachments: false,
+        };
+        let id = core.store.upsert_headers(acct, inbox, &[record], &Default::default()).unwrap()[0];
+        core.store.store_body(id, raw.as_bytes(), Some("Are you free?"), false, None).unwrap();
+        let thread = core.store.message_thread_id(id).unwrap().unwrap();
+
+        let _held = core.store.hold_background();
+        let (done, answered) = std::sync::mpsc::channel();
+        let reader = core.clone();
+        std::thread::spawn(move || {
+            let c = &reader;
+            let (sort, filter) = (sort::ListSort::default(), sort::ListFilter::default());
+            let scope = ThreadScope { all_folders: true, include_trash: true };
+            for_window(|| {
+                let say = |what: &'static str, n: usize| done.send((what, n)).unwrap();
+                say("accounts", c.accounts().unwrap().len());
+                say("folders", c.folders(acct).unwrap().len() - 1);
+                say("messages", c.list_messages_by(inbox, sort, &filter, 0, 10).unwrap().messages.len());
+                say("conversations", c.list_threads(inbox, scope, &filter, 0, 10).unwrap().threads.len());
+                say("groups", c.list_groups(inbox, true, sort, &filter, &[]).map(|_| 1).unwrap());
+                say("chats", c.list_chats(None, &[thread], 0, 10).unwrap().threads.len());
+                say("conversation", c.thread_messages(thread, inbox, scope).unwrap().messages.len());
+                let d = c.get_message(id).unwrap().unwrap();
+                say("message", (d.has_remote_content && d.unsubscribe.is_some()) as usize);
+                say("search", c.search_with(None, None, "lunch", &[], &filter, sort, 0, 10).unwrap().messages.len());
+                say("place", c.index_of(inbox, id, false, sort, &filter).map(|_| 1).unwrap());
+                say("sender", c.sender_messages(id, 0, 10).unwrap().unwrap().messages.len());
+                say("picked", c.selection_info(inbox, &[id], false).unwrap().ids.len());
+                say("tags", c.tags().map(|_| 1).unwrap());
+            })
+        });
+        let mut last = "nothing";
+        for _ in 0..13 {
+            let (what, n) = answered.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|_| panic!("waited, after {last}"));
+            assert_eq!(n, 1, "{what}");
+            last = what;
+        }
+        drop(_held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod local_draft_tests {
     use super::*;
     use crate::store::ListedFolder;
@@ -4995,10 +5282,12 @@ mod local_draft_tests {
         for action in [actions::Action::Trash, actions::Action::DeleteForever] {
             let id = copy_of(if matches!(action, actions::Action::Trash) { a } else { b });
             let r = core.apply_action(action, &[id], drafts).unwrap();
-            assert_eq!(r.op_id, None, "nothing for the server");
+            assert_eq!((r.op_id, r.changed), (None, true), "gone, with nothing for the server");
         }
         assert!(core.store.list_messages(drafts, 0, 10).unwrap().messages.is_empty());
         assert!(core.store.draft(a).unwrap().is_none() && core.store.draft(b).unwrap().is_none());
+        // Nothing to delete: nothing changed.
+        assert!(!core.apply_action(actions::Action::Trash, &[], drafts).unwrap().changed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5026,6 +5315,7 @@ mod local_draft_tests {
                     replied: None,
                     forwarded: None,
                     draft: None,
+                    scheduled: None,
                 })
                 .unwrap();
             (q, core.store.insert_local_copy(acct.id, sent, raw.as_bytes(), q).unwrap())
@@ -5034,10 +5324,136 @@ mod local_draft_tests {
             let (q, copy) = queue(&format!("{action:?}"));
             core.store.fail_outgoing(q, "535 5.7.139 Authentication unsuccessful").unwrap();
             let r = core.apply_action(action, &[copy], sent).unwrap();
-            assert_eq!(r.op_id, None, "nothing for the server");
+            assert_eq!((r.op_id, r.changed), (None, true), "gone, with nothing for the server");
             assert_eq!(core.store.cancel_outgoing(q).unwrap(), None, "no longer queued");
         }
         assert!(core.store.list_messages(sent, 0, 10).unwrap().messages.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A message to be sent later (#26): in Drafts, as a draft, with its time; another time, or
+    /// now; when its time comes, dated then and in Sent. Deleted or edited, it doesn't go.
+    #[tokio::test]
+    async fn sent_later() {
+        let dir = std::env::temp_dir().join(format!("mail-core-send-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let acct = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap();
+        core.store.set_smtp_server(acct.id, Some(("smtp.example.com", 587))).unwrap();
+        let lf = |name: &str, role| ListedFolder { raw_name: name.into(), path: vec![name.into()], role: Some(role), selectable: true };
+        let list = [lf("INBOX", FolderRole::Inbox), lf("Sent", FolderRole::Sent), lf("Drafts", FolderRole::Drafts), lf("Archive", FolderRole::Archive), lf("Trash", FolderRole::Trash)];
+        core.store.sync_folder_list(acct.id, &list).unwrap();
+        let folder = |name: &str| core.store.folders(acct.id).unwrap().into_iter().find(|f| f.raw_name == name).unwrap();
+        let (drafts, sent) = (folder("Drafts").id, folder("Sent").id);
+        let rows = |f: i64| core.store.list_messages(f, 0, 10).unwrap().messages;
+        let req = |at: Option<i64>| -> SendRequest {
+            serde_json::from_value(serde_json::json!({
+                "accountId": acct.id, "to": [{ "addr": "jane@example.org" }], "subject": "Lunch", "html": "<p>Friday?</p>",
+                "replyingTo": null, "forwarding": null, "draft": { "subject": "Lunch" }, "sendAt": at,
+            }))
+            .unwrap()
+        };
+        // (A whole minute: times are kept to one.)
+        let now = chrono::Utc::now().timestamp_millis() / 60_000 * 60_000 + 60_000;
+        let day = 86_400_000;
+        assert!(core.send_message(req(Some(now - 61_000))).await.unwrap_err().to_string().contains("passed"));
+        assert!(rows(drafts).is_empty() && core.store.next_outgoing_due(acct.id).unwrap().is_none());
+
+        let q = core.send_message(req(Some(now + day))).await.unwrap();
+        assert_eq!(q.send_at, now + day);
+        let m = rows(drafts).pop().unwrap();
+        assert_eq!((m.send_at, m.sending, m.send_failed), (Some((now + day) / 1000), false, false));
+        assert!(rows(sent).is_empty(), "not in Sent: it hasn't been sent");
+        assert_eq!((folder("Drafts").total, folder("Drafts").scheduled, folder("Drafts").unsent), (1, 1, 0));
+        // The server's own count of Drafts doesn't have it: still counted.
+        core.store.set_folder_counts(drafts, 3, 0).unwrap();
+        assert_eq!(folder("Drafts").total, 4);
+        core.store.set_folder_counts(drafts, 0, 0).unwrap();
+        // It stays there, and only its time sends it.
+        assert!(core.apply_action(actions::Action::Archive, &[m.id], drafts).is_err());
+        assert_eq!(rows(drafts).len(), 1);
+        assert!(core.store.claim_due_outgoing(acct.id, now + day - 1).unwrap().is_none());
+
+        // Edited, scheduled again, edited and thrown away: each time what showed the one before is
+        // told which it is now.
+        {
+            let mut events = core.subscribe();
+            let mut became = || {
+                let mut all = Vec::new();
+                while let Ok(e) = events.try_recv() {
+                    if let CoreEvent::MessageReplaced { from, to, folder_id, .. } = e {
+                        assert_eq!(folder_id, drafts);
+                        all.push((from, to));
+                    }
+                }
+                all
+            };
+            let x = core.send_message(req(Some(now + day))).await.unwrap().message_id.unwrap();
+            assert!(became().is_empty(), "a new one");
+            core.edit_scheduled(x).await.unwrap();
+            let edited = |draft: Option<i64>, replaces: i64, at: Option<i64>| SendRequest { draft_id: draft, replaces: Some(replaces), listed: true, ..req(at) };
+            let d = core.save_draft(None, edited(None, x, None)).unwrap();
+            let copy = core.store.draft_copy(d).unwrap().unwrap();
+            assert_eq!(became(), [(x, copy)]);
+            core.save_draft(Some(d), edited(Some(d), x, None)).unwrap();
+            assert!(became().is_empty(), "the same draft still");
+            let y = core.send_message(edited(Some(d), x, Some(now + day))).await.unwrap();
+            assert_eq!(became(), [(copy, y.message_id.unwrap())]);
+            // One in the server's Drafts, written elsewhere: discarded, it's back.
+            let rec = crate::store::HeaderRecord { uid: 9, message_id: Some("s9@example.org".into()), subject: "Trip".into(), flags: crate::flags::DRAFT, ..Default::default() };
+            core.store.upsert_headers(acct.id, drafts, &[rec], &HashMap::new()).unwrap();
+            let theirs = core.store.message_in_folder_by_header(drafts, "s9@example.org").unwrap().unwrap();
+            let state = serde_json::json!({ "replaces": theirs });
+            let d = core.save_draft(None, SendRequest { draft: Some(state), ..edited(None, theirs, None) }).unwrap();
+            let copy = core.store.draft_copy(d).unwrap().unwrap();
+            assert_eq!(became(), [(theirs, copy)]);
+            core.discard_draft(d).unwrap();
+            assert_eq!(became(), [(copy, theirs)]);
+            assert!(core.store.message_folder_ids(theirs).unwrap().contains(&drafts));
+            // (Out of the way of the rest.)
+            core.cancel_send(y.id).unwrap();
+            core.apply_action(actions::Action::Trash, &[theirs], drafts).unwrap();
+            core.store.set_folder_counts(drafts, 0, 0).unwrap();
+        }
+
+        // Another time (not one gone by).
+        assert!(core.reschedule_send(m.id, Some(now - 61_000)).await.is_err());
+        core.reschedule_send(m.id, Some(now + 2 * day)).await.unwrap();
+        assert_eq!(rows(drafts)[0].send_at, Some((now + 2 * day) / 1000));
+        assert_eq!(core.scheduled(m.id).unwrap(), Some(model::Scheduled { id: q.id, send_at: (now + 2 * day) / 1000 }));
+        assert!(core.store.claim_due_outgoing(acct.id, now + day).unwrap().is_none());
+
+        // Its time: dated then, from Drafts to Sent, on its way like any message.
+        let o = core.store.claim_due_outgoing(acct.id, now + 2 * day).unwrap().unwrap();
+        assert_eq!((o.id, o.scheduled, o.moved.clone()), (q.id, true, vec![drafts, sent]));
+        assert_eq!(crate::mime::parse_header_block(&o.raw).date, Some((now + 2 * day) / 1000));
+        assert!(rows(drafts).is_empty());
+        let s = rows(sent).pop().unwrap();
+        assert_eq!((s.id, s.date, s.sending, s.send_at), (m.id, (now + 2 * day) / 1000, true, None));
+        assert_eq!((folder("Drafts").total, folder("Sent").total, folder("Drafts").scheduled), (0, 1, 0));
+        assert_eq!(core.scheduled(m.id).unwrap(), None);
+        assert!(core.reschedule_send(m.id, None).await.is_err() && core.edit_scheduled(m.id).await.is_err(), "too late");
+        // No network yet: tried again as it is, not moved again.
+        core.store.retry_outgoing(o.id, now).unwrap();
+        let again = core.store.claim_due_outgoing(acct.id, now + 3 * day).unwrap().unwrap();
+        assert_eq!((again.raw, again.scheduled, again.moved), (o.raw, true, vec![]));
+        // Refused: not sent, in Sent, as any.
+        core.store.fail_outgoing(o.id, "550 no").unwrap();
+        assert!(rows(sent)[0].send_failed && folder("Sent").unsent == 1);
+        core.cancel_send(o.id).unwrap();
+
+        // Now, taken back to edit, deleted.
+        core.send_message(req(Some(now + day))).await.unwrap();
+        core.reschedule_send(rows(drafts)[0].id, None).await.unwrap();
+        let o = core.store.claim_due_outgoing(acct.id, chrono::Utc::now().timestamp_millis()).unwrap().expect("due at once");
+        core.store.local_copy_sent(o.id).unwrap();
+        core.store.finish_outgoing(o.id).unwrap();
+        core.send_message(req(Some(now + day))).await.unwrap();
+        assert_eq!(core.edit_scheduled(rows(drafts)[0].id).await.unwrap().draft, Some(serde_json::json!({ "subject": "Lunch" })));
+        core.send_message(req(Some(now + day))).await.unwrap();
+        let r = core.apply_action(actions::Action::Trash, &[rows(drafts)[0].id], drafts).unwrap();
+        assert_eq!((r.op_id, r.changed), (None, true));
+        assert_eq!((rows(drafts).len(), core.store.next_outgoing_due(acct.id).unwrap()), (0, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

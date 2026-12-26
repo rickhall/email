@@ -21,6 +21,7 @@ export function clock(o: Intl.DateTimeFormatOptions): Intl.DateTimeFormatOptions
 
 const timeFmt = new Intl.DateTimeFormat(intlLocale, clock({ hour: 'numeric', minute: '2-digit' }));
 const weekdayFmt = new Intl.DateTimeFormat(intlLocale, { weekday: 'long' });
+const dayTimeFmt = new Intl.DateTimeFormat(intlLocale, clock({ weekday: 'short', hour: 'numeric', minute: '2-digit' }));
 const monthDayFmt = new Intl.DateTimeFormat(intlLocale, { month: 'short', day: 'numeric' });
 const fullDateFmt = new Intl.DateTimeFormat(intlLocale, { month: 'short', day: 'numeric', year: 'numeric' });
 const longFmt = new Intl.DateTimeFormat(
@@ -68,6 +69,24 @@ export function smartDate(ts: number): string {
   if (cache.size > 20_000) cache = new Map();
   cache.set(ts, out);
   return out;
+}
+
+/** A date in the message list, whose headers name the days: yesterday and the days before it that
+ *  `smartDate` names have their time as well ("Thu 2:05 PM"). The day stays: the header scrolls
+ *  away, and a time alone is today's. */
+export function rowDate(ts: number): string {
+  const today = dayStart(); // tracked
+  return ts < today && ts >= today - 6 * 86400 ? dayTimeFmt.format(new Date(ts * 1000)) : smartDate(ts);
+}
+
+/** When a message goes out, in full: "Fri, Oct 16 at 8:00 AM". */
+export function fmtSendAt(at: number): string {
+  const d = new Date(at * 1000);
+  const year = d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+  return t('snooze.dayAt', {
+    day: d.toLocaleDateString(intlLocale, { weekday: 'short', month: 'short', day: 'numeric', year }),
+    time: d.toLocaleTimeString(intlLocale, clock({ hour: 'numeric', minute: '2-digit' })),
+  });
 }
 
 /** A day, written out whichever it is (on paper "Today" says nothing). */

@@ -9,6 +9,7 @@ import type {
   ActionResult,
   FolderEmptied,
   Addr,
+  TakenBack,
   UpdateStatus,
   FileInfo,
   NextUnread,
@@ -27,6 +28,8 @@ import type {
   ListFilter,
   SelectionInfo,
   DirectoryPerson,
+  Scheduled,
+  Unsent,
   GoogleStatus,
   ContactDetails,
   McpStatus,
@@ -212,6 +215,8 @@ export const api = {
     call('list_groups', { folderId, threaded, sort, filter, bounds }),
   getMessage: (id: number, allowRemote: boolean): Promise<MessageDetail | null> =>
     call('get_message', { id, allowRemote }),
+  /** A message that may be opened next, only if it's downloaded (`readAhead` in lib/body.ts). */
+  getMessageAhead: (id: number, allowRemote: boolean): Promise<MessageDetail | null> => call('get_message', { id, allowRemote, ahead: true }),
   /** Quick search; `folderId: null` searches the whole account, `accountId: null` every
    *  account. Newest first. */
   searchMessages: (
@@ -319,7 +324,8 @@ export const api = {
   /** Reveal the app's data folder (mail.db, bodies.db). */
   showDataDir: (): Promise<void> => call('show_data_dir', undefined),
   /** The web inspector for this window. */
-  openDevtools: (): Promise<void> => call('open_devtools', undefined),
+  /** `main`: the main window's; else this one's. */
+  openDevtools: (main: boolean): Promise<void> => call('open_devtools', { main }),
   /** People matching what's typed in To/Cc/Bcc, best first (from the mail you've exchanged). */
   suggestAddresses: (query: string, limit: number | null = null): Promise<Addr[]> => call('suggest_addresses', { query, limit }),
   /** Name and size of files to attach (missing files and folders are left out). */
@@ -338,6 +344,18 @@ export const api = {
   replyContext: (id: number, mode: ReplyMode): Promise<ReplyContext> => call('reply_context', { id, mode }),
   /** Take back a queued (or failed) message: its draft, to reopen the composer. */
   cancelSend: (id: number): Promise<unknown | null> => call('cancel_send', { id }),
+  /** Why message `id`, one of ours, wasn't sent (null: it was, or it's on its way). */
+  unsent: (id: number): Promise<Unsent | null> => call('unsent', { id }),
+  /** Send a message that failed again, now (`id`: its queue entry, `Unsent.id`). */
+  sendAgain: (id: number): Promise<void> => call('send_again', { id }),
+  /** When message `id` goes out (null: it isn't to be sent later, or its time has come). */
+  scheduled: (id: number): Promise<Scheduled | null> => call('scheduled', { id }),
+  /** Message `id`, to be sent later (#26), at another time (Unix ms), or now (null). */
+  rescheduleSend: (id: number, sendAt: number | null): Promise<number | null> => call('reschedule_send', { id, sendAt }),
+  /** What `editScheduled` will answer, at once and changing nothing: for the composer to show meanwhile. */
+  scheduledDraft: (id: number): Promise<TakenBack> => call('scheduled_draft', { id }),
+  /** Take back message `id`, to be sent later, to edit it (some seconds, for one on the server). */
+  editScheduled: (id: number): Promise<TakenBack> => call('edit_scheduled', { id }),
   /** Reveal the app's log file in the file manager. */
   showLog: (): Promise<void> => call('show_log', undefined),
   messageInFolder: (id: number, folderId: number | null): Promise<boolean> =>
@@ -540,6 +558,7 @@ export const events = {
   onFoldersChanged: (cb: (p: EventMap['folders-changed']) => void) => on('folders-changed', cb),
   onMessagesChanged: (cb: (p: EventMap['messages-changed']) => void) => on('messages-changed', cb),
   onMessageReady: (cb: (p: EventMap['message-ready']) => void) => on('message-ready', cb),
+  onMessageReplaced: (cb: (p: EventMap['message-replaced']) => void) => on('message-replaced', cb),
   onSyncStatus: (cb: (p: EventMap['sync-status']) => void) => on('sync-status', cb),
   onUpdateStatus: (cb: (p: EventMap['update-status']) => void) => on('update-status', cb),
   onMessageSent: (cb: (p: EventMap['message-sent']) => void) => on('message-sent', cb),

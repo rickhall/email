@@ -1,7 +1,8 @@
 // latest.json, what the apps ask for to update themselves (app/src-tauri/src/updater.rs; Tauri's
 // updater format): the version, and per platform and kind of install the file to download and
 // its signature. Written by the release job in .github/workflows/build.yml from the signatures
-// on the "latest" release, each named after its file (Email_0.1.200_x64-setup.exe.sig).
+// on the "latest" release, each named after its file (Email_0.1.200_x64-setup.exe.sig): this
+// version's only, as the build before's are still there.
 //
 //   node .github/latest-json.js <folder with the .sig files> <version> <commit> <release download url>
 //
@@ -32,6 +33,7 @@ const isArm = (file) => /[._-](arm64|aarch64)[._-]/.test(file);
 const platforms = {};
 for (const sigFile of fs.readdirSync(dir).filter((f) => f.endsWith('.sig')).sort()) {
   const file = sigFile.slice(0, -'.sig'.length);
+  if (!file.includes(`_${version}_`) && !file.includes(`-${version}-`)) continue;
   const kind = KINDS.find(([end]) => file.endsWith(end));
   if (!kind) continue;
   const signature = fs.readFileSync(path.join(dir, sigFile), 'utf8').trim();

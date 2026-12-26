@@ -1178,6 +1178,9 @@ function AccountPage(props: { d: AccountDetails }) {
           </Match>
           <Match when={tab() === 'services'}>
             <div class="st-services">
+              <Show when={account()?.auth === 'microsoft' ? account() : undefined}>
+                {(a) => <GraphField account={a()} onMessage={setMsg} />}
+              </Show>
               <Show when={account()?.provider === 'gmail' ? account() : undefined}>
                 {(a) => (
                   <Field label={t('settings.account.googleContacts')}>
@@ -1191,9 +1194,6 @@ function AccountPage(props: { d: AccountDetails }) {
                     <GoogleContactsField account={a()} />
                   </Field>
                 )}
-              </Show>
-              <Show when={account()?.auth === 'microsoft' ? account() : undefined}>
-                {(a) => <GraphField account={a()} onMessage={setMsg} />}
               </Show>
               {/* Last: which accounts have one is known a moment later, and nothing above moves. */}
               <Show when={googleStatus()?.directories?.some((d) => d.accountId === props.d.id) ? account() : undefined}>
@@ -1524,6 +1524,11 @@ function GeneralSection() {
 
 /** Senders (and "@domain"s) whose remote images always load ("Always load…" in the reader). */
 function RemoteSenders() {
+  /** The main window forgets what it read with the rule on (lib/body.ts). */
+  const removeRemoteSender = async (addr: string) => {
+    await api.setRemoteSender(addr, false);
+    broadcast('setting-changed', { name: 'remoteSenders' });
+  };
   const [list, { refetch }] = createResource(() => api.remoteSenders().catch(() => [] as string[]));
   return (
     <Field label={t('settings.general.remoteImages')} class="st-field-top st-divided">
@@ -1546,7 +1551,7 @@ function RemoteSenders() {
                       <span class="st-muted" title={t('settings.general.ruleOffTitle')}>{t('settings.general.ruleOff')}</span>
                     </Show>
                   </span>
-                  <button class="link-btn" aria-label={t('settings.general.stopLoading', { address: addr })} onClick={() => void api.setRemoteSender(addr, false).then(refetch)}>
+                  <button class="link-btn" aria-label={t('settings.general.stopLoading', { address: addr })} onClick={() => void removeRemoteSender(addr).then(refetch)}>
                     {t('settings.remove')}
                   </button>
                 </li>
@@ -1673,8 +1678,11 @@ function TroubleshootingSection() {
       </Field>
       <Field label={t('settings.troubleshooting.devtools')}>
         <span class="st-muted">{t('settings.troubleshooting.devtoolsNote')}</span>
-        <button class="link-btn st-field-action" onClick={act(() => api.openDevtools())}>
-          {t('settings.troubleshooting.open')}
+        <button class="link-btn st-field-action" onClick={act(() => api.openDevtools(true))}>
+          {t('settings.troubleshooting.devtoolsMain')}
+        </button>
+        <button class="link-btn st-field-action" onClick={act(() => api.openDevtools(false))}>
+          {t('settings.troubleshooting.devtoolsSettings')}
         </button>
       </Field>
       <Show when={msg()}>

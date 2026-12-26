@@ -17,6 +17,9 @@ import { t } from './locales';
 const [accounts, setAccounts] = createSignal<Account[] | null>(null);
 /** Whether account `id` is muted (#110): its counts subdued, Next unread passes it by. */
 export const mutedAccount = (id: number | undefined): boolean => id != null && !!accounts()?.find((a) => a.id === id)?.muted;
+/** Folder `f`'s count is gray, in the sidebar and on the rail: its account is muted (#110), or it
+ *  counts drafts, which aren't new mail. */
+export const quietCount = (f: Folder): boolean => mutedAccount(f.accountId) || f.role === 'drafts';
 
 /** Where the order was kept before the core kept it: moved there once, then dropped. */
 const OLD_ORDER_KEY = 'ui.accountOrder';
@@ -729,6 +732,46 @@ export async function onAccountAdded(acc: Account): Promise<void> {
  * span folders, so only a message that no longer exists at all is dropped.
  */
 let selCheckTimer: ReturnType<typeof setTimeout> | undefined;
+/** Messages from Drafts opened in the composer, and what they've become: the conversation each is
+ *  in. Saved, scheduled or put back, one becomes another message, which stays open in its place. */
+const edited = new Map<number, number | null>();
+export function noteEdited(id: number): void {
+  if (!edited.has(id)) edited.set(id, untrack(threaded) ? untrack(selectedThreadId) : null);
+}
+/** How long the reader keeps a message that went, for the one that takes its place. */
+export const FOLLOW_MS = 1000;
+/** Whether conversation `id` was opened to edit a message of it. */
+export const editedThread = (id: number): boolean => [...edited.values()].includes(id);
+
+/** What was selected last (the folder's, not a search's), kept once nothing is. */
+let lastSelected: { folderId: number | null; id: number; latest: number | null } | null = null;
+/** The message asked for in its place, until something else is selected: it can be replaced again
+ *  before it's open (the composer closed at once). */
+let following: number | null = null;
+createRoot(() =>
+  createEffect(() => {
+    const t = threaded() ? selectedThread() : null;
+    const id = threaded() ? t?.id : selectedMessageId();
+    if (id == null || searchActive()) return;
+    if (id !== lastSelected?.id) following = null;
+    lastSelected = { folderId: untrack(selectedFolderId), id, latest: t?.latestMessageId ?? null };
+  }),
+);
+
+/** The message open was edited (or scheduled…) and is another one now: open that. */
+function followReplaced(e: { from: number; to: number; folderId: number; threadId: number | null }): void {
+  const thread = edited.get(e.from);
+  edited.set(e.to, e.threadId);
+  if (searchActive() || mainView() !== 'mail' || selectedFolderId() !== e.folderId) return;
+  const was = lastSelected;
+  const now = threaded() ? selectedThreadId() : selectedMessageId();
+  if (!was || was.folderId !== e.folderId || (now != null && now !== was.id)) return;
+  const mine = following === e.from || (threaded() ? was.id === thread || was.latest === e.from : was.id === e.from);
+  if (!mine) return;
+  following = e.to;
+  setRevealRequest({ folderId: e.folderId, id: e.to });
+}
+
 function checkSelectedMessage(changed: number[]) {
   if (threaded() && !searchActive()) return; // conversations check themselves (Conversation.tsx)
   const id = selectedMessageId();
@@ -748,7 +791,7 @@ function checkSelectedMessage(changed: number[]) {
       .catch(() => {
         /* couldn't tell: keep the selection */
       });
-  }, 60);
+  }, edited.has(id) ? FOLLOW_MS : 60);
 }
 
 let started = false;
@@ -779,6 +822,7 @@ export async function initApp(): Promise<void> {
         .catch((e) => console.error('list_folders', e));
     }),
     events.onMessagesChanged(({ folderIds }) => checkSelectedMessage(folderIds)),
+    events.onMessageReplaced(followReplaced),
     events.onSyncStatus((s) => {
       setSyncByAccount(s.accountId, s);
     }),

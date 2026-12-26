@@ -49,7 +49,7 @@ pub fn normalize(k: &str) -> String {
 /// Keywords a Microsoft account keeps through Graph (`crate::graph`), not IMAP: its tags (as
 /// Outlook categories) and snooze markers. IMAP flag sync leaves these alone there.
 pub fn kept_by_graph(keyword: &str) -> bool {
-    is_tag(keyword) || snooze_time(keyword).is_some() || woke_time(keyword).is_some() || normalize(keyword) == CHAT_KEYWORD
+    is_tag(keyword) || snooze_time(keyword).is_some() || woke_time(keyword).is_some() || is_send_mark(keyword) || normalize(keyword) == CHAT_KEYWORD
 }
 
 /// Whether a message keyword should be shown as a tag.
@@ -60,6 +60,7 @@ pub fn is_tag(keyword: &str) -> bool {
         && !NOT_TAGS.contains(&k.as_str())
         && !k.starts_with(SNOOZE_PREFIX)
         && !k.starts_with(WOKE_PREFIX)
+        && !is_send_mark(&k)
         && k != CHAT_KEYWORD
 }
 
@@ -119,6 +120,51 @@ pub fn snoozed_until(stored: &str) -> Option<i64> {
 /// When the message's snooze went off, from stored keywords (the latest).
 pub fn woken_at(stored: &str) -> Option<i64> {
     stored.split_whitespace().filter_map(woke_time).max()
+}
+
+// ------------------------------------------------------------- send later
+
+/// Send later (#26): the finished message waits in the server's Drafts with
+/// `$send-YYYYMMDDHHMM` (UTC) on it, so whichever of the user's computers has the app open then
+/// can send it. The one that does marks it first with a [`SENDING_PREFIX`] keyword of its own,
+/// then takes it off the server, and only then sends it (see `sync::later`).
+pub const SEND_PREFIX: &str = "$send-";
+/// `$sending-YYYYMMDDHHMM-id`: the computer (or window) `id` has had this message since then, to
+/// take it off the server or to change when it goes. Nobody else touches it meanwhile.
+pub const SENDING_PREFIX: &str = "$sending-";
+
+/// The keyword for a message that goes out at `at` (Unix seconds, rounded down to the minute).
+pub fn send_keyword(at: i64) -> String {
+    timed_keyword(SEND_PREFIX, at)
+}
+
+/// When a keyword says its message goes out (Unix seconds); None for any other keyword.
+pub fn send_time(keyword: &str) -> Option<i64> {
+    keyword_time(SEND_PREFIX, keyword)
+}
+
+/// The keyword of a claim made at `at` by `id` (lowercase letters and digits).
+pub fn claim_keyword(at: i64, id: &str) -> String {
+    format!("{}-{id}", timed_keyword(SENDING_PREFIX, at))
+}
+
+/// When a claim was made; None for any other keyword.
+pub fn claim_time(keyword: &str) -> Option<i64> {
+    let k = normalize(keyword);
+    let (at, _) = k.strip_prefix(SENDING_PREFIX)?.split_once('-')?;
+    keyword_time("", at)
+}
+
+/// A keyword of a message to be sent later: its time, or a claim on it.
+pub fn is_send_mark(keyword: &str) -> bool {
+    let k = normalize(keyword);
+    k.starts_with(SEND_PREFIX) || k.starts_with(SENDING_PREFIX)
+}
+
+/// When a message goes out, from its keywords (the latest, should there be several: a change of
+/// time adds the new one before the old one goes).
+pub fn sends_at<S: AsRef<str>>(keywords: &[S]) -> Option<i64> {
+    keywords.iter().filter_map(|k| send_time(k.as_ref())).max()
 }
 
 /// Parse the stored space-separated keyword list.

@@ -7,7 +7,7 @@ import { labelName, labelsFor } from '../lib/contactLabels';
 import { localSetting } from '../lib/settings';
 import { newMessageTo } from '../lib/compose';
 import { chipsOf as chips, inSource, isStarred, setSource, where } from '../lib/contactSources';
-import { directoryCard, directoryOf, enough, searchDirectory } from '../lib/directory';
+import { directoryCard, directoryOf, enough, needsSignIn, searchDirectory } from '../lib/directory';
 import { hint } from '../lib/shortcuts';
 import { intlLocale, t } from '../locales';
 import { accounts, setMainView, setSearchQuery, setSearchScope } from '../state';
@@ -16,6 +16,7 @@ import { loadPicture } from '../lib/pictures';
 import { addressMenu } from './AddressMenu';
 import { Avatar } from './Avatar';
 import { googleLink, googleStatus, isOutlook, OUTLOOK_MAX, reloadGoogleStatus, syncGoogle, syncGoogleSoon } from '../lib/googleContacts';
+import { showToast } from './Toast';
 import { confirmDialog } from './Actions';
 import { framePicture, FramePictureHost } from './FramePicture';
 import { GroupButtons } from './ContactGroups';
@@ -63,6 +64,22 @@ const sorted = createRoot(() => createMemo(() => inNameOrder(cards(), nameOrder(
 
 /** Who was found in the company directory, for what's typed (`q`), or why it couldn't be searched. */
 const [found, setFound] = createSignal<{ account: number; q: string; cards: Card[]; error: string | null } | null>(null);
+/** Signing in again for it is under way, in the browser; and how often that was done (it's asked again then). */
+const [signingIn, setSigningIn] = createSignal(false);
+const [signedIn, setSignedIn] = createSignal(0);
+async function signInAgain(accountId: number) {
+  setSigningIn(true);
+  try {
+    await api.directoryConnect(accountId);
+    setSignedIn((n) => n + 1);
+  } catch (e) {
+    const text = errorMessage(e);
+    if (text !== 'Sign-in canceled.') showToast({ kind: 'error', text });
+  }
+  // (It's turned off if it can't be searched all the same.)
+  await reloadGoogleStatus();
+  setSigningIn(false);
+}
 /** As many as are asked for. */
 const FOUND_MAX = 50;
 
@@ -376,7 +393,7 @@ export function ContactsSession() {
   let asked = 0;
   let soon: ReturnType<typeof setTimeout> | undefined;
   createEffect(
-    on([where, query], ([s, typed]) => {
+    on([where, query, signedIn], ([s, typed]) => {
       const mine = ++asked;
       clearTimeout(soon);
       const q = typed.trim();
@@ -495,6 +512,28 @@ export function ContactList(props: { aside?: boolean }) {
     const f = found();
     if (!enough(query())) return t('addressBook.directoryPrompt');
     if (!f || (f.q !== query().trim() && !f.error)) return t('addressBook.searching');
+    const again = f.error ? needsSignIn(f.error) : null;
+    if (again)
+      return (
+        <>
+          {t('addressBook.directorySignIn')} {again === 'step' ? t('addressBook.directoryStep') : ''}
+          <span class="ct-signin">
+            <Show
+              when={signingIn()}
+              fallback={
+                <button class="link-btn" onClick={() => void signInAgain(f.account)}>
+                  {t('accountSignIn.again')}
+                </button>
+              }
+            >
+              {t('accountSignIn.finishInBrowser')}
+              <button class="link-btn" onClick={() => void api.cancelSignIn()}>
+                {t('common.cancel')}
+              </button>
+            </Show>
+          </span>
+        </>
+      );
     return f.error ? t('addressBook.directoryFailed', { error: f.error }) : t('addressBook.noMatch');
   };
   return (

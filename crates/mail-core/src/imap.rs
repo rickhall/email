@@ -11,16 +11,18 @@ use anyhow::{Context, Result, anyhow};
 use async_imap::types::{Fetch, Flag, NameAttribute};
 use futures::TryStreamExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
 
 use crate::mime;
 use crate::model::{FolderRole, flags};
 use crate::store::{HeaderRecord, ListedFolder};
 
-pub type Session = async_imap::Session<Tracked<TlsStream<TcpStream>>>;
+pub type Session = async_imap::Session<Tracked<Box<dyn Wire>>>;
+
+/// What a session is spoken over: TLS, or TLS with compression in it (`compressed`).
+pub trait Wire: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug> Wire for T {}
 
 /// When data last moved on a connection, in either direction. Timeouts are based on this
 /// (no progress for N seconds) rather than on total duration, so a large download on a slow
@@ -311,6 +313,8 @@ pub struct Caps {
     pub move_ext: bool,
     /// RFC 4315: UID EXPUNGE removes only the given messages.
     pub uidplus: bool,
+    /// RFC 4978: the connection can be compressed, as `connect` then does.
+    pub compress: bool,
     /// Microsoft Exchange (Office 365, Outlook.com), by its greeting: it lists its calendars,
     /// contacts, tasks and such as folders too, leaving only the mail ones subscribed.
     pub exchange: bool,
@@ -370,7 +374,40 @@ pub async fn connect(cfg: &ServerConfig) -> Result<Connection> {
         .map_err(|_| disconnected(format!("connecting to {} timed out after {}s", cfg.host, CONNECT_TIMEOUT.as_secs())))?
 }
 
+/// Servers that offered compression and then refused it: not asked again until the app starts
+/// anew.
+fn compression_refused() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static REFUSED: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    REFUSED.get_or_init(Default::default)
+}
+
+/// The session with everything after this compressed both ways (COMPRESS=DEFLATE, RFC 4978):
+/// headers and text take a fraction of the bytes. None when the server refuses, which leaves
+/// the connection unusable here (async-imap keeps it): connect again without.
+async fn compressed(session: Session, activity: &Activity, host: &str) -> Result<Option<Session>> {
+    let activity = activity.clone();
+    match session.compress(move |stream| Tracked { inner: Box::new(stream) as Box<dyn Wire>, activity }).await {
+        Ok(session) => Ok(Some(session)),
+        Err(e @ (async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_))) => {
+            tracing::info!(host, "compression refused; connecting without it: {e}");
+            compression_refused().lock().unwrap().insert(host.to_string());
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 async fn connect_inner(cfg: &ServerConfig) -> Result<Connection> {
+    // (Twice at most: a server that refuses compression isn't asked the second time.)
+    loop {
+        if let Some(c) = connect_once(cfg).await? {
+            return Ok(c);
+        }
+    }
+}
+
+/// Connects and signs in; None when the server refused the compression it offers.
+async fn connect_once(cfg: &ServerConfig) -> Result<Option<Connection>> {
     let tcp = crate::net::connect(&cfg.host, cfg.port)
         .await
         .with_context(|| format!("connecting to {}:{}", cfg.host, cfg.port))?;
@@ -384,7 +421,7 @@ async fn connect_inner(cfg: &ServerConfig) -> Result<Connection> {
 
     let activity = Activity::default();
     activity.touch();
-    let mut client = async_imap::Client::new(Tracked { inner: tls, activity: activity.clone() });
+    let mut client = async_imap::Client::new(Tracked { inner: Box::new(tls) as Box<dyn Wire>, activity: activity.clone() });
     let greeting = client.read_response().await?.ok_or_else(|| disconnected("server closed before greeting".into()))?;
     let exchange = matches!(
         greeting.parsed(),
@@ -409,9 +446,16 @@ async fn connect_inner(cfg: &ServerConfig) -> Result<Connection> {
         objectid: c.has_str("OBJECTID"),
         move_ext: c.has_str("MOVE"),
         uidplus: c.has_str("UIDPLUS"),
+        compress: c.has_str("COMPRESS=DEFLATE"),
         exchange,
     };
-    Ok(Connection { session, caps, selected: None, activity })
+    if caps.compress && !compression_refused().lock().unwrap().contains(&cfg.host) {
+        match compressed(session, &activity, &cfg.host).await? {
+            Some(s) => session = s,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(Connection { session, caps, selected: None, activity }))
 }
 
 impl Connection {
@@ -998,6 +1042,97 @@ impl Connection {
             }
         }
         let set = uid_set(&old);
+        let r: Vec<_> = self.session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?.try_collect().await?;
+        drop(r);
+        let r: Vec<_> = self.session.uid_expunge(set).await?.try_collect().await?;
+        drop(r);
+        Ok(())
+    }
+
+    /// The messages of `folder` with this Message-ID, not marked deleted: UID, keywords, and change
+    /// counter where the server has one. The folder is opened anew, so they're as the server has
+    /// them now: a server may go on showing an open folder as it was.
+    pub async fn waiting(&mut self, folder: &str, message_id: &str) -> Result<Vec<(u32, Vec<String>, Option<u64>)>> {
+        self.select(folder).await?;
+        let query = format!("HEADER Message-ID {}", crate::actions::quote(&format!("<{message_id}>")));
+        let uids: Vec<u32> = self.session.uid_search(query).await?.into_iter().collect();
+        // (An answer cut short by a closed connection looks like none: only a live one proves it.)
+        self.session.noop().await.context("looking for a message: the connection closed")?;
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let items = if self.caps.condstore { "(UID FLAGS MODSEQ)" } else { "(UID FLAGS)" };
+        let found: Vec<Fetch> = self.session.uid_fetch(uid_set(&uids), items).await?.try_collect().await?;
+        self.session.noop().await.context("looking for a message: the connection closed")?;
+        let mut out: Vec<(u32, Vec<String>, Option<u64>)> = Vec::new();
+        for f in &found {
+            let Some(uid) = f.uid.filter(|u| uids.contains(u)) else { continue };
+            // (One that changed meanwhile may be told of twice: as last told.)
+            out.retain(|o| o.0 != uid);
+            if f.flags().any(|x| matches!(x, async_imap::types::Flag::Deleted)) {
+                continue;
+            }
+            let marks = f.flags().filter_map(|x| if let async_imap::types::Flag::Custom(k) = x { Some(crate::tags::normalize(&k)) } else { None }).collect();
+            out.push((uid, marks, f.modseq));
+        }
+        Ok(out)
+    }
+
+    /// Add and remove keywords on messages `at` (UID, change counter) of `folder`. Adding to a
+    /// single one leaves it alone if it has changed since (CONDSTORE's UNCHANGEDSINCE).
+    pub async fn mark_waiting(&mut self, folder: &str, at: &[(u32, Option<u64>)], add: &[String], remove: &[String]) -> Result<()> {
+        if at.is_empty() {
+            return Ok(());
+        }
+        self.ensure_selected(folder).await?;
+        let set = uid_set(&at.iter().map(|a| a.0).collect::<Vec<_>>());
+        if !add.is_empty() {
+            let plain = format!("+FLAGS.SILENT ({})", add.join(" "));
+            let mut done = false;
+            if let [(_, Some(changed))] = at {
+                let guarded = format!("(UNCHANGEDSINCE {changed}) {plain}");
+                let r: Result<Vec<Fetch>, _> = async { self.session.uid_store(&set, guarded).await?.try_collect().await }.await;
+                match r {
+                    Ok(_) => done = true,
+                    // A server that doesn't know it after all.
+                    Err(async_imap::error::Error::Bad(e)) => tracing::info!("UNCHANGEDSINCE wasn't taken: {e}"),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if !done {
+                let r: Vec<Fetch> = self.session.uid_store(&set, plain).await?.try_collect().await?;
+                drop(r);
+            }
+        }
+        if !remove.is_empty() {
+            let r: Vec<Fetch> = self.session.uid_store(&set, format!("-FLAGS.SILENT ({})", remove.join(" "))).await?.try_collect().await?;
+            drop(r);
+        }
+        Ok(())
+    }
+
+    /// Take messages `uids` out of `folder` for good; on Gmail by way of `trash`, as one only
+    /// taken out of Drafts stays in All Mail.
+    pub async fn remove_waiting(&mut self, folder: &str, trash: Option<&str>, uids: &[u32]) -> Result<()> {
+        if !self.caps.uidplus {
+            return Err(OpRejected("this server can't take one message out of Drafts (it has no UIDPLUS)".into()).into());
+        }
+        self.ensure_selected(folder).await?;
+        let mut uids = uids.to_vec();
+        if let Some(trash) = trash.filter(|_| self.caps.gmail) {
+            // Which they are in Trash: by their Message-ID, read before they go.
+            let heads: Vec<Fetch> = self.session.uid_fetch(uid_set(&uids), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])").await?.try_collect().await?;
+            let ids: Vec<String> = heads.iter().filter_map(|f| mime::parse_header_block(f.header()?).message_id).collect();
+            self.move_uids(folder, &uids, trash).await?;
+            uids.clear();
+            for id in ids {
+                uids.extend(self.waiting(trash, &id).await?.into_iter().map(|w| w.0));
+            }
+            if uids.is_empty() {
+                return Ok(());
+            }
+        }
+        let set = uid_set(&uids);
         let r: Vec<_> = self.session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?.try_collect().await?;
         drop(r);
         let r: Vec<_> = self.session.uid_expunge(set).await?.try_collect().await?;

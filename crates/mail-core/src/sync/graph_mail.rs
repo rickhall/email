@@ -46,6 +46,7 @@ use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
+use super::later::Held;
 use super::service::{Address, Fetched, FolderMoved, MailService, MailSession, OpenFolder};
 use super::{FolderCtx, PartRequest, Progress, Step};
 use crate::actions::{PartlyRefused, Remote};
@@ -239,6 +240,19 @@ async fn next_page(pages: &mut dyn Pages, listings: &mut HashMap<i64, Listing>, 
         }
     }
     mine
+}
+
+/// Everyone a message goes to, from Graph's lists of them.
+fn recipients_of(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for list in ["toRecipients", "ccRecipients", "bccRecipients"] {
+        for a in v[list].as_array().into_iter().flatten().filter_map(|r| r["emailAddress"]["address"].as_str()) {
+            if !a.trim().is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(a.trim())) {
+                out.push(a.trim().to_string());
+            }
+        }
+    }
+    out
 }
 
 pub struct GraphSession {
@@ -651,6 +665,92 @@ impl MailSession for GraphSession {
 
     fn put_draft<'a>(&'a mut self, folder: &'a str, _trash: Option<&'a str>, new: Option<(&'a str, &'a [u8])>, stale: &'a [String]) -> BoxFuture<'a, Result<Option<String>>> {
         Box::pin(GraphSession::put_draft(self, folder, new, stale))
+    }
+
+    fn holds_waiting<'a>(&'a mut self, _folder: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn waiting<'a>(&'a mut self, folder: &'a str, message_id: &'a str) -> BoxFuture<'a, Result<Vec<Held>>> {
+        Box::pin(async move {
+            let quoted = format!("'<{}>'", message_id.replace('\'', "''"));
+            let path = format!(
+                "{ROOT}/{}/messages?$select=id&$filter=internetMessageId%20eq%20{}&$expand={}",
+                enc(folder),
+                urlencode(&quoted),
+                crate::graph::markers_expand()
+            );
+            let v = self.call("GET", &path, None).await?;
+            Ok(v["value"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| Some(Held { at: Address::Remote(m["id"].as_str()?.to_string()), marks: crate::graph::markers_of(m), changed: None }))
+                .collect())
+        })
+    }
+
+    fn read_waiting<'a>(&'a mut self, _folder: &'a str, held: &'a Held) -> BoxFuture<'a, Result<Option<(Vec<u8>, Option<Vec<String>>)>>> {
+        Box::pin(async move {
+            let Address::Remote(id) = &held.at else { return Ok(None) };
+            let got = async {
+                // Exchange keeps a draft's recipients apart from its headers, Bcc too.
+                let v = self.call("GET", &format!("/v1.0/me/messages/{}?$select=toRecipients,ccRecipients,bccRecipients", enc(id)), None).await?;
+                Ok::<_, anyhow::Error>((self.raw(id).await?, recipients_of(&v)))
+            }
+            .await;
+            match got {
+                Ok((raw, recipients)) => Ok(Some((raw, Some(recipients)))),
+                Err(e) if e.is::<crate::graph::GraphGone>() => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
+    }
+
+    fn put_waiting<'a>(&'a mut self, folder: &'a str, raw: &'a [u8], _mark: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            // (Marked after: a message made from MIME takes no properties with it.)
+            let id = crate::mime::parse_header_block(raw).message_id.unwrap_or_default();
+            GraphSession::put_draft(self, folder, Some((&id, raw)), &[]).await
+        })
+    }
+
+    fn mark_waiting<'a>(&'a mut self, _folder: &'a str, held: &'a [Held], add: &'a [String], remove: &'a [String]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            for h in held {
+                let Address::Remote(id) = &h.at else { continue };
+                // (All its markers are one property: added to what it has now, not to what it had.)
+                let path = format!("/v1.0/me/messages/{}", enc(id));
+                let now = match self.call("GET", &format!("{path}?$select=id&$expand={}", crate::graph::markers_expand()), None).await {
+                    Ok(v) => crate::graph::markers_of(&v),
+                    Err(e) if e.is::<crate::graph::GraphGone>() => continue,
+                    Err(e) => return Err(e),
+                };
+                let mut marks: Vec<String> = now.into_iter().filter(|m| !remove.contains(m) && !add.contains(m)).collect();
+                marks.extend(add.iter().cloned());
+                gone_is_done(self.call("PATCH", &path, Some(&crate::graph::markers_body(&marks))).await)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn remove_waiting<'a>(&'a mut self, _folder: &'a str, _trash: Option<&'a str>, held: &'a [Held]) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let mut any = false;
+            for h in held {
+                let Address::Remote(id) = &h.at else { continue };
+                match self.call("POST", &format!("/v1.0/me/messages/{}/permanentDelete", enc(id)), None).await {
+                    Ok(_) => any = true,
+                    Err(e) if e.is::<crate::graph::GraphGone>() => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(any)
+        })
+    }
+
+    fn has_message<'a>(&'a mut self, folder: &'a str, message_id: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { Ok(!self.with_message_id(folder, message_id).await?.is_empty()) })
     }
 
     fn open_folder<'a>(&'a mut self, _folder: &'a str) -> BoxFuture<'a, Result<OpenFolder>> {

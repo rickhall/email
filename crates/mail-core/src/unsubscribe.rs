@@ -237,7 +237,11 @@ fn plain_address(a: &str) -> bool {
         && !a.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | ';' | '"' | '(' | ')' | ':' | '\\'))
 }
 
-/// A mailto: URI's message; None if it has no plain address to send to.
+/// The most addresses a list may have the user write to: a list has one, seldom two. The
+/// confirmation names them all.
+const MOST_ADDRESSES: usize = 5;
+
+/// A mailto: URI's message; None if it has no plain address to send to, or too many.
 pub fn parse_mailto(uri: &str) -> Option<Mailto> {
     let rest = uri.get(..7).filter(|p| p.eq_ignore_ascii_case("mailto:")).map(|_| &uri[7..])?;
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -261,7 +265,7 @@ pub fn parse_mailto(uri: &str) -> Option<Mailto> {
             _ => {}
         }
     }
-    if m.to.is_empty() || !m.to.iter().all(|a| plain_address(a)) {
+    if m.to.is_empty() || m.to.len() > MOST_ADDRESSES || !m.to.iter().all(|a| plain_address(a)) {
         return None;
     }
     // A subject is one line.
@@ -475,6 +479,9 @@ mod tests {
         let m = parse_mailto("MAILTO:?to=leave@example.com,list@example.org&subject=x%0D%0ABcc:%20jane@example.net").unwrap();
         assert_eq!(m.to, ["leave@example.com", "list@example.org"]);
         assert_eq!(m.subject, "x Bcc: jane@example.net", "one line: no header can be added");
+        let many = |n: usize| format!("mailto:{}", (0..n).map(|i| format!("a{i}@example.com")).collect::<Vec<_>>().join(","));
+        assert_eq!(parse_mailto(&many(5)).unwrap().to.len(), 5);
+        assert_eq!(parse_mailto(&many(6)), None);
         assert_eq!(parse_mailto("mailto:"), None);
         assert_eq!(parse_mailto("mailto:not-an-address"), None);
         assert_eq!(parse_mailto("mailto:a@example.com%0D%0ABcc:b@example.com"), None);

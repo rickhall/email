@@ -65,6 +65,14 @@ const RENEW_EARLY: Duration = Duration::from_secs(5 * 60);
 #[derive(Debug)]
 pub struct SignInNeeded(pub String);
 
+impl SignInNeeded {
+    /// Microsoft wants a second step (a code, the phone) it wasn't given: the organization began
+    /// to ask for it, or this is somewhere new (AADSTS50074, 50076), or it isn't set up (50079).
+    pub fn second_step(&self) -> bool {
+        ["AADSTS50074", "AADSTS50076", "AADSTS50079"].iter().any(|c| self.0.contains(c))
+    }
+}
+
 impl std::fmt::Display for SignInNeeded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "You need to sign in again: {}", self.0)
@@ -810,6 +818,13 @@ pub fn microsoft_smtp(email: &str) -> (&'static str, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_step_asked_for_is_told_from_other_refusals() {
+        let mfa = "invalid_grant: AADSTS50076: Due to a configuration change made by your administrator, or because you moved to a new location, you must use multi-factor authentication to access '00000003-0000-0000-c000-000000000000'.";
+        assert!(SignInNeeded(mfa.into()).second_step());
+        assert!(!SignInNeeded("invalid_grant: AADSTS700082: The refresh token has expired due to inactivity.".into()).second_step());
+    }
 
     #[test]
     fn pkce_challenge_is_the_verifiers_sha256() {

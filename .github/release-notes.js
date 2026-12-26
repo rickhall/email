@@ -89,7 +89,7 @@ if (main) process.stdin.on('data', (d) => (input += d)).on('end', () => {
     '|---|---|---|',
     ...rows.map((r) => `| ${r.join(' | ')} |`),
     '',
-    'Installed copies update themselves. The other files (`.sig`, `Email.app.tar.gz`, `latest.json`) are for those updates: you don’t need to download them.',
+    'Installed copies update themselves. The other files (`.sig`, `.app.tar.gz`, `latest.json`) are for those updates: you don’t need to download them.',
   ];
   process.stdout.write(out.join('\n') + '\n');
 });

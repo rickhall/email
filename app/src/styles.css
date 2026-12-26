@@ -1278,7 +1278,11 @@ body.resizing iframe {
 .remote-banner .dot-sep {
   margin: 0;
 }
-/* Why "Always load…" isn't offered: plain text, its reason on hover. */
+/* Why "Always load…" isn't offered, and what a blocked tracker is: plain text, the reason on hover. */
+.remote-trackers {
+  white-space: nowrap;
+}
+.remote-trackers,
 .remote-unverified {
   cursor: help;
   text-decoration: underline dotted;
@@ -5077,7 +5081,7 @@ html.macos .rail-top {
 .rail-btn.on {
   background: var(--sidebar-sel);
 }
-/* A muted account's counts (#110): there, but not asking for attention. The gray is laid on the
+/* A muted account's counts (#110), and Drafts': there, but not asking for attention. The gray is laid on the
    sidebar's color so it stays solid where a folded account's count sits over its letter. */
 .badge.muted,
 .rail-badge.muted {
@@ -5110,6 +5114,11 @@ html.macos .rail-top {
   text-align: center;
   font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+/* Messages of ours that couldn't be sent. */
+.badge.unsent,
+.rail-badge.unsent {
+  background: color-mix(in srgb, var(--danger), black 12%);
 }
 /* A folded, muted account with no unread mail in its Inbox: the crossed-out bell where the count would be. */
 .rail-muted {
@@ -5550,6 +5559,13 @@ html.macos .app.rail-mode .ct-list > .ct-head {
   padding: 0 14px;
 }
 /* always one line, its space kept (no shift as it changes) */
+/* At the foot of Send later's menu. */
+.snz-note {
+  margin: 6px 6px 4px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-3);
+}
 .snz-summary {
   height: 18px;
   margin-top: 4px;
@@ -6170,9 +6186,30 @@ html.macos .app.rail-mode .ct-list > .ct-head {
   text-overflow: ellipsis;
   color: var(--text-4);
 }
+/* Send, and beside it Send later's menu (#26): one button in two parts. */
+.cmp-send-split {
+  flex: none;
+  display: flex;
+  gap: 1px;
+}
 .btn.primary.cmp-send {
   min-width: 84px;
   height: 30px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.btn.primary.cmp-send-later {
+  width: 26px;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.cmp-send-later svg {
+  transform: rotate(90deg);
 }
 .cmp-fields {
   flex: none;
@@ -6502,6 +6539,9 @@ html.macos .app.rail-mode .ct-list > .ct-head {
   font-style: italic;
   color: var(--rs-muted, var(--text-3));
 }
+.send-state.scheduled {
+  font-style: normal;
+}
 .send-state.failed {
   font-style: normal;
   font-weight: 600;
@@ -6596,13 +6636,21 @@ html.macos .app.rail-mode .ct-list > .ct-head {
   padding: 24px 28px;
   color: var(--text-3);
 }
+.modal.confirm.cmp-close {
+  width: max-content;
+  max-width: min(580px, calc(100vw - 32px));
+}
 .cmp-close p {
   margin: 0 0 18px;
   font-size: 14px;
 }
 .cmp-close-btns {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.cmp-close-btns .btn {
+  white-space: nowrap;
 }
 .cmp-close-gap {
   flex: 1;
@@ -7375,6 +7423,10 @@ body.dragging-message * {
   margin-left: auto;
   flex: none;
 }
+/* Two at the end of a row stay together. */
+.st-field-action + .st-field-action {
+  margin-left: 0;
+}
 .st-pw {
   display: flex;
   align-items: center;
@@ -8081,6 +8133,14 @@ body.dragging-message * {
   padding: 8px 10px;
   font-size: 13px;
   color: var(--text-3);
+}
+.ct-signin {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.ct-signin .link-btn:first-child {
+  margin-left: -2px;
 }
 .ct-none {
   padding: 28px;
@@ -9923,6 +9983,77 @@ body.dragging-message iframe {
 }
 
 /* Settings mailed to yourself (#94): the bar above such a message and the import's preview. */
+/* One of ours that couldn't be sent: why, then what to do about it. One line, so what it says can
+   change without the message moving. */
+/* One to be sent later (#26): when, and changing that. */
+.scheduled-banner > svg,
+.cmp-unscheduled > svg {
+  flex: none;
+  color: var(--text-3);
+}
+/* As big as the clock it stands in for. */
+.scheduled-banner > .spinner,
+.cmp-unscheduled > .spinner {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+}
+.scheduled-banner .link-btn {
+  flex: none;
+  white-space: nowrap;
+}
+.scheduled-when {
+  min-width: 0;
+  margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cmp-unscheduled {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 28px 4px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.cmp-unscheduled-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmp-unscheduled .link-btn {
+  flex: none;
+}
+.unsent-banner.failed {
+  background: var(--danger-soft);
+}
+.unsent-banner > svg {
+  flex: none;
+  color: var(--danger);
+}
+.unsent-what,
+.unsent-banner .link-btn {
+  flex: none;
+  white-space: nowrap;
+}
+.unsent-what {
+  font-weight: 600;
+  color: var(--danger);
+}
+.unsent-why {
+  min-width: 0;
+  margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .settings-banner > span:first-child {
   flex: none;
   white-space: nowrap;

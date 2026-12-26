@@ -292,7 +292,7 @@ export function ChatView(props: {
   const claimed = new Set<number>();
   /** Stand-ins' copies in Sent (see the effect that finds them), for a failure after it's gone. */
   const realOf = new Map<number, number>();
-  type Failed = { on: number; message: string; edit: () => void };
+  type Failed = { on: number; message: string; again: () => void; edit: () => void };
   const [failed, setFailed] = createSignal<Failed[]>([]);
   function claim(qid: number, onFailed: ((message: string | null) => void) | null) {
     claimed.add(qid);
@@ -301,6 +301,18 @@ export function ChatView(props: {
   onCleanup(() => {
     for (const qid of claimed) chatSends.delete(qid);
   });
+  /** Send again on a bubble: queue entry `qid`, its outcome claimed as before (`onFailed`). */
+  const sendAgain = (qid: number, f: Failed, onFailed: (message: string | null) => void) => {
+    setFailed(failed().filter((x) => x !== f));
+    claim(qid, onFailed);
+    void api.sendAgain(qid).then(
+      () => props.onSent(),
+      (e) => {
+        chatSends.delete(qid);
+        showToast({ kind: 'error', text: errorMessage(e) });
+      },
+    );
+  };
   const failedOn = (id: number) => failed().find((f) => f.on === id || realOf.get(f.on) === id);
   // Its copy in Sent: the user's newest not there when it was sent. Hidden (its body read) until
   // its text is in; then it's shown, where its stand-in was, without sliding in again.
@@ -970,10 +982,11 @@ export function ChatView(props: {
       if (closed) return sendingToast(q.id, q.sendAt, () => {});
       props.onSent();
       // Refused by the server: on the message's bubble, why, and Edit (the edit back in the box).
-      claim(q.id, (message) => {
+      const refused = (message: string | null) => {
         const f: Failed = {
           on: e.id,
           message: message ?? t('composer.unknownError'),
+          again: () => sendAgain(q.id, f, refused),
           edit: () => {
             setFailed(failed().filter((x) => x !== f));
             void api.cancelSend(q.id).then(
@@ -983,7 +996,8 @@ export function ChatView(props: {
           },
         };
         setFailed([...failed(), f]);
-      });
+      };
+      claim(q.id, refused);
       queued(key, q.id, q.sendAt);
     } catch (err) {
       forget(key);
@@ -1058,17 +1072,19 @@ export function ChatView(props: {
       props.onSent();
       // Its copy should be in long before this: if not, it shows as it comes, as any message.
       setTimeout(() => dropPending(stand), 15000);
-      claim(q.id, (message) => {
+      const refused = (message: string | null) => {
         const f: Failed = {
           on: stand,
           message: message ?? t('composer.unknownError'),
+          again: () => sendAgain(q.id, f, refused),
           edit: () => {
             setFailed(failed().filter((x) => x !== f));
             void api.cancelSend(q.id).then(takeBack, (e) => showToast({ kind: 'error', text: errorMessage(e) }));
           },
         };
         setFailed([...failed(), f]);
-      });
+      };
+      claim(q.id, refused);
       queued(stand, q.id, q.sendAt);
     } catch (e) {
       forget(stand);

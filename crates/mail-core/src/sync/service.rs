@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
 
+use super::later::Held;
 use super::{FolderCtx, HeaderSync, PartRequest, Step};
 use crate::imap::{self, Activity, Connection, ServerConfig};
 use crate::partial;
@@ -171,6 +172,49 @@ pub trait MailSession: Send {
     /// Puts a draft's new version in `folder` and takes the ones before it away (#24; see
     /// `actions::ServerOp::Draft`). Returns the Message-ID the server gave it, if not its own.
     fn put_draft<'a>(&'a mut self, folder: &'a str, trash: Option<&'a str>, new: Option<(&'a str, &'a [u8])>, stale: &'a [String]) -> BoxFuture<'a, Result<Option<String>>>;
+
+    // Messages to be sent later (#26; see `later`), waiting in Drafts.
+
+    /// Whether `folder` keeps them: with keywords, and one of them can be taken out for good.
+    fn holds_waiting<'a>(&'a mut self, _folder: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// The copies of the message with this Message-ID in `folder`, as the server has them now
+    /// (not as this session last saw them).
+    fn waiting<'a>(&'a mut self, _folder: &'a str, _message_id: &'a str) -> BoxFuture<'a, Result<Vec<Held>>> {
+        Box::pin(async { Err(anyhow!("messages to be sent later don't wait here")) })
+    }
+
+    /// The message as the server has it, and whom it goes to where the server says so better than
+    /// its headers. None: it's gone.
+    fn read_waiting<'a>(&'a mut self, folder: &'a str, held: &'a Held) -> BoxFuture<'a, Result<Option<(Vec<u8>, Option<Vec<String>>)>>> {
+        Box::pin(async move {
+            Ok(self.fetch_whole(folder, std::slice::from_ref(&held.at)).await?.into_iter().next().map(|(_, raw)| (raw, None)))
+        })
+    }
+
+    /// Adds a message to `folder` as a draft, with the keyword `mark` where that goes with it.
+    /// Returns the Message-ID the server gave it, if not its own.
+    fn put_waiting<'a>(&'a mut self, _folder: &'a str, _raw: &'a [u8], _mark: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(async { Err(anyhow!("messages to be sent later don't wait here")) })
+    }
+
+    /// Adds and removes keywords. Adding does nothing to a message changed since it was read
+    /// (`Held::changed`), where the server can tell.
+    fn mark_waiting<'a>(&'a mut self, _folder: &'a str, _held: &'a [Held], _add: &'a [String], _remove: &'a [String]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err(anyhow!("messages to be sent later don't wait here")) })
+    }
+
+    /// Takes them out of `folder` for good. False: the server says they were gone already.
+    fn remove_waiting<'a>(&'a mut self, _folder: &'a str, _trash: Option<&'a str>, _held: &'a [Held]) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Err(anyhow!("messages to be sent later don't wait here")) })
+    }
+
+    /// Whether `folder` has a message with this Message-ID.
+    fn has_message<'a>(&'a mut self, _folder: &'a str, _message_id: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
 
     /// Opens `folder` to watch it.
     fn open_folder<'a>(&'a mut self, folder: &'a str) -> BoxFuture<'a, Result<OpenFolder>>;
@@ -363,6 +407,47 @@ impl MailSession for ImapSession {
 
     fn delete_folder<'a>(&'a mut self, raw: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { self.c()?.delete_folder(raw).await })
+    }
+
+    fn holds_waiting<'a>(&'a mut self, folder: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let c = self.c()?;
+            let mb = c.select(folder).await?;
+            Ok(c.caps.uidplus && mb.permanent_flags.iter().any(|f| matches!(f, async_imap::types::Flag::MayCreate)))
+        })
+    }
+
+    fn waiting<'a>(&'a mut self, folder: &'a str, message_id: &'a str) -> BoxFuture<'a, Result<Vec<Held>>> {
+        Box::pin(async move {
+            let found = self.c()?.waiting(folder, message_id).await?;
+            Ok(found.into_iter().map(|(uid, marks, changed)| Held { at: Address::Uid(uid), marks, changed }).collect())
+        })
+    }
+
+    fn put_waiting<'a>(&'a mut self, folder: &'a str, raw: &'a [u8], mark: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            self.c()?.session.append(folder, Some(&format!("(\\Draft \\Seen {mark})")), None, raw).await?;
+            Ok(None)
+        })
+    }
+
+    fn mark_waiting<'a>(&'a mut self, folder: &'a str, held: &'a [Held], add: &'a [String], remove: &'a [String]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let at: Vec<(u32, Option<u64>)> = held.iter().map(|h| Ok((h.at.uid()?, h.changed))).collect::<Result<_>>()?;
+            self.c()?.mark_waiting(folder, &at, add, remove).await
+        })
+    }
+
+    fn remove_waiting<'a>(&'a mut self, folder: &'a str, trash: Option<&'a str>, held: &'a [Held]) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let at: Vec<u32> = held.iter().map(|h| h.at.uid()).collect::<Result<_>>()?;
+            self.c()?.remove_waiting(folder, trash, &at).await?;
+            Ok(true)
+        })
+    }
+
+    fn has_message<'a>(&'a mut self, folder: &'a str, message_id: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { Ok(!self.c()?.waiting(folder, message_id).await?.is_empty()) })
     }
 
     fn move_all<'a>(&'a mut self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<()>> {

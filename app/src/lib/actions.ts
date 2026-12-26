@@ -178,7 +178,7 @@ export function moveTargetName(folderId: number, fromAccountId: number | undefin
 async function applyAll(action: Action, o: RunOpts): Promise<{ opIds: number[]; changed: boolean; undoable: boolean }> {
   if (!o.spread) {
     const r = await applyIn(action, o.ids, o.folderId);
-    return { opIds: r.opId != null ? [r.opId] : [], changed: r.opId != null, undoable: r.undoable };
+    return { opIds: r.opId != null ? [r.opId] : [], changed: r.changed, undoable: r.undoable };
   }
   const want = new Set(o.ids);
   const groups = o.spread
@@ -187,7 +187,7 @@ async function applyAll(action: Action, o: RunOpts): Promise<{ opIds: number[]; 
     .filter(([f, ids]) => ids.length > 0 && !(action.kind === 'move' && action.targetFolderId === f));
   const rs = await Promise.all(groups.map(([f, ids]) => applyIn(action, ids, f)));
   const made = rs.filter((r) => r.opId != null);
-  return { opIds: made.map((r) => r.opId!), changed: made.length > 0, undoable: made.length > 0 && made.every((r) => r.undoable) };
+  return { opIds: made.map((r) => r.opId!), changed: rs.some((r) => r.changed), undoable: made.length > 0 && made.every((r) => r.undoable) };
 }
 
 /** Ids with an action in flight (buttons show a spinner, repeat presses are ignored). */
@@ -240,6 +240,8 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
       for (const id of o.ids) patchSelectedSummary(id, { unread: action.kind === 'unread' });
     } else if (action.kind === 'flag' || action.kind === 'unflag') {
       for (const id of o.ids) patchSelectedSummary(id, { flagged: action.kind === 'flag' });
+    } else if (action.kind === 'snooze' || action.kind === 'unsnooze') {
+      for (const id of o.ids) patchSelectedSummary(id, { snoozedUntil: action.kind === 'snooze' ? action.until : null });
     } else if (action.kind === 'tag') {
       const s = selectedSummary();
       if (s && o.ids.includes(s.id)) {

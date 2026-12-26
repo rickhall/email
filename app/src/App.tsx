@@ -357,7 +357,7 @@ export function App() {
   const openReader = () => {
     // A draft (double-click or Enter on its row): into the composer, to go on writing it.
     const s = selectedSummary();
-    if (!threaded() && s && isDraftMessage(s)) {
+    if (!threaded() && s && isDraftMessage(s) && !s.sendAt) {
       openDraftSummary(s);
       return;
     }

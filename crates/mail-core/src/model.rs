@@ -185,9 +185,46 @@ pub struct Folder {
     pub total: u32,
     pub unread: u32,
     pub synced_count: u32,
+    /// Messages of ours in it that couldn't be sent (`Store::unsent`): Sent's red badge.
+    pub unsent: u32,
+    /// Messages of ours in it to be sent later (#26), not at their time yet.
+    pub scheduled: u32,
     /// Raw (modified UTF-7) mailbox name used in IMAP commands.
     #[serde(skip)]
     pub raw_name: String,
+}
+
+/// A message of ours to be sent later (#26).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scheduled {
+    /// Its queue entry, as the send events name it.
+    pub id: i64,
+    /// Unix seconds.
+    pub send_at: i64,
+}
+
+/// A message to be sent later (#26), taken back to edit.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TakenBack {
+    /// The composer's state, if it was written on this computer.
+    pub draft: Option<serde_json::Value>,
+    /// The message is still in Drafts, as a draft that isn't sent: what's edited replaces it.
+    pub in_drafts: bool,
+    /// The message it answers, for one opened from Drafts.
+    pub replying_to: Option<i64>,
+}
+
+/// Why a message of ours wasn't sent, and what can be done about it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unsent {
+    /// Its queue entry (`send_again`, `cancel_send`).
+    pub id: i64,
+    pub reason: String,
+    /// It can go back into the composer (an answer to an invitation can't).
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -214,6 +251,8 @@ pub struct MessageSummary {
     pub sending: bool,
     /// Our message, refused by the server: not sent.
     pub send_failed: bool,
+    /// Our message, to be sent later (#26): then, Unix seconds.
+    pub send_at: Option<i64>,
     /// A draft being written here (open it with `open_draft`).
     pub draft_id: Option<i64>,
     /// Snoozed until then (a reminder still to go off), Unix seconds (see `tags::snooze_keyword`).
@@ -332,6 +371,8 @@ pub struct ThreadSummary {
     /// The newest message is ours, waiting to be sent / refused by the server.
     pub sending: bool,
     pub send_failed: bool,
+    /// The newest message is ours, to be sent later (see `MessageSummary::send_at`).
+    pub send_at: Option<i64>,
     /// The latest snooze time among its messages (see `MessageSummary::snoozed_until`).
     pub snoozed_until: Option<i64>,
     /// Listed in All Mail, Important or Starred: the folder its messages are otherwise in, as
@@ -395,6 +436,8 @@ pub struct MessageDetail {
     pub text: Option<String>,
     pub attachments: Vec<Attachment>,
     pub has_remote_content: bool,
+    /// Trackers taken out of its HTML (`trackers::remove`): never loaded, whatever's allowed.
+    pub trackers: usize,
     /// The user chose "Load images" for this message before.
     pub remote_allowed: bool,
     /// The sender's own domain ("example.com", from "ann@mail.example.com"), for "Always from
@@ -495,7 +538,7 @@ pub struct UnsubscribeOffer {
     pub method: UnsubscribeMethod,
     /// Its https: address (one-click's, or the page to open), if it has one.
     pub https: Option<String>,
-    /// The address its mailto: goes to, if it has one.
+    /// The addresses its mailto: goes to (each of them, ", " between), if it has one.
     pub mailto: Option<String>,
     /// Its List-Id ("news.example.com"), which the list is known by; else its sender's address.
     pub list_id: Option<String>,
@@ -715,6 +758,9 @@ pub struct SendRequest {
     /// user's choice in Settings, for mail and for a chat's replies; at most `MAX_SEND_DELAY_MS`.
     #[serde(default)]
     pub delay_secs: Option<u32>,
+    /// Send it later (#26): at this time, Unix milliseconds. It waits in Drafts till then.
+    #[serde(default)]
+    pub send_at: Option<i64>,
 }
 
 fn yes() -> bool {
@@ -758,6 +804,8 @@ pub struct ReplyContext {
 pub struct SendQueued {
     pub id: i64,
     pub send_at: i64,
+    /// Its copy in Drafts or Sent.
+    pub message_id: Option<i64>,
 }
 
 /// Where `next_unread` found the next unread item (a message, or a conversation in threaded lists).
@@ -776,6 +824,9 @@ pub struct ActionResult {
     pub op_id: Option<i64>,
     /// True while the action can still be undone (moves wait a few seconds before sending).
     pub undoable: bool,
+    /// Whether the messages went or changed. Without an `op_id` too: one only here (a draft not
+    /// uploaded yet, a message to be sent later) is dropped with nothing for the server to do.
+    pub changed: bool,
 }
 
 /// What emptying Trash or Spam did: how many messages, and the action, to undo while it waits.
@@ -793,6 +844,9 @@ pub enum CoreEvent {
     FoldersChanged { account_id: i64 },
     MessagesChanged { folder_ids: Vec<i64> },
     MessageReady { id: i64 },
+    /// Message `from`, in Drafts, is message `to` now, there (`folder_id`, in conversation
+    /// `thread_id`): edited, scheduled, or put back. What showed the one shows the other.
+    MessageReplaced { from: i64, to: i64, folder_id: i64, thread_id: Option<i64> },
     /// A queued action was rejected by the server and has been rolled back locally. `code`
     /// names a known cause, which the app says in the user's language (`message` is English).
     ActionFailed { message: String, code: Option<&'static str> },

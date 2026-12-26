@@ -116,6 +116,13 @@ pub fn new_message_id(from_addr: &str) -> String {
     format!("{nanos:x}.{tail}@{domain}")
 }
 
+/// A random name for a claim (`tags::claim_keyword`): 16 hex digits.
+pub fn random_id() -> String {
+    let mut rnd = [0u8; 8];
+    getrandom(&mut rnd);
+    rnd.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Random bytes without another dependency: the OS's source via std's hasher seeds.
 fn getrandom(buf: &mut [u8]) {
     use std::hash::{BuildHasher, Hasher};
@@ -521,6 +528,98 @@ pub fn inline_images(html: &str, tag: &str) -> (String, Vec<InlineImage>) {
     (out, images)
 }
 
+/// A message built before (`raw`), dated `date` instead; as it is if it has no date.
+pub fn redated(raw: &[u8], date: i64) -> Vec<u8> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(raw.len(), |p| p + 2);
+    let mut at = 0;
+    while at < end {
+        let next = raw[at..end].iter().position(|&b| b == b'\n').map_or(end, |p| at + p + 1);
+        if raw[at..next].len() > 5 && raw[at..at + 5].eq_ignore_ascii_case(b"date:") {
+            let line = format!("Date: {}\r\n", mail_builder::headers::date::Date::new(date).to_rfc822());
+            return [&raw[..at], line.as_bytes(), &raw[next..]].concat();
+        }
+        at = next;
+    }
+    raw.to_vec()
+}
+
+/// The header lines (a folded one whole) named `name` in `raw`, as byte ranges.
+fn header_ranges(raw: &[u8], name: &str) -> Vec<std::ops::Range<usize>> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(raw.len(), |p| p + 2);
+    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+    let (mut at, mut ours) = (0, false);
+    while at < end {
+        let next = raw[at..end].iter().position(|&b| b == b'\n').map_or(end, |p| at + p + 1);
+        let line = &raw[at..next];
+        if matches!(line.first(), Some(b' ' | b'\t')) {
+            if let Some(last) = found.last_mut().filter(|_| ours) {
+                last.end = next;
+            }
+        } else {
+            ours = line.iter().position(|&b| b == b':').is_some_and(|p| line[..p].trim_ascii().eq_ignore_ascii_case(name.as_bytes()));
+            if ours {
+                found.push(at..next);
+            }
+        }
+        at = next;
+    }
+    found
+}
+
+/// `raw` without its header lines named `name`.
+fn without_header(raw: &[u8], name: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut from = 0;
+    for r in header_ranges(raw, name) {
+        out.extend_from_slice(&raw[from..r.start]);
+        from = r.end;
+    }
+    out.extend_from_slice(&raw[from..]);
+    out
+}
+
+/// What the Message-ID of a message to be sent later (#26) starts with while it waits in the
+/// server's Drafts. Sent, it has the one without it: a server that keeps one message per
+/// Message-ID (Gmail) would otherwise take the sent copy for the draft it just removed, and any
+/// computer can tell from the draft which message to look for in Sent.
+const WAITING_ID: &str = "later.";
+
+/// The Message-ID in Drafts of a message to be sent later as `id`.
+pub fn waiting_id(id: &str) -> String {
+    format!("{WAITING_ID}{id}")
+}
+
+/// The Message-ID a message waiting in Drafts as `id` is sent with.
+pub fn sent_id(id: &str) -> &str {
+    id.strip_prefix(WAITING_ID).unwrap_or(id)
+}
+
+/// A built message as it waits in the server's Drafts: under its `waiting_id`, and with a Bcc
+/// line, as another computer that sends it has only this to go by.
+pub fn to_wait(raw: &[u8], id: &str, recipients: &[String]) -> Vec<u8> {
+    let raw = [format!("Message-ID: <{}>\r\n", waiting_id(id)).as_bytes(), &without_header(raw, "Message-ID")].concat();
+    crate::graph::with_bcc(&raw, recipients)
+}
+
+/// The message to send for one that waited in Drafts as `id`: under the Message-ID it goes out
+/// with and without its Bcc line; and everyone it goes to, unless the server said (`recipients`).
+pub fn from_waiting(raw: &[u8], id: &str, recipients: Option<Vec<String>>) -> (Vec<u8>, Vec<String>) {
+    let recipients = recipients.unwrap_or_else(|| {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(m) = mail_parser::MessageParser::default().parse_headers(raw) {
+            for a in [m.to(), m.cc(), m.bcc()].into_iter().flatten().flat_map(|a| a.iter()).filter_map(|a| a.address()) {
+                let a = a.trim();
+                if !a.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(a)) {
+                    out.push(a.to_string());
+                }
+            }
+        }
+        out
+    });
+    let rest = without_header(&without_header(raw, "Bcc"), "Message-ID");
+    ([format!("Message-ID: <{}>\r\n", sent_id(id)).as_bytes(), &rest].concat(), recipients)
+}
+
 /// Build the message: multipart/alternative (plain text from the HTML, then HTML — in
 /// multipart/related with its images when it has any), inside multipart/mixed when there are
 /// attachments. A reaction's part (`text/vnd.google.email-reaction+json`) goes between the
@@ -794,6 +893,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_message_sent_again_has_the_new_date_and_is_otherwise_the_same() {
+        let msg = Outgoing { subject: "Date: today".into(), html: "<p>Date: Friday</p>".into(), ..Default::default() };
+        let raw = build(&msg, "m@example.com", 1_000).unwrap();
+        let again = redated(&raw, 90_000);
+        let date = |raw: &[u8]| {
+            let s = String::from_utf8(raw.to_vec()).unwrap();
+            let at = s.find("\r\nDate: ").unwrap() + 2;
+            let end = at + s[at..].find("\r\n").unwrap();
+            (s[at..end].to_string(), s[..at].to_string() + &s[end..])
+        };
+        let ((was, rest), (now, rest_again)) = (date(&raw), date(&again));
+        assert_eq!(was, "Date: Thu, 1 Jan 1970 00:16:40 +0000");
+        assert_eq!(now, "Date: Fri, 2 Jan 1970 01:00:00 +0000");
+        assert_eq!(rest, rest_again);
+        assert_eq!(redated(b"Subject: x\r\n\r\nDate: Friday\r\n", 1), b"Subject: x\r\n\r\nDate: Friday\r\n");
+    }
+
+    #[test]
     fn plain_text_keeps_code() {
         let html = "<p>Run <code style=\"font-family:monospace\">age &lt;file&gt;</code> first:</p>\
                     <pre style=\"background:#f6f8fa\"><code>age() {\n    local t\n    [[ \"$t\" =~ ^[0-9]+$ ]] &amp;&amp; echo $((now - t))\n}</code></pre>\
@@ -927,6 +1044,25 @@ mod tests {
         let d = crate::mime::render(1, &raw, 1_700_000_000).unwrap();
         assert!(d.html.unwrap().contains("data:image/png;base64"));
         assert_eq!(d.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["notes.txt"]);
+    }
+
+    #[test]
+    fn a_message_waits_with_its_bcc_and_goes_out_without() {
+        let raw = b"From: John Doe <john.doe@example.com>\r\nTo: jane.doe@example.com\r\nMessage-ID:\r\n <a1@example.com>\r\nSubject: Bcc: no\r\n\r\nBcc: text\r\n";
+        let all = ["jane.doe@example.com".to_string(), "boss@example.net".into()];
+        let waits = to_wait(raw, "a1@example.com", &all);
+        let s = String::from_utf8(waits.clone()).unwrap();
+        assert!(s.contains("Message-ID: <later.a1@example.com>\r\n") && s.contains("Bcc: boss@example.net\r\n"), "{s}");
+        assert_eq!(s.matches("a1@example.com").count(), 1, "one Message-ID: {s}");
+        // Folded, as a server may give it back.
+        let folded = s.replace("Bcc: boss", "bcc:\r\n boss").into_bytes();
+        let (out, to) = from_waiting(&folded, "later.a1@example.com", None);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(to, all);
+        assert_eq!(out, "Message-ID: <a1@example.com>\r\nFrom: John Doe <john.doe@example.com>\r\nTo: jane.doe@example.com\r\nSubject: Bcc: no\r\n\r\nBcc: text\r\n");
+        // One the server gave a Message-ID of its own keeps it, and the recipients it names count.
+        let (out, to) = from_waiting(&folded, "x@server.example", Some(vec!["only@example.org".into()]));
+        assert!(out.starts_with(b"Message-ID: <x@server.example>\r\n") && to == ["only@example.org"]);
     }
 
     #[test]

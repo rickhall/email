@@ -1048,6 +1048,37 @@ test('latest.json hands each Linux architecture its own files', () => {
   }
 });
 
+test('while a build before’s files are still on the release, latest.json names this one’s, macOS’s included', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sigs-'));
+  try {
+    for (const v of ['0.1.8', '0.1.9', '0.1.90']) for (const f of [`Email_${v}_amd64.deb`, `Email-${v}-1.x86_64.rpm`, `Email_${v}_universal.app.tar.gz`, `Email_${v}_x64-setup.exe`]) writeFileSync(join(dir, `${f}.sig`), `sig of ${f}`);
+    writeFileSync(join(dir, 'Email.app.tar.gz.sig'), 'an older one');
+    const out = JSON.parse(execFileSync('node', ['../.github/latest-json.js', dir, '0.1.9', 'abc1234', 'https://x'], { encoding: 'utf8' }));
+    for (const p of Object.values(out.platforms)) {
+      assert.match(p.url, /[_-]0\.1\.9[_-]/);
+      assert.equal(p.signature, `sig of ${p.url.replace('https://x/', '')}`);
+    }
+    assert.equal(out.platforms['darwin-aarch64'].url, 'https://x/Email_0.1.9_universal.app.tar.gz');
+    assert.deepEqual(Object.keys(out.platforms).length, 8);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('the older files leave the release: all but this build’s, and the newest of a kind it has none of', () => {
+  const old = (names, version = '0.1.10') =>
+    execFileSync('node', ['../.github/old-files.js', version], { encoding: 'utf8', input: JSON.stringify({ assets: names.map((name) => ({ name })) }) }).split('\n').filter(Boolean).sort();
+  const of = (v) => [`Email_${v}_amd64.deb`, `Email_${v}_amd64.deb.sig`, `Email_${v}_arm64.deb`, `Email-${v}-1.x86_64.rpm`, `Email_${v}_universal.dmg`, `Email_${v}_x64_en-US.msi`, `Email_${v}_universal.app.tar.gz`];
+  assert.deepEqual(old([...of('0.1.8'), ...of('0.1.9'), ...of('0.1.10'), 'latest.json']), [...of('0.1.8'), ...of('0.1.9')].sort());
+  assert.deepEqual(old([...of('0.1.10'), 'latest.json', 'notes.txt']), []);
+  // Its Flatpak didn't build for one architecture: the newest there is stays.
+  assert.deepEqual(old(['Email_0.1.8_aarch64.flatpak', 'Email_0.1.9_aarch64.flatpak', 'Email_0.1.9_x86_64.flatpak', 'Email_0.1.10_x86_64.flatpak']), ['Email_0.1.8_aarch64.flatpak', 'Email_0.1.9_x86_64.flatpak']);
+  // macOS's update file from when it had no version in its name.
+  const mac = ['Email.app.tar.gz', 'Email.app.tar.gz.sig'];
+  assert.deepEqual(old([...mac, 'Email_0.1.10_universal.app.tar.gz', 'Email_0.1.10_universal.app.tar.gz.sig']), mac);
+  assert.deepEqual(old(mac), []);
+});
+
 test('the release notes have a Linux row for each architecture', () => {
   const notes = (names) =>
     execFileSync('node', ['../.github/release-notes.js', '0.1.9', 'abc1234def', 'example/email', 'false'], {

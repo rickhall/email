@@ -37,13 +37,16 @@ pub enum SendError {
     Rejected(String),
     /// Couldn't get it through this time (network, server busy): worth retrying.
     Failed(anyhow::Error),
+    /// The connection was lost while the server was taking it: it may have gone out, or not. Only
+    /// from `send_once`; `send` calls it `Failed`.
+    Unsure(anyhow::Error),
 }
 
 impl std::fmt::Display for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SendError::Rejected(m) => write!(f, "{m}"),
-            SendError::Failed(e) => write!(f, "{e:#}"),
+            SendError::Failed(e) | SendError::Unsure(e) => write!(f, "{e:#}"),
         }
     }
 }
@@ -146,6 +149,32 @@ impl Mailer {
     pub async fn warm(&self) {
         if let Err(e) = self.transport.test_connection().await {
             tracing::debug!("SMTP warm-up: {e}");
+        }
+    }
+
+    /// Whether the server answers and takes the sign-in; the connection stays in the pool.
+    pub async fn ready(&self) -> Result<(), SendError> {
+        match self.transport.test_connection().await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SendError::Failed(anyhow::anyhow!("the outgoing server closed the connection"))),
+            Err(e) if e.is_permanent() => Err(SendError::Rejected(e.to_string())),
+            Err(e) => Err(SendError::Failed(e.into())),
+        }
+    }
+
+    /// `send`, telling a message that surely didn't go (`Failed`) from one that may have
+    /// (`Unsure`), for one that must never go twice (#26).
+    pub async fn send_once(&self, from: &str, recipients: &[String], raw: &[u8]) -> Result<(), SendError> {
+        self.ready().await?;
+        match self.send(from, recipients, raw).await {
+            // (A 4xx answer: not taken. Anything else came after the connection was good.)
+            Err(SendError::Failed(e)) => match e.downcast_ref::<lettre::transport::smtp::Error>() {
+                Some(s) if s.is_transient() => Err(SendError::Failed(e)),
+                // Found before anything was sent (an address the server can't take).
+                Some(s) if s.is_client() => Err(SendError::Rejected(s.to_string())),
+                _ => Err(SendError::Unsure(e)),
+            },
+            r => r,
         }
     }
 

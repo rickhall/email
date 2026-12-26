@@ -4,7 +4,7 @@ import { api, errorMessage } from '../api';
 import { cancelExport, exportNow, startExport } from '../lib/exports';
 import { fmtSize } from '../lib/format';
 import { pickFolder } from '../lib/windows';
-import { accounts, onAccountRemoved, accountName } from '../state';
+import { accounts, onAccountRemoved, accountName, foldersByAccount } from '../state';
 import { CloseIcon } from './Icons';
 import { showToast } from './Toast';
 import { Modal } from './Modal';
@@ -140,6 +140,9 @@ export function ExportDialog(props: { account: Acct; onClose: () => void }) {
   );
 }
 
+/** How many messages of the account wait to be sent later. */
+const scheduledIn = (accountId: number) => (foldersByAccount[accountId] ?? []).reduce((n, f) => n + f.scheduled, 0);
+
 /** What removing takes away (and what it doesn't), with a way to export first. */
 export function RemoveDialog(props: { account: Acct; onClose: () => void; onExport: () => void }) {
   const [plan] = createResource(() => api.exportPlan(props.account.id).catch(() => null));
@@ -180,6 +183,10 @@ export function RemoveDialog(props: { account: Acct; onClose: () => void; onExpo
                 .join(', '),
             })}
           </p>
+        </Show>
+        {/* Those to be sent later (#26) are only here. */}
+        <Show when={scheduledIn(props.account.id) > 0}>
+          <p>{t('sendLater.removing', { count: scheduledIn(props.account.id) })}</p>
         </Show>
         <p>
           <strong>{t('accountTools.serverUnchanged')}</strong> {t('accountTools.remove.server')}

@@ -13,8 +13,8 @@ on:
     paths-ignore: [site/**, .github/workflows/pages.yml]
   workflow_dispatch:
 
-# One run at a time per branch: a newer push waits, so the "latest" release never mixes two
-# builds' files (and latest.json names the files beside it).
+# One run at a time per branch: a newer push waits, so the "latest" release gets one build's
+# files at a time (and latest.json names the files beside it).
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: false
@@ -43,8 +43,7 @@ jobs:
       - name: Server logs
         if: failure()
         run: docker logs mail-test-dovecot 2>&1 | tail -100; docker logs mail-test-mailpit 2>&1 | tail -50
-      # The frontend: plain logic in Node (app/scripts/unit-tests.js), and the UI against its mock
-      # backend in the runner's Google Chrome (app/scripts/ui-tests.js).
+      # The frontend's plain logic, in Node (app/scripts/unit-tests.js).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
@@ -55,10 +54,34 @@ jobs:
         run: |
           npm ci
           npm run test:unit
+
+  # The UI against its mock backend, in the runner's Google Chrome (app/scripts/ui-tests.js): one
+  # after another they take 20 minutes, so in parts, each on its own machine. Another part: add it
+  # to the list, the count follows.
+  ui:
+    name: ui (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: UI tests
+        working-directory: app
+        env:
+          UI_PART: ${{ matrix.part }}/${{ strategy.job-total }}
+        run: |
+          npm ci
           npm run test:ui
 
   bundle:
-    needs: test
+    needs: [test, ui]
     # Publishing to the "latest" release (below) needs to write to the repository.
     permissions:
       contents: write
@@ -231,17 +254,21 @@ jobs:
 
       # Every build of main: its files on the "latest" pre-release, as plain downloads with
       # stable links (artifacts come zipped, need a login, expire, and their download service
-      # fails at times). Each platform replaces only its own files there (Linux's by architecture too). With the updater key,
-      # also the update files: each installer's signature (.sig), and macOS's Email.app.tar.gz.
+      # fails at times). With the updater key, also the update files: each installer's signature
+      # (.sig), and macOS's .app.tar.gz, given its version here. The files of the build before stay
+      # beside them until the release job has pointed latest.json at these: a build that fails
+      # partway leaves the installed apps' updates working.
       - name: Publish to the latest release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PLATFORM: ${{ matrix.platform }}
           BUNDLE: ${{ matrix.bundle }}
         run: |
           shopt -s nullglob
+          for f in "$BUNDLE"/macos/Email.app.tar.gz*; do
+            mv "$f" "${f/Email.app/Email_${APP_VERSION}_universal.app}"
+          done
           files=("$BUNDLE"/deb/*.deb "$BUNDLE"/rpm/*.rpm "$BUNDLE"/appimage/*.AppImage "$BUNDLE"/dmg/*.dmg "$BUNDLE"/nsis/*.exe "$BUNDLE"/msi/*.msi
                  "$BUNDLE"/*/*.sig "$BUNDLE"/macos/*.app.tar.gz)
           if [ ${#files[@]} -eq 0 ]; then echo "nothing to publish"; exit 0; fi
@@ -250,15 +277,6 @@ jobs:
             || gh release create latest --prerelease --target "$GITHUB_SHA" --title "Latest build" \
                  --notes "The newest build of main. Unsigned on Linux and Windows; on macOS signed and notarized when built with the Apple secrets, otherwise signed ad-hoc." \
             || gh release view latest >/dev/null
-          for a in $(gh release view latest --json assets --jq '.assets[].name'); do
-            case "$PLATFORM:$a" in
-              macos:*.dmg | macos:*.app.tar.gz | macos:*.app.tar.gz.sig \
-              | linux:*_amd64.deb | linux:*_amd64.deb.sig | linux:*.x86_64.rpm | linux:*.x86_64.rpm.sig | linux:*_amd64.AppImage | linux:*_amd64.AppImage.sig \
-              | linux-arm:*_arm64.deb | linux-arm:*_arm64.deb.sig | linux-arm:*.aarch64.rpm | linux-arm:*.aarch64.rpm.sig \
-              | linux-arm:*_aarch64.AppImage | linux-arm:*_aarch64.AppImage.sig \
-              | windows:*.exe | windows:*.exe.sig | windows:*.msi | windows:*.msi.sig) gh release delete-asset latest "$a" --yes ;;
-            esac
-          done
           gh release upload latest "${files[@]}" --clobber
 
   # A Flatpak for each architecture, made from the Linux job's .deb on the GNOME runtime
@@ -334,12 +352,8 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-          ARCH: ${{ matrix.arch }}
         run: |
-          # (The bundle job made the release.) Only this architecture's.
-          for a in $(gh release view latest --json assets --jq '.assets[].name'); do
-            case "$a" in *_"$ARCH".flatpak) gh release delete-asset latest "$a" --yes ;; esac
-          done
+          # (The bundle job made the release; the release job takes the older ones off.)
           gh release upload latest "$RUNNER_TEMP"/out/*.flatpak --clobber
 
   # The "latest" tag and notes follow the commit just published.
@@ -391,6 +405,16 @@ jobs:
           node .github/latest-json.js "$dir" "$APP_VERSION" "${GITHUB_SHA:0:7}" "https://github.com/$REPO/releases/download/latest" > "$RUNNER_TEMP/latest.json"
           cat "$RUNNER_TEMP/latest.json"
           gh release upload latest "$RUNNER_TEMP/latest.json" --clobber
+
+      # Only now the files of the builds before: nothing sends anyone to them any more.
+      - name: Remove the older files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest --json assets | node .github/old-files.js "$APP_VERSION" > "$RUNNER_TEMP/old.txt"
+          while read -r f; do
+            gh release delete-asset latest "$f" --yes < /dev/null || echo "::warning::$f is still on the release"
+          done < "$RUNNER_TEMP/old.txt"
 
       # The notes: what's new since the build before (from the commits along main), then a
       # download table grouped by system, from the files now on the release (GitHub lists the

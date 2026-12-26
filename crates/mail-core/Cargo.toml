@@ -8,7 +8,7 @@ license = "MIT"
 ammonia = "4.2.4"
 aws-lc-rs = "1.18.2"
 anyhow = "1.0.104"
-async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio", "compress"] }
 base64 = "0.23.1"
 chrono = "0.4.45"
 form_urlencoded = "1.2.2"

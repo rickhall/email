@@ -124,6 +124,37 @@ const SCENES = [
     },
   },
   {
+    // Send later (#26): its menu beside Send, in a compose window.
+    name: 'send-later',
+    async run({ page, context, shot }) {
+      const popup = context.waitForEvent('page');
+      await page.keyboard.press('c');
+      const w = await popup;
+      await w.locator('.cmp-editor .ProseMirror').waitFor();
+      await w.locator('.cmp-to input').first().fill('jane.doe@example.org');
+      await w.keyboard.press('Enter');
+      await w.locator('#cmp-subject').fill('Lunch on Friday');
+      await w.locator('.cmp-editor .ProseMirror').click();
+      await w.keyboard.type('Hi Jane, are you free for lunch on Friday?');
+      await w.getByRole('button', { name: 'Send later' }).click();
+      await w.locator('.snooze-menu').waitFor();
+      await shot(w);
+    },
+  },
+  {
+    // A message that couldn't be sent: Sent's red badge, and why, with Send again and Edit.
+    name: 'unsent',
+    async run({ page, shot }) {
+      await page.evaluate(() => window.__failedSend('smtp.example.com stopped answering'));
+      await page.locator('.sidebar .account').first().locator('.folder', { hasText: 'Sent' }).first().click();
+      await openRow(page, '.folder-layer .row:has-text("Lunch on Friday")');
+      await page.locator('.toast .toast-close').click();
+      await page.locator('.toast').waitFor({ state: 'detached' });
+      await page.locator('.unsent-banner .link-btn >> nth=1').waitFor();
+      await shot(page);
+    },
+  },
+  {
     // A table in a message, and what its button does with it.
     name: 'table',
     async run({ page, context, shot }) {
@@ -289,6 +320,17 @@ const SCENES = [
       await page.hover('.reader .unsub-btn');
       await page.waitForSelector('.unsub-tip-counts:not(:has-text("Counting"))');
       await page.waitForTimeout(200);
+      await shot(page);
+    },
+  },
+  {
+    // A newsletter's pictures blocked, and its tracker for good.
+    name: 'pictures-blocked',
+    async run({ page, shot }) {
+      await openRow(page, '.row:has-text("Lumen Goods") >> nth=0');
+      await page.waitForSelector('.reader .remote-trackers');
+      await bodyShown(page);
+      await page.waitForTimeout(300);
       await shot(page);
     },
   },

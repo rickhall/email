@@ -20,6 +20,7 @@ import { searchTag, TagChips } from './Tags';
 import { runAction } from '../lib/actions';
 import { ForwardIcon, ImageIcon, MailIcon, PaperclipIcon, ReplyIcon } from './Icons';
 import { InviteCard } from './InviteCard';
+import { ScheduledBanner, UnsentBanner } from './Unsent';
 import { SettingsBanner, SETTINGS_ATTACHMENT } from './SettingsImport';
 import { UnsubscribeButton } from './Unsubscribe';
 import { SenderCheckMark } from './SenderCheck';
@@ -101,6 +102,18 @@ export function AlwaysLoad(props: { addr: string; domain: string | null; unverif
         ]}
         onChange={(who) => props.onPick(who)}
       />
+    </Show>
+  );
+}
+
+/** At the end of the pictures bar: how many trackers the message has, blocked for good. */
+export function TrackersBlocked(props: { count: number }) {
+  return (
+    <Show when={props.count > 0}>
+      <span class="dot-sep">·</span>
+      <span class="remote-trackers" title={t('messageReader.trackersWhy')}>
+        {t('messageReader.trackersBlocked', { count: props.count })}
+      </span>
     </Show>
   );
 }
@@ -323,7 +336,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
   /** The message shown is a draft (written here, or in a Drafts folder): "Edit draft". */
   const shownDraft = () => {
     const s = selectedSummary();
-    return s && s.id === readerMessageId() && isDraftMessage(s) ? s : null;
+    return s && s.id === readerMessageId() && isDraftMessage(s) && !s.sendAt ? s : null;
   };
   const [allowRemote, setAllowRemote] = createSignal(false);
   /** The body currently on screen, with the allowRemote it was fetched with. */
@@ -348,6 +361,14 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
     api.setAllowRemote(id, true).catch(() => {});
   }
 
+  /** Opening a message marks it read (the core no-ops if it already is), unless it was marked
+   *  read or unread since (while the body loaded, or after): that choice stands. */
+  function markOpened(id: number) {
+    if (readChangeCount() !== readAt) return;
+    if (selectedSummary()?.id === id && selectedSummary()?.unread) patchSelectedSummary(id, { unread: false });
+    api.setRead(id, true).catch(() => {});
+  }
+
   /** `quiet`: the message shown changed (a draft saved again): read it again, keeping what's
    *  shown until the new one is in. */
   async function load(id: number, remote: boolean, quiet = false) {
@@ -362,6 +383,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
       }
       setShown({ d: hit, remote: remote || hit.remoteAllowed });
       setPhase('ready');
+      markOpened(id);
       return;
     }
     // Keep showing the previous body while toggling remote images for the same message.
@@ -383,11 +405,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
         // A remembered "Load images" choice applies without asking again.
         setShown({ d, remote: remote || d.remoteAllowed });
         setPhase('ready');
-        // Opening a message marks it read (the core no-ops if it already is), unless it was
-        // marked read or unread while the body loaded: that choice stands.
-        if (readChangeCount() !== readAt) return;
-        if (selectedSummary()?.id === id && selectedSummary()?.unread) patchSelectedSummary(id, { unread: false });
-        api.setRead(id, true).catch(() => {});
+        markOpened(id);
         return;
       }
       setPhase('downloading');
@@ -581,6 +599,17 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                 </Show>
               </Show>
             </div>
+            {/* One of ours that couldn't be sent: why, Send again and Edit. */}
+            <Show when={readerMessageId()} keyed>
+              {(id) => <UnsentBanner messageId={id} failed={selectedSummary()?.id === id && !!selectedSummary()?.sendFailed} />}
+            </Show>
+            {/* One to be sent later (#26): when, and changing that. */}
+            <Show when={readerMessageId()} keyed>
+              {(id) => {
+                const row = () => (selectedSummary()?.id === id ? selectedSummary() : null);
+                return <ScheduledBanner messageId={id} folderId={row()?.folderId} sendAt={row()?.sendAt} />;
+              }}
+            </Show>
             <Show when={ready()?.d.hasRemoteContent && !ready()?.remote && !allowRemote()}>
               <div class="remote-banner">
                 <ImageIcon size={14} />
@@ -606,6 +635,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                     }}
                   />
                 </Show>
+                <TrackersBlocked count={ready()?.d.trackers ?? 0} />
               </div>
             </Show>
             {/* Settings mailed to yourself (#94): known with the message's attachments. */}

@@ -69,10 +69,14 @@ fn host_port(v: &str) -> (String, u16) {
     (h.to_string(), p.parse().expect("port"))
 }
 
+fn log() {
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
+}
+
 /// The test servers, or None (the test is skipped) when they aren't set up. The core's log goes
 /// to the test output with RUST_LOG (e.g. RUST_LOG=mail_core=debug … -- --nocapture).
 fn servers() -> Option<Servers> {
-    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
+    log();
     let Ok(imap) = std::env::var("MAIL_TEST_IMAP") else {
         eprintln!("skipped: no test servers (eval \"$(test-server/test-server.sh up)\")");
         return None;
@@ -185,7 +189,12 @@ async fn app_with(s: &Servers, user: &str, download_bodies: bool) -> App {
 
 /// `app_with`, asking the Inbox every `inbox_poll` where the server has no IDLE.
 async fn app_polling(s: &Servers, user: &str, download_bodies: bool, inbox_poll: Duration) -> App {
-    let dir = std::env::temp_dir().join(format!("mail-server-test-{}", user.split('@').next().unwrap()));
+    app_on(s, user, "", download_bodies, inbox_poll).await
+}
+
+/// `app_polling` on another of the user's computers, `computer`: with a data folder of its own.
+async fn app_on(s: &Servers, user: &str, computer: &str, download_bodies: bool, inbox_poll: Duration) -> App {
+    let dir = std::env::temp_dir().join(format!("mail-server-test-{}{computer}", user.split('@').next().unwrap()));
     let _ = std::fs::remove_dir_all(&dir);
     // Small header chunks, so a modest mailbox already takes several; one body worker; the
     // periodic poll far off, so what arrives must come by IDLE.
@@ -193,7 +202,7 @@ async fn app_polling(s: &Servers, user: &str, download_bodies: bool, inbox_poll:
         &dir,
         Secrets::memory(),
         Arc::new(mail_core::sync::chunked::ChunkedNewestFirst::new(40)),
-        SyncOptions { body_workers: 1, download_bodies, refresh_interval: Duration::from_secs(600), inbox_poll, drafts_wait: Duration::from_secs(1), drafts_apart: Duration::from_secs(3) },
+        SyncOptions { body_workers: 1, download_bodies, refresh_interval: Duration::from_secs(600), inbox_poll, drafts_wait: Duration::from_secs(1), drafts_apart: Duration::from_secs(3), later_wait: Duration::ZERO, later_settle: Duration::from_secs(1), later_others: Duration::ZERO },
     )
     .expect("opening the store");
     let account = core
@@ -701,6 +710,10 @@ struct GraphMailbox {
     messages: Vec<GraphMessage>,
     /// Every change asked for, in order.
     changes: Vec<String>,
+    /// What was given to it to send, with its Bcc line.
+    sent: Vec<String>,
+    /// Deleted for good: what the changes since then name as removed.
+    removed: Vec<String>,
 }
 
 struct GraphMessage {
@@ -711,6 +724,17 @@ struct GraphMessage {
     date: &'static str,
     read: bool,
     flagged: bool,
+    /// The app's markers on it.
+    markers: String,
+}
+
+impl GraphMessage {
+    fn message_id(&self) -> Option<&str> {
+        self.raw.lines().find_map(|l| l.strip_prefix("Message-ID: "))
+    }
+    fn properties(&self) -> serde_json::Value {
+        serde_json::json!([{ "id": mail_core::graph::MARKERS, "value": self.markers }])
+    }
 }
 
 impl GraphMailbox {
@@ -721,6 +745,7 @@ impl GraphMailbox {
         if host != "graph.microsoft.com" {
             return (200, json!({ "access_token": "a", "expires_in": 3600 }).to_string().into_bytes());
         }
+        let given = body;
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         if path == "/v1.0/$batch" {
             let responses: Vec<Value> = body["requests"]
@@ -746,9 +771,50 @@ impl GraphMailbox {
             ("GET", ["mailFolders"]) if path.contains("$filter") => ok(json!({ "value": [] })),
             ("GET", ["mailFolders"]) => ok(json!({ "value": Self::FOLDERS.map(|f| folder(self, f)) })),
             ("GET", ["mailFolders", f]) if Self::FOLDERS.contains(f) => ok(folder(self, f)),
+            // By Message-ID, with its markers.
+            ("GET", ["mailFolders", f, "messages"]) if path.contains("internetMessageId%20eq") => {
+                let of: Vec<Value> = self
+                    .messages
+                    .iter()
+                    .filter(|m| m.folder == *f && m.message_id().is_some_and(|id| path.contains(id.trim_matches(['<', '>']).split('@').next().unwrap())))
+                    .map(|m| json!({ "id": m.id, "singleValueExtendedProperties": m.properties(), "createdDateTime": m.date, "lastModifiedDateTime": m.date }))
+                    .collect();
+                ok(json!({ "value": of }))
+            }
+            ("GET", ["messages"]) if path.contains("singleValueExtendedProperties") && !path.contains("internetMessageId%20eq") => {
+                ok(json!({ "value": self.messages.iter().filter(|m| !m.markers.is_empty()).map(|m| json!({ "internetMessageId": m.message_id(), "singleValueExtendedProperties": m.properties() })).collect::<Vec<_>>() }))
+            }
+            ("GET", ["messages", id]) => self.messages.iter().find(|m| m.id == *id).map_or(gone, |m| {
+                let to = |name: &str| -> Vec<Value> {
+                    m.raw.lines().filter_map(|l| l.strip_prefix(name)).flat_map(|l| l.split(',')).map(|a| json!({ "emailAddress": { "address": a.rsplit('<').next().unwrap().trim_matches(['>', ' ']) } })).collect()
+                };
+                ok(json!({ "id": id, "singleValueExtendedProperties": m.properties(), "toRecipients": to("To: "), "ccRecipients": [], "bccRecipients": to("Bcc: ") }))
+            }),
+            ("PATCH", ["messages", id]) => {
+                let Some(m) = self.messages.iter_mut().find(|m| m.id == *id) else { return gone };
+                if let Some(v) = body["singleValueExtendedProperties"][0]["value"].as_str() {
+                    m.markers = v.to_string();
+                }
+                ok(json!({ "id": id }))
+            }
+            ("POST", ["mailFolders", "drafts", "messages"]) | ("POST", ["sendMail"]) => {
+                use base64::Engine;
+                let raw = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(given).unwrap()).unwrap();
+                let subject = raw.lines().find_map(|l| l.strip_prefix("Subject: ")).unwrap_or_default().to_string();
+                let sends = parts == ["sendMail"];
+                let id = format!("new{}", self.changes.len());
+                self.changes.push(format!("{} {subject}", if sends { "send" } else { "draft" }));
+                let kept = if sends { raw.lines().filter(|l| !l.starts_with("Bcc: ")).map(|l| format!("{l}\r\n")).collect() } else { raw.clone() };
+                if sends {
+                    self.sent.push(raw);
+                }
+                let folder = if sends { "sentitems" } else { "drafts" }.to_string();
+                self.messages.push(GraphMessage { id: id.clone(), folder, subject, raw: kept, date: "2026-01-09T10:00:00Z", read: true, flagged: false, markers: String::new() });
+                (if sends { 202 } else { 201 }, if sends { Vec::new() } else { json!({ "id": id }).to_string().into_bytes() })
+            }
             // (Every message each time: the delta's own changes have their tests in `graph_mail`.)
             ("GET", ["mailFolders", f, "messages", ..]) => {
-                let of: Vec<Value> = self
+                let mut of: Vec<Value> = self
                     .messages
                     .iter()
                     .filter(|m| m.folder == *f)
@@ -761,6 +827,9 @@ impl GraphMailbox {
                         })
                     })
                     .collect();
+                if path.contains("deltatoken") {
+                    of.extend(self.removed.iter().map(|id| json!({ "id": id, "@removed": { "reason": "deleted" } })));
+                }
                 ok(json!({ "value": of, "@odata.deltaLink": format!("https://graph.microsoft.com/v1.0/me/mailFolders/{f}/messages/delta?$deltatoken=1") }))
             }
             ("GET", ["messages", id, "$value"]) => self.messages.iter().find(|m| m.id == *id).map_or(gone, |m| (200, m.raw.clone().into_bytes())),
@@ -773,8 +842,13 @@ impl GraphMailbox {
                 (201, json!({ "id": id }).to_string().into_bytes())
             }
             ("POST", ["messages", id, "permanentDelete"]) => {
-                self.changes.push(format!("delete {id}"));
+                let before = self.messages.len();
                 self.messages.retain(|m| m.id != *id);
+                if self.messages.len() == before {
+                    return gone;
+                }
+                self.changes.push(format!("delete {id}"));
+                self.removed.push(id.to_string());
                 (204, Vec::new())
             }
             _ => gone,
@@ -799,6 +873,7 @@ async fn mail_goes_out_of_a_microsoft_graph_account_whole_then_leaves_it() {
         date,
         read,
         flagged,
+        markers: String::new(),
     };
     mailbox.lock().unwrap().messages = vec![
         message("m1", "inbox", "Keep me", 3, "2026-01-04T10:00:00Z", true, true),
@@ -878,6 +953,71 @@ async fn mail_goes_out_of_a_microsoft_graph_account_whole_then_leaves_it() {
     }
     until("put back", 10, || a.subjects(FolderRole::Inbox) == ["Refused", "Copy me"]).await;
     assert_eq!(changes().len(), 3, "nothing more taken out: {:?}", changes());
+}
+
+/// A message to be sent later (#26) from a mailbox reached through Microsoft Graph: it waits in
+/// Drafts there, marked as snoozed mail is, and of two computers one sends it, once, to everyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_later_through_microsoft_graph_goes_out_once() {
+    // (`stand_in` answers for every account in the process.)
+    if !in_own_process("a_message_sent_later_through_microsoft_graph_goes_out_once").await {
+        return;
+    }
+    log();
+    let user = "john.doe@example.com";
+    let mailbox: Arc<std::sync::Mutex<GraphMailbox>> = Arc::default();
+    let at = mailbox.clone();
+    mail_core::oauth::stand_in(Box::new(move |host, method, path, body| at.lock().unwrap().answer(host, method, path, body)));
+    let mut computers = Vec::new();
+    for name in ["a", "b"] {
+        let dir = std::env::temp_dir().join(format!("mail-server-test-graph-later-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let secrets = Secrets::Memory(std::sync::Mutex::new([(user.to_string(), "refresh".to_string())].into()));
+        let options = SyncOptions {
+            body_workers: 1,
+            download_bodies: false,
+            refresh_interval: Duration::from_secs(600),
+            later_wait: Duration::ZERO,
+            later_settle: Duration::from_millis(500),
+            later_others: Duration::ZERO,
+            ..Default::default()
+        };
+        let core = Arc::new(Core::with_strategy(&dir, secrets, Arc::new(mail_core::sync::chunked::ChunkedNewestFirst::new(40)), options).expect("opening the store"));
+        let account = core.store.insert_account(user, "John Doe", Provider::Outlook, "outlook.office365.com", 993).unwrap();
+        core.store.set_account_auth(account.id, AuthKind::Microsoft).unwrap();
+        core.store.set_account_graph(account.id, true).unwrap();
+        core.store.set_mail_graph(account.id, true).unwrap();
+        core.start().unwrap();
+        let c = App { core, account, dir };
+        folders_listed(&c).await;
+        computers.push(c);
+    }
+    let [a, b] = &computers[..] else { unreachable!() };
+    let minute = 60_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 / minute * minute;
+    let tomorrow = now + 24 * 60 * minute;
+    let req = SendRequest { send_at: Some(tomorrow), bcc: vec![Addr { name: None, addr: "boss@example.test".into() }], ..draft_request(a, "Lunch") };
+    a.core.send_message(req).await.unwrap();
+    synced("the other computer seeing it", b, || sends_at(b, "Lunch") == Some(tomorrow / 1000)).await;
+    synced("the server's copy taking over", a, || sends_at(a, "Lunch") == Some(tomorrow / 1000) && a.messages(FolderRole::Drafts).iter().all(|m| !a.core.store.is_local_copy(m.id).unwrap())).await;
+    assert!(mailbox.lock().unwrap().sent.is_empty());
+
+    // Its time comes, with both open.
+    mailbox.lock().unwrap().messages[0].markers = mail_core::tags::send_keyword(now / 1000 - 60);
+    let end = Instant::now() + Duration::from_secs(40);
+    while mailbox.lock().unwrap().sent.is_empty() {
+        assert!(Instant::now() < end, "never sent: {:?}", mailbox.lock().unwrap().changes);
+        tokio::join!(a.core.check_now(), b.core.check_now());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for c in [a, b] {
+        synced("in Sent and out of Drafts", c, || c.messages(FolderRole::Drafts).is_empty() && c.messages(FolderRole::Sent).iter().filter(|m| !m.sending).count() == 1).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let m = mailbox.lock().unwrap();
+    assert_eq!(m.sent.len(), 1, "once: {:?}", m.changes);
+    assert!(m.sent[0].contains("Bcc: boss@example.test") && m.sent[0].contains("jane@example.test") && !m.sent[0].contains("later."), "to everyone: {}", m.sent[0]);
+    assert_eq!(m.changes.len(), 3, "added, taken off, sent: {:?}", m.changes);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1174,6 +1314,35 @@ async fn snoozed_mail_stays_put_and_comes_back_unread() {
 }
 
 /// Mailpit's messages, by subject (its HTTP API, without an HTTP client crate).
+/// A connection is compressed where the server offers it, and everything still works over it: a
+/// large message sent and read back whole, a folder watched (IDLE) and stopped.
+#[tokio::test]
+async fn a_compressed_connection_carries_mail_whole() {
+    let Some(s) = servers() else { return };
+    let user = new_user("compress");
+    let mut c = other_client(&s, &user).await;
+    assert!(c.caps.compress, "Dovecot offers COMPRESS=DEFLATE");
+    assert!(format!("{:?}", c.session).contains("Deflate"), "the connection is compressed");
+    // Text that compresses well, then some that doesn't, past every buffer on the way.
+    let mut n = 1u64;
+    let noise: String = (0..30_000)
+        .map(|_| {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            format!("{n:016x}\r\n")
+        })
+        .collect();
+    let body = format!("{}{noise}", "The same line again and again.\r\n".repeat(20_000));
+    let raw = format!("From: Jane Doe <jane@example.test>\r\nTo: {user}\r\nSubject: Large\r\nDate: 9 Nov 2026 10:00:00 +0000\r\nMessage-ID: <large@example.test>\r\n\r\n{body}");
+    append(&mut c, "INBOX", &raw, None).await;
+    c.session.select("INBOX").await.expect("SELECT");
+    let got: Vec<_> = c.session.fetch("1", "BODY.PEEK[]").await.expect("FETCH").try_collect().await.expect("the message");
+    assert!(got[0].body().expect("a body") == raw.as_bytes(), "as it was sent");
+    let mut idle = c.session.idle();
+    idle.init().await.expect("IDLE");
+    let mut session = idle.done().await.expect("DONE");
+    session.noop().await.expect("NOOP after IDLE");
+}
+
 #[tokio::test]
 async fn an_account_exports_to_mbox_files_whole() {
     let Some(s) = servers() else { return };
@@ -1230,9 +1399,6 @@ async fn mailpit_subjects(base: &str) -> Vec<String> {
     v["messages"].as_array().into_iter().flatten().filter_map(|m| m["Subject"].as_str().map(str::to_string)).collect()
 }
 
-// TODO: hangs before anything is logged (not even the core's debug lines), with nothing reaching
-// Mailpit; to be investigated. Run it alone with `-- --ignored`.
-#[ignore = "hangs; under investigation"]
 #[tokio::test(flavor = "multi_thread")]
 async fn sent_mail_goes_out_and_into_sent_once() {
     let Some(s) = servers() else { return };
@@ -1245,6 +1411,7 @@ async fn sent_mail_goes_out_and_into_sent_once() {
 
     a.core
         .send_message(SendRequest {
+            send_at: None,
             account_id: a.account.id,
             to: vec![Addr { name: Some("Jane Doe".into()), addr: "jane@example.test".into() }],
             cc: vec![],
@@ -1330,6 +1497,157 @@ fn only_draft(a: &App) -> MessageSummary {
     let rows = a.messages(FolderRole::Drafts);
     assert_eq!(rows.len(), 1, "one draft here: {rows:?}");
     rows.into_iter().next().unwrap()
+}
+
+/// The app on one of several computers of the user, its folders listed, sending through Mailpit.
+async fn computer(s: &Servers, user: &str, name: &str) -> App {
+    let a = app_on(s, user, name, true, Duration::from_secs(600)).await;
+    folders_listed(&a).await;
+    a.core.set_smtp_server(a.account.id, Some((&s.smtp.0, s.smtp.1))).unwrap();
+    a
+}
+
+/// How many messages with this subject went out.
+async fn went_out(s: &Servers, subject: &str) -> usize {
+    mailpit_subjects(&s.mailpit).await.iter().filter(|x| *x == subject).count()
+}
+
+/// The time of the message `subject` in Drafts here: None, it isn't to be sent later.
+fn sends_at(a: &App, subject: &str) -> Option<i64> {
+    a.messages(FolderRole::Drafts).into_iter().find(|m| m.subject == subject).and_then(|m| m.send_at)
+}
+
+/// Waits for `ok`, having the app look at the server (its periodic look is far off here).
+async fn synced(what: &str, a: &App, mut ok: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(40);
+    while !ok() {
+        assert!(Instant::now() < end, "timed out waiting for: {what}; Drafts: {:?}", a.messages(FolderRole::Drafts));
+        a.core.check_now().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// A message to be sent later (#26) waits in the server's Drafts, where every computer sees it and
+/// can change it. When its time comes with two of them open, one sends it, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_later_goes_out_once_with_two_computers_open() {
+    let Some(s) = servers() else { return };
+    let user = new_user("later");
+    let mut other = other_client(&s, &user).await;
+    let (a, b) = (computer(&s, &user, "-a").await, computer(&s, &user, "-b").await);
+    let subject = format!("Lunch {}", user.split('@').next().unwrap());
+    let minute = 60_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 / minute * minute;
+    let (tomorrow, sunday) = (now + 24 * 60 * minute, now + 72 * 60 * minute);
+    let req = SendRequest { send_at: Some(tomorrow), bcc: vec![Addr { name: None, addr: "boss@example.test".into() }], ..draft_request(&a, &subject) };
+    a.core.send_message(req).await.unwrap();
+    assert_eq!(sends_at(&a, &subject), Some(tomorrow / 1000), "at once");
+
+    // On the server, with its time and everyone it goes to; and so on the other computer.
+    count("on the server", &mut other, "Drafts", &subject, 1).await;
+    let uid = on_server(&mut other, "Drafts", &subject).await[0];
+    let flags = flags_on_server(&mut other, "Drafts", uid).await.join(" ");
+    assert!(flags.contains("$send-") && flags.contains("Draft") && flags.contains("Seen"), "{flags}");
+    let raw = String::from_utf8(other.fetch_bodies(&[uid]).await.unwrap().remove(0).1).unwrap();
+    assert!(raw.contains("Bcc: boss@example.test") && raw.contains("notes.txt"));
+    synced("the other computer seeing it", &b, || sends_at(&b, &subject) == Some(tomorrow / 1000)).await;
+    synced("the server's copy taking over", &a, || sends_at(&a, &subject) == Some(tomorrow / 1000) && a.messages(FolderRole::Drafts).len() == 1).await;
+    assert_eq!(a.folder(FolderRole::Drafts).scheduled, 1);
+
+    // Another time, from the other computer: here too.
+    let on_b = b.messages(FolderRole::Drafts)[0].id;
+    b.core.reschedule_send(on_b, Some(sunday)).await.unwrap();
+    assert_eq!(sends_at(&b, &subject), Some(sunday / 1000));
+    let marks = flags_on_server(&mut other, "Drafts", uid).await.into_iter().filter(|f| f.contains("$send")).count();
+    assert_eq!(marks, 1, "the old time and the claim are gone");
+    synced("the new time", &a, || sends_at(&a, &subject) == Some(sunday / 1000)).await;
+    assert_eq!(went_out(&s, &subject).await, 0);
+
+    // Its time comes, with both open: both go for it.
+    for change in [format!("+FLAGS ({})", mail_core::tags::send_keyword(now / 1000 - 60)), format!("-FLAGS ({})", mail_core::tags::send_keyword(sunday / 1000))] {
+        other.session.uid_store(uid.to_string(), change).await.unwrap().try_collect::<Vec<_>>().await.unwrap();
+    }
+    let end = Instant::now() + Duration::from_secs(50);
+    while went_out(&s, &subject).await == 0 {
+        assert!(Instant::now() < end, "never sent; Drafts there: {:?}", flags_on_server(&mut other, "Drafts", uid).await);
+        tokio::join!(a.core.check_now(), b.core.check_now());
+    }
+    count("off the server's Drafts", &mut other, "Drafts", &subject, 0).await;
+    count("in Sent on the server", &mut other, "Sent", &subject, 1).await;
+    let raw = {
+        let uid = on_server(&mut other, "Sent", &subject).await[0];
+        String::from_utf8(other.fetch_bodies(&[uid]).await.unwrap().remove(0).1).unwrap()
+    };
+    assert!(!raw.contains("boss@example.test") && !raw.contains("later.") && raw.contains("notes.txt"), "as anyone gets it: {raw}");
+    for c in [&a, &b] {
+        synced("in Sent and out of Drafts", c, || {
+            c.messages(FolderRole::Drafts).is_empty() && c.messages(FolderRole::Sent).iter().filter(|m| m.subject == subject && !m.sending).count() == 1
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(went_out(&s, &subject).await, 1, "once");
+}
+
+/// What's done to it on one computer holds on the other: edited, it's a plain draft that nobody
+/// sends; sent now or deleted, it's gone from both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_later_is_edited_sent_now_or_deleted_from_any_computer() {
+    let Some(s) = servers() else { return };
+    let user = new_user("laterany");
+    let mut other = other_client(&s, &user).await;
+    let (a, b) = (computer(&s, &user, "-a").await, computer(&s, &user, "-b").await);
+    let of = user.split('@').next().unwrap().to_string();
+    let [edited, now, deleted] = ["Edited", "Now", "Deleted"].map(|w| format!("{w} {of}"));
+    let tomorrow = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 / 60_000 + 24 * 60) * 60_000;
+    for subject in [&edited, &now, &deleted] {
+        a.core.send_message(SendRequest { send_at: Some(tomorrow), ..draft_request(&a, subject) }).await.unwrap();
+        count("on the server", &mut other, "Drafts", subject, 1).await;
+    }
+    synced("all three", &b, || b.messages(FolderRole::Drafts).iter().filter(|m| m.send_at.is_some()).count() == 3).await;
+    synced("the server's copies here", &a, || !a.messages(FolderRole::Drafts).iter().any(|m| a.core.store.is_local_copy(m.id).unwrap())).await;
+    let id = |c: &App, subject: &str| c.messages(FolderRole::Drafts).into_iter().find(|m| m.subject == subject).unwrap().id;
+
+    // Edited on the other one: it has no more than the message; here, what the composer had.
+    let back = b.core.edit_scheduled(id(&b, &edited)).await.unwrap();
+    assert!(back.in_drafts && back.draft.is_none());
+    assert_eq!(sends_at(&b, &edited), None);
+    synced("not to be sent any more", &a, || a.messages(FolderRole::Drafts).iter().any(|m| m.subject == edited && m.send_at.is_none())).await;
+    assert!(a.core.edit_scheduled(id(&a, &edited)).await.is_err());
+    // One the other has just taken back, before it's known here.
+    b.core.edit_scheduled(id(&b, &deleted)).await.unwrap();
+    let e = a.core.reschedule_send(id(&a, &deleted), None).await.unwrap_err().to_string();
+    assert!(e.contains("isn't waiting any more"), "{e}");
+
+    // Sent now, from the computer it wasn't written on.
+    assert!(b.core.reschedule_send(id(&b, &now), None).await.unwrap().is_some());
+    let end = Instant::now() + Duration::from_secs(20);
+    while went_out(&s, &now).await == 0 {
+        assert!(Instant::now() < end, "never sent");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    count("off the server's Drafts", &mut other, "Drafts", &now, 0).await;
+    assert!(a.core.reschedule_send(id(&a, &now), None).await.is_err(), "not from here too");
+    synced("gone here", &a, || !a.subjects(FolderRole::Drafts).contains(&now)).await;
+
+    // Deleted: in Trash, without its time.
+    let gone = format!("Deleted later {of}");
+    a.core.send_message(SendRequest { send_at: Some(tomorrow), ..draft_request(&a, &gone) }).await.unwrap();
+    synced("on both", &b, || sends_at(&b, &gone).is_some()).await;
+    let drafts = b.folder(FolderRole::Drafts).id;
+    b.core.apply_action(Action::Trash, &[id(&b, &gone)], drafts).unwrap();
+    count("in Trash", &mut other, "Trash", &gone, 1).await;
+    let uid = on_server(&mut other, "Trash", &gone).await[0];
+    assert!(!flags_on_server(&mut other, "Trash", uid).await.join(" ").contains("$send"));
+    // Deleted right after it was scheduled, on its way to the server or not.
+    let quick = format!("Deleted at once {of}");
+    a.core.send_message(SendRequest { send_at: Some(tomorrow), ..draft_request(&a, &quick) }).await.unwrap();
+    a.core.apply_action(Action::Trash, &[id(&a, &quick)], a.folder(FolderRole::Drafts).id).unwrap();
+    assert!(!a.subjects(FolderRole::Drafts).contains(&quick));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    count("off the server too", &mut other, "Drafts", &quick, 0).await;
+    let out = mailpit_subjects(&s.mailpit).await;
+    assert_eq!(out.iter().filter(|x| x.contains(&of)).collect::<Vec<_>>(), [&now], "only the one sent now went out");
 }
 
 /// A draft written here is saved in the server's Drafts (#24) with its attachments, one copy
@@ -1433,6 +1751,7 @@ async fn a_server_draft_opened_here_and_changed_goes_to_trash() {
     until("the draft here", 30, || a.subjects(FolderRole::Drafts).iter().any(|s| s == "Written on the phone")).await;
     let old = a.messages(FolderRole::Drafts).into_iter().find(|m| m.subject == "Written on the phone").unwrap().id;
     let req = |listed: bool| SendRequest {
+        send_at: None,
         account_id: a.account.id,
         to: vec![Addr { name: Some("Jane Doe".into()), addr: "jane@example.test".into() }],
         cc: vec![],
@@ -1496,6 +1815,7 @@ async fn deleting_a_draft_that_replaced_a_server_draft_leaves_that_in_trash() {
     until("the draft here", 30, || a.subjects(FolderRole::Drafts).iter().any(|s| s == "Written on the phone")).await;
     let old = a.messages(FolderRole::Drafts).into_iter().find(|m| m.subject == "Written on the phone").unwrap().id;
     let req = SendRequest {
+        send_at: None,
         account_id: a.account.id,
         to: vec![Addr { name: Some("Jane Doe".into()), addr: "jane@example.test".into() }],
         cc: vec![],
@@ -1753,6 +2073,10 @@ impl DroppingRelay {
                         pending.extend_from_slice(&buf[..n]);
                         while let Some(end) = pending.windows(2).position(|w| w == b"\r\n") {
                             let mut line: Vec<u8> = pending.drain(..end + 2).collect();
+                            // Compressed, there'd be no lines to read here: not offered.
+                            if let Some(at) = line.windows(17).position(|w| w == b" COMPRESS=DEFLATE") {
+                                line.drain(at..at + 17);
+                            }
                             if let Some((from, to)) = rewriting.lock().unwrap().as_ref() {
                                 if let Some(i) = line.windows(from.len()).position(|w| w == from.as_slice()) {
                                     line.splice(i..i + from.len(), to.iter().copied());
