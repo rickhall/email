@@ -219,6 +219,8 @@ CREATE INDEX IF NOT EXISTS messages_omitted ON messages(account_id) WHERE omitte
 -- the messages marked as a chat (#131, `tags::CHAT_KEYWORD`), for Chats (`list_chats`): without
 -- it, each read of the chats looked through every message
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(thread_id) WHERE keywords LIKE '% $chat %';
+-- The snoozed ones, looked for every half minute (`snoozed_due`) among all an account's messages.
+CREATE INDEX IF NOT EXISTS messages_snoozed ON messages(account_id) WHERE keywords LIKE '%$snooze-%';
 
 -- Message-IDs each message refers to (In-Reply-To + References), for threading.
 CREATE TABLE IF NOT EXISTS msgrefs (
@@ -1491,6 +1493,16 @@ fn chat_names(db: &Connection, thread_id: Option<i64>) -> Result<std::collection
 /// A message `{m}` is somewhere outside Trash and Spam.
 const LIVE: &str = "EXISTS (SELECT 1 FROM entries le JOIN folders lf ON lf.id = le.folder_id
                     WHERE le.message_id = {m}.id AND coalesce(lf.role, '') NOT IN ('trash', 'junk'))";
+
+/// The snoozed messages of account ?1, each with a folder it's in: from their index
+/// (`messages_snoozed`), whose condition this one must repeat word for word.
+const SNOOZED: &str = "SELECT m.id, m.keywords,
+            (SELECT e.folder_id FROM entries e JOIN folders f ON f.id = e.folder_id
+             WHERE e.message_id = m.id AND (e.uid IS NOT NULL OR e.remote_id IS NOT NULL)
+               AND coalesce(f.role, '') NOT IN ('trash', 'junk')
+             ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'all' THEN 1 ELSE 2 END LIMIT 1)
+     FROM messages m
+     WHERE m.account_id=?1 AND m.keywords LIKE '%$snooze-%'";
 
 /// Not a draft (`{m}` the messages alias): not one written here, not flagged \Draft (8,
 /// `flags::DRAFT`), not in Drafts. A chat's order, its newest message and its mark leave drafts out: a reply being
@@ -7709,15 +7721,7 @@ impl Store {
     /// Spam (deleted, it isn't wanted back).
     pub fn snoozed_due(&self, account_id: i64, now: i64) -> Result<Vec<(i64, i64)>> {
         let db = self.rdb();
-        let mut stmt = db.prepare_cached(
-            "SELECT m.id, m.keywords,
-                    (SELECT e.folder_id FROM entries e JOIN folders f ON f.id = e.folder_id
-                     WHERE e.message_id = m.id AND (e.uid IS NOT NULL OR e.remote_id IS NOT NULL)
-                       AND coalesce(f.role, '') NOT IN ('trash', 'junk')
-                     ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'all' THEN 1 ELSE 2 END LIMIT 1)
-             FROM messages m
-             WHERE m.account_id=?1 AND m.keywords LIKE '%$snooze-%'",
-        )?;
+        let mut stmt = db.prepare_cached(SNOOZED)?;
         let rows = stmt.query_map([account_id], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?))
         })?;
@@ -8752,6 +8756,23 @@ mod tests {
         assert_eq!((all.total, all.threads.len()), (2, 2));
         let first = store.list_chats(None, &[], 0, 1).unwrap();
         assert_eq!((first.total, first.threads.len()), (2, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Looked for every half minute: from their index, not by reading every message (the index's
+    /// condition is the one asked, written the same way).
+    #[test]
+    fn snoozed_mail_is_found_by_its_index() {
+        let dir = std::env::temp_dir().join(format!("mail-core-snoozed-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let plan: Vec<String> = {
+            let db = store.rdb();
+            let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {SNOOZED}")).unwrap();
+            stmt.query_map([1], |r| r.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert!(plan.iter().any(|p| p.contains("messages_snoozed")), "{plan:?}");
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
