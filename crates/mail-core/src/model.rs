@@ -536,7 +536,7 @@ pub struct UnsubscribeOffer {
     pub method: UnsubscribeMethod,
     /// Its https: address (one-click's, or the page to open), if it has one.
     pub https: Option<String>,
-    /// The address its mailto: goes to, if it has one.
+    /// The addresses its mailto: goes to (each of them, ", " between), if it has one.
     pub mailto: Option<String>,
     /// Its List-Id ("news.example.com"), which the list is known by; else its sender's address.
     pub list_id: Option<String>,

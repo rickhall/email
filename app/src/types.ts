@@ -288,7 +288,7 @@ export interface UnsubscribeOffer {
   method: UnsubscribeMethod;
   /** its https: address (one-click's, or the page to open) */
   https: string | null;
-  /** the address its mailto: writes to */
+  /** the addresses its mailto: writes to, all of them */
   mailto: string | null;
   /** its List-Id, which the list is known by (else the sender's address) */
   listId: string | null;

@@ -3981,7 +3981,7 @@ impl Core {
         let offer = UnsubscribeOffer {
             method,
             https: h.https.clone(),
-            mailto: h.mailto.as_deref().and_then(unsubscribe::parse_mailto).and_then(|m| m.to.into_iter().next()),
+            mailto: h.mailto.as_deref().and_then(unsubscribe::parse_mailto).map(|m| m.to.join(", ")),
             list_id: h.list_id.clone(),
             unsubscribed: self.store.unsubscribed_at(account_id, &key)?,
         };
@@ -4980,6 +4980,27 @@ mod settings_offer_tests {
 
     /// Only the user's own message offers its settings: in Sent, or from their address as a
     /// server that checks confirms. Imported, an account waits for its sign-in.
+    /// The confirmation says where the message goes, so the offer has each address it's sent to.
+    #[test]
+    fn an_unsubscribe_offer_names_every_address() {
+        let dir = std::env::temp_dir().join(format!("mail-core-unsub-to-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir, Secrets::memory()).unwrap();
+        let acct = core.store.insert_account("john.doe@example.com", "John", Provider::Imap, "h", 993).unwrap();
+        let inbox = store::ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true };
+        core.store.sync_folder_list(acct.id, &[inbox]).unwrap();
+        let f = core.store.folders(acct.id).unwrap()[0].id;
+        let rec = HeaderRecord { uid: 1, subject: "News".into(), from_addr: "news@example.org".into(), date: 1_800_000_000, ..Default::default() };
+        core.store.upsert_headers(acct.id, f, &[rec], &std::collections::HashMap::new()).unwrap();
+        let id = core.store.message_ids_for_uids(f, &[1]).unwrap()[0];
+        let raw = "From: news@example.org\r\nTo: john.doe@example.com\r\nSubject: News\r\n\
+            List-Unsubscribe: <mailto:leave@example.org?to=jane.doe@example.net&subject=leave>\r\n\r\nHello\r\n";
+        core.store.store_body(id, raw.as_bytes(), None, true, None).unwrap();
+        let offer = core.get_message(id).unwrap().unwrap().unsubscribe.unwrap();
+        assert_eq!(offer.mailto.as_deref(), Some("leave@example.org, jane.doe@example.net"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn settings_import_only_from_the_users_own_message() {
         let dir = std::env::temp_dir().join(format!("mail-core-settings-offer-{}", std::process::id()));

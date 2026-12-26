@@ -2027,7 +2027,7 @@ export function createMockBackend(): Backend {
     return {
       method,
       https: nl.https,
-      mailto: nl.mailto ? decodeURIComponent(nl.mailto.slice('mailto:'.length).split('?')[0]!) : null,
+      mailto: nl.mailto ? decodeURIComponent(nl.mailto.slice('mailto:'.length).split('?')[0]!).split(',').join(', ') : null,
       listId: nl.listId,
       unsubscribed: unsubscribedLists.get(`${accountId}:${listKey(m)}`) ?? null,
     };
