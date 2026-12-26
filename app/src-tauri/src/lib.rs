@@ -677,10 +677,10 @@ fn open_link(app: &tauri::AppHandle, from: &str, url: &str) {
     }
 }
 
+/// A sign-in page, opened as a link is, from the window in use: it was just asked for there.
 fn open_sign_in(app: &tauri::AppHandle, url: &str) {
-    if let Err(e) = app.opener().open_url(url, None::<&str>) {
-        tracing::warn!("opening the sign-in page: {e}");
-    }
+    let from = app.webview_windows().into_iter().find(|(_, w)| w.is_focused().unwrap_or(false)).map(|(label, _)| label);
+    open_link(app, from.as_deref().unwrap_or("main"), url);
 }
 
 #[tauri::command]
