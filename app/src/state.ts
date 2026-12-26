@@ -745,11 +745,16 @@ export const editedThread = (id: number): boolean => [...edited.values()].includ
 
 /** What was selected last (the folder's, not a search's), kept once nothing is. */
 let lastSelected: { folderId: number | null; id: number; latest: number | null } | null = null;
+/** The message asked for in its place, until something else is selected: it can be replaced again
+ *  before it's open (the composer closed at once). */
+let following: number | null = null;
 createRoot(() =>
   createEffect(() => {
     const t = threaded() ? selectedThread() : null;
     const id = threaded() ? t?.id : selectedMessageId();
-    if (id != null && !searchActive()) lastSelected = { folderId: untrack(selectedFolderId), id, latest: t?.latestMessageId ?? null };
+    if (id == null || searchActive()) return;
+    if (id !== lastSelected?.id) following = null;
+    lastSelected = { folderId: untrack(selectedFolderId), id, latest: t?.latestMessageId ?? null };
   }),
 );
 
@@ -761,8 +766,10 @@ function followReplaced(e: { from: number; to: number; folderId: number; threadI
   const was = lastSelected;
   const now = threaded() ? selectedThreadId() : selectedMessageId();
   if (!was || was.folderId !== e.folderId || (now != null && now !== was.id)) return;
-  const mine = threaded() ? was.id === thread || was.latest === e.from : was.id === e.from;
-  if (mine) setRevealRequest({ folderId: e.folderId, id: e.to });
+  const mine = following === e.from || (threaded() ? was.id === thread || was.latest === e.from : was.id === e.from);
+  if (!mine) return;
+  following = e.to;
+  setRevealRequest({ folderId: e.folderId, id: e.to });
 }
 
 function checkSelectedMessage(changed: number[]) {

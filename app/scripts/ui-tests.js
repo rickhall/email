@@ -10873,6 +10873,28 @@ describe('a message that failed to send', () => {
     }
   });
 
+  for (const threaded of [false, true])
+    test(`Send later: Edit closed again at once, before it is taken back, the message stays selected and open (${threaded ? 'conversations' : 'messages'})`, async () => {
+      const { page, errors, close, w } = await openWaiting(900, threaded);
+      try {
+        const when = await page.locator('.scheduled-when').innerText();
+        const closed = w.waitForEvent('close');
+        await w.locator('.cmp-unscheduled .spinner').waitFor();
+        await w.keyboard.press('Escape');
+        await closed;
+        const selected = page.locator('.folder-layer .row.selected', { hasText: 'Lunch on Friday' });
+        await selected.locator('.send-state', { hasText: 'Sends' }).waitFor();
+        await page.locator('.scheduled-banner').getByRole('button', { name: 'Edit' }).waitFor();
+        // (Still, once every check of what's selected has run.)
+        await page.waitForTimeout(1300);
+        assert.equal(await selected.count(), 1);
+        assert.equal(await page.locator('.scheduled-when').innerText(), when);
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    });
+
   test('Send later: when the server can\'t be reached, Edit says it is still scheduled, and Try again goes on', async () => {
     const { page, errors, close, row, w } = await openWaiting(300);
     try {
