@@ -1314,6 +1314,35 @@ async fn snoozed_mail_stays_put_and_comes_back_unread() {
 }
 
 /// Mailpit's messages, by subject (its HTTP API, without an HTTP client crate).
+/// A connection is compressed where the server offers it, and everything still works over it: a
+/// large message sent and read back whole, a folder watched (IDLE) and stopped.
+#[tokio::test]
+async fn a_compressed_connection_carries_mail_whole() {
+    let Some(s) = servers() else { return };
+    let user = new_user("compress");
+    let mut c = other_client(&s, &user).await;
+    assert!(c.caps.compress, "Dovecot offers COMPRESS=DEFLATE");
+    assert!(format!("{:?}", c.session).contains("Deflate"), "the connection is compressed");
+    // Text that compresses well, then some that doesn't, past every buffer on the way.
+    let mut n = 1u64;
+    let noise: String = (0..30_000)
+        .map(|_| {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            format!("{n:016x}\r\n")
+        })
+        .collect();
+    let body = format!("{}{noise}", "The same line again and again.\r\n".repeat(20_000));
+    let raw = format!("From: Jane Doe <jane@example.test>\r\nTo: {user}\r\nSubject: Large\r\nDate: 9 Nov 2026 10:00:00 +0000\r\nMessage-ID: <large@example.test>\r\n\r\n{body}");
+    append(&mut c, "INBOX", &raw, None).await;
+    c.session.select("INBOX").await.expect("SELECT");
+    let got: Vec<_> = c.session.fetch("1", "BODY.PEEK[]").await.expect("FETCH").try_collect().await.expect("the message");
+    assert!(got[0].body().expect("a body") == raw.as_bytes(), "as it was sent");
+    let mut idle = c.session.idle();
+    idle.init().await.expect("IDLE");
+    let mut session = idle.done().await.expect("DONE");
+    session.noop().await.expect("NOOP after IDLE");
+}
+
 #[tokio::test]
 async fn an_account_exports_to_mbox_files_whole() {
     let Some(s) = servers() else { return };
@@ -2044,6 +2073,10 @@ impl DroppingRelay {
                         pending.extend_from_slice(&buf[..n]);
                         while let Some(end) = pending.windows(2).position(|w| w == b"\r\n") {
                             let mut line: Vec<u8> = pending.drain(..end + 2).collect();
+                            // Compressed, there'd be no lines to read here: not offered.
+                            if let Some(at) = line.windows(17).position(|w| w == b" COMPRESS=DEFLATE") {
+                                line.drain(at..at + 17);
+                            }
                             if let Some((from, to)) = rewriting.lock().unwrap().as_ref() {
                                 if let Some(i) = line.windows(from.len()).position(|w| w == from.as_slice()) {
                                     line.splice(i..i + from.len(), to.iter().copied());
