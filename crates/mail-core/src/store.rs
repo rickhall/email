@@ -5291,6 +5291,11 @@ impl Store {
             .flatten())
     }
 
+    /// Whether a body is stored for the message.
+    pub fn has_body(&self, id: i64) -> Result<bool> {
+        Ok(self.read_bodies().prepare_cached("SELECT 1 FROM bodies WHERE message_id=?1")?.exists([id])?)
+    }
+
     pub fn body(&self, id: i64) -> Result<Option<Vec<u8>>> {
         let bodies = self.read_bodies();
         Ok(bodies

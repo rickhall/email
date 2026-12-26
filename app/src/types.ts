@@ -1002,7 +1002,7 @@ export interface CommandMap {
   delete_signature: { args: { id: number }; ret: void };
   set_signature_defaults: { args: { accountId: number; newId: number | null; replyId: number | null }; ret: void };
   list_groups: { args: { folderId: number; threaded: boolean; sort: ListSort; filter?: ListFilter; bounds: number[] }; ret: ListGroup[] };
-  get_message: { args: { id: number; allowRemote: boolean }; ret: MessageDetail | null };
+  get_message: { args: { id: number; allowRemote: boolean; ahead?: boolean }; ret: MessageDetail | null };
   search_index_of: {
     args: { accountId: number | null; folderId: number | null; query: string; fields: SearchField[] | null; filter?: ListFilter | null; sort?: ListSort; id: number };
     ret: number | null;

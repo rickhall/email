@@ -1334,6 +1334,65 @@ describe('reader', () => {
   });
 });
 
+describe('the messages beside the open one, read ahead', () => {
+  /** The rows with an unread one below them, first to last. */
+  const aboveUnread = (page) =>
+    page.locator('.folder-layer .row').evaluateAll((l) => l.flatMap((e, i) => (l[i + 1]?.classList.contains('unread') && !e.classList.contains('unread') ? [i] : [])));
+
+  for (const threaded of [false, true])
+    test(`the next one shows at once, and is marked read as any other (${threaded ? 'conversations' : 'messages'})`, async () => {
+      const { page, errors, close } = await open({ threaded });
+      try {
+        const rows = page.locator('.folder-layer .row');
+        // One whose next is unread and downloaded (some aren't: those are never read ahead).
+        let at = -1;
+        for (const i of await aboveUnread(page)) {
+          const before = await page.evaluate(() => window.__bodiesAhead());
+          await rows.nth(i).click();
+          await page.waitForTimeout(700);
+          const now = await page.evaluate(() => window.__bodiesAhead());
+          if (now.filter((x) => !before.includes(x)).length === 2) {
+            at = i;
+            break;
+          }
+        }
+        assert.ok(at >= 0, 'both beside it read ahead');
+        const text = (await rows.nth(at + 1).locator('.row-subject').textContent()).trim();
+        // From now on a body takes 3 s to read.
+        await page.evaluate(() => window.__bodyDelay(3000));
+        const read = await page.evaluate(() => window.__bodiesRead().length);
+        await page.keyboard.press('ArrowDown');
+        await page.locator('.folder-layer .row.selected', { hasText: text }).waitFor();
+        await page.locator('.reader-body iframe, .reader-body .plain, .cm-body iframe, .cm-body .plain').first().waitFor({ timeout: 1000 });
+        assert.equal(await page.evaluate(() => window.__bodiesRead().length), read, 'nothing was read as it opened');
+        await page.locator('.folder-layer .row.selected:not(.unread)', { hasText: text }).waitFor({ timeout: 1000 });
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    });
+
+  test('reading ahead marks nothing read, and downloads nothing', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      const rows = page.locator('.folder-layer .row');
+      const unread = () => page.locator('.folder-layer .row.unread .row-subject').allTextContents();
+      // (Not every message is downloaded: the first with a neighbor that is.)
+      const at = 4;
+      assert.ok((await aboveUnread(page)).includes(at));
+      const below = (await rows.nth(at + 1).locator('.row-subject').textContent()).trim();
+      await rows.nth(at).click();
+      await page.waitForFunction(() => window.__bodiesAhead().length >= 1);
+      await page.waitForTimeout(1500);
+      assert.ok((await unread()).some((s) => s.trim() === below), `"${below}" still unread`);
+      assert.equal(await page.evaluate(() => window.__bodiesRead().length), 1, 'only the open one was asked for as opened');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('a busy sync', () => {
   test('new mail shows while the Inbox keeps changing and reads are slow', async () => {
     const { page, errors, close } = await open({ threaded: false });

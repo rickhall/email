@@ -91,10 +91,14 @@ async fn list_groups(
 }
 
 /// `allow_remote` is enforced by the reader's iframe CSP; the core always returns the same
-/// sanitized HTML.
+/// sanitized HTML. `ahead`: not opened yet, so nothing is downloaded for it and no window waits
+/// (it isn't `timed`: what one does wait on goes first).
 #[tauri::command]
-async fn get_message(core: State<'_, Arc<Core>>, id: i64, allow_remote: Option<bool>) -> Res<Option<MessageDetail>> {
+async fn get_message(core: State<'_, Arc<Core>>, id: i64, allow_remote: Option<bool>, ahead: Option<bool>) -> Res<Option<MessageDetail>> {
     let _ = allow_remote;
+    if ahead.unwrap_or(false) {
+        return core.stored_message(id).map_err(err);
+    }
     timed("get_message", || core.get_message(id)).map_err(err)
 }
 

@@ -1164,6 +1164,8 @@ export function createMockBackend(): Backend {
   let chatArrival: ((subject: string, text: string) => number | null) | null = null;
   /** Tests: the messages whose body was asked for (`get_message`). */
   const bodiesRead = new Set<number>();
+  /** Those read before they're opened (`ahead`). */
+  const bodiesAhead = new Set<number>();
   /** The messages marked as a chat (the core's `$chat` keyword, not a tag): one per chat (#131).
    *  Kept as the server keeps them: across reloads. */
   const chatMarks = new Set<number>(JSON.parse(localStorage.getItem('mock.chatMarks') ?? '[]') as number[]);
@@ -2058,6 +2060,7 @@ export function createMockBackend(): Backend {
       __chatListReads: () => number;
       __countsChecked: () => void;
       __bodiesRead: () => number[];
+      __bodiesAhead: () => number[];
       __bodyDelay: (ms: number) => void;
       __replyDelay: (ms: number) => void;
       __askClose: (quit: boolean) => boolean;
@@ -2200,6 +2203,7 @@ export function createMockBackend(): Backend {
     // counts every time.
     w.__countsChecked = () => accounts.forEach((a) => emit('folders-changed', { accountId: a.id }));
     w.__bodiesRead = () => [...bodiesRead];
+    w.__bodiesAhead = () => [...bodiesAhead];
     w.__bodyDelay = (ms) => (bodyDelay = ms);
     w.__replyDelay = (ms) => (replyDelay = ms);
     w.__newInboxMail = () => {
@@ -3298,7 +3302,14 @@ export function createMockBackend(): Backend {
       else chatNames.delete(first.id);
       localStorage.setItem('mock.chatNames', JSON.stringify([...chatNames]));
     },
-    async get_message({ id, allowRemote }) {
+    async get_message({ id, allowRemote, ahead }) {
+      // (Read ahead: only what's downloaded, and nobody opened it.)
+      if (ahead) {
+        const m = byId.get(id);
+        if (!m || !downloaded.has(id)) return null;
+        bodiesAhead.add(id);
+        return buildDetail(m, allowRemote);
+      }
       bodiesRead.add(id);
       await sleep(bodyDelay);
       const m = byId.get(id);

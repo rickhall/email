@@ -2,6 +2,7 @@ import { type JSX, batch, on, createEffect, createMemo, createSelector, createSi
 import { createVirtualizer } from '@tanstack/solid-virtual';
 import { api, type Account, type Addr, type Folder, type ListSort, type MessageSummary, type SearchField, type ThreadSummary } from '../api';
 import { createPagedList } from '../lib/messageList';
+import { readAhead } from '../lib/body';
 import { senderPictures } from '../lib/senderIcons';
 import { Avatar } from './Avatar';
 import { fmtWake } from './Snooze';
@@ -810,6 +811,16 @@ export function MessageList(props: {
       pendingSelect = false;
       select(m);
     }
+  });
+
+  // The rows beside the open one, likely opened next (the older one first, which archiving or
+  // deleting opens too): read ahead, so they show at once.
+  createEffect(() => {
+    if (multiPicked() || search !== searchActive()) return;
+    const i = selIndex();
+    if (selectedId() == null || model.row(i)?.id !== selectedId()) return;
+    const near = [model.row(i + 1), model.row(i - 1)].filter((r) => !!r);
+    readAhead(near.map((r) => (threaded ? (r as ThreadSummary).latestMessageId : r.id)));
   });
 
   const isSelected = createSelector(selectedId);

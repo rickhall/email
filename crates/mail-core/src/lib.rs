@@ -3819,6 +3819,19 @@ impl Core {
 
     /// The rendered message, or `None` after queueing its download at top priority.
     pub fn get_message(&self, id: i64) -> Result<Option<MessageDetail>> {
+        let detail = self.stored_message(id)?;
+        if detail.is_none() && !self.store.has_body(id)? {
+            let account_id = self.store.message_account(id)?.ok_or_else(|| anyhow!("no such message"))?;
+            if let Some(s) = self.running.lock().unwrap().get(&account_id) {
+                s.request_body(id);
+            }
+        }
+        Ok(detail)
+    }
+
+    /// [`Self::get_message`], only if it's here already: None asks for no download. For reading
+    /// ahead what may be opened next.
+    pub fn stored_message(&self, id: i64) -> Result<Option<MessageDetail>> {
         match self.store.body(id)? {
             Some(raw) => {
                 let mut detail = mime::render(id, &raw, self.store.message_date(id)?);
@@ -3864,13 +3877,7 @@ impl Core {
                 }
                 Ok(detail)
             }
-            None => {
-                let account_id = self.store.message_account(id)?.ok_or_else(|| anyhow!("no such message"))?;
-                if let Some(s) = self.running.lock().unwrap().get(&account_id) {
-                    s.request_body(id);
-                }
-                Ok(None)
-            }
+            None => Ok(None),
         }
     }
 

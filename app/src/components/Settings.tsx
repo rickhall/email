@@ -1455,6 +1455,11 @@ function GeneralSection() {
 
 /** Senders (and "@domain"s) whose remote images always load ("Always load…" in the reader). */
 function RemoteSenders() {
+  /** The main window forgets what it read with the rule on (lib/body.ts). */
+  const removeRemoteSender = async (addr: string) => {
+    await api.setRemoteSender(addr, false);
+    broadcast('setting-changed', { name: 'remoteSenders' });
+  };
   const [list, { refetch }] = createResource(() => api.remoteSenders().catch(() => [] as string[]));
   return (
     <Field label={t('settings.general.remoteImages')} class="st-field-top st-divided">
@@ -1477,7 +1482,7 @@ function RemoteSenders() {
                       <span class="st-muted" title={t('settings.general.ruleOffTitle')}>{t('settings.general.ruleOff')}</span>
                     </Show>
                   </span>
-                  <button class="link-btn" aria-label={t('settings.general.stopLoading', { address: addr })} onClick={() => void api.setRemoteSender(addr, false).then(refetch)}>
+                  <button class="link-btn" aria-label={t('settings.general.stopLoading', { address: addr })} onClick={() => void removeRemoteSender(addr).then(refetch)}>
                     {t('settings.remove')}
                   </button>
                 </li>

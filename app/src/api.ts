@@ -215,6 +215,8 @@ export const api = {
     call('list_groups', { folderId, threaded, sort, filter, bounds }),
   getMessage: (id: number, allowRemote: boolean): Promise<MessageDetail | null> =>
     call('get_message', { id, allowRemote }),
+  /** A message that may be opened next, only if it's downloaded (`readAhead` in lib/body.ts). */
+  getMessageAhead: (id: number, allowRemote: boolean): Promise<MessageDetail | null> => call('get_message', { id, allowRemote, ahead: true }),
   /** Quick search; `folderId: null` searches the whole account, `accountId: null` every
    *  account. Newest first. */
   searchMessages: (
