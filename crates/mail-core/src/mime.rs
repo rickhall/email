@@ -464,6 +464,11 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
     } else {
         None
     };
+    // Before asking what it loads: a message with only a tracker has nothing to load.
+    let (html, trackers) = match html.map(|h| crate::trackers::remove(&h)) {
+        Some((h, n)) => (Some(h), n),
+        None => (None, 0),
+    };
     let text = msg.body_text(0).map(|t| match flowed_params(&msg) {
         Some(delsp) => decode_flowed(&t, delsp),
         None => t.into_owned(),
@@ -487,6 +492,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
         text,
         attachments,
         has_remote_content,
+        trackers,
         remote_allowed: false,
         sender_domain,
         sender_verified,
@@ -981,7 +987,7 @@ fn has_remote(html: &str) -> bool {
 
 /// Whether a (lowercase) address is on the web, read as a browser does: spaces before it and
 /// line breaks in it don't count, a backslash is a slash, and `//host` is one too.
-fn web_address(url: &str) -> bool {
+pub(crate) fn web_address(url: &str) -> bool {
     // (Not all of a picture that's in the message, which can be megabytes.)
     let start: String = url.chars().filter(|c| *c > ' ').take(6).map(|c| if c == '\\' { '/' } else { c }).collect();
     start.starts_with("http:") || start.starts_with("https:") || start.starts_with("//")

@@ -933,6 +933,8 @@ export const zhCN = {
     attachments: { other: '{count} 个附件' },
     remoteBlocked: '已阻止远程图片',
     loadImages: '加载图片',
+    trackersBlocked: { other: '已阻止 {count} 个跟踪器' },
+    trackersWhy: '跟踪器是一种图片，只用来告诉发件人你打开了邮件。加载图片时它仍会被阻止。',
     openFailed: '无法打开此邮件',
     tryAgain: '重试',
     downloading: '正在下载邮件…',

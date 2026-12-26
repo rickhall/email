@@ -436,6 +436,8 @@ pub struct MessageDetail {
     pub text: Option<String>,
     pub attachments: Vec<Attachment>,
     pub has_remote_content: bool,
+    /// Trackers taken out of its HTML (`trackers::remove`): never loaded, whatever's allowed.
+    pub trackers: usize,
     /// The user chose "Load images" for this message before.
     pub remote_allowed: bool,
     /// The sender's own domain ("example.com", from "ann@mail.example.com"), for "Always from

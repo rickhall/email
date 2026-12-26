@@ -936,6 +936,8 @@ export const de = {
     attachments: { one: '{count} Anhang', other: '{count} Anhänge' },
     remoteBlocked: 'Externe Bilder blockiert',
     loadImages: 'Bilder laden',
+    trackersBlocked: { one: '{count} Tracker blockiert', other: '{count} Tracker blockiert' },
+    trackersWhy: 'Ein Tracker ist ein Bild, das dem Absender nur mitteilen soll, dass Sie die Nachricht geöffnet haben. Er bleibt blockiert, auch wenn Sie die Bilder laden.',
     openFailed: 'Diese Nachricht konnte nicht geöffnet werden',
     tryAgain: 'Erneut versuchen',
     downloading: 'Nachricht wird heruntergeladen…',

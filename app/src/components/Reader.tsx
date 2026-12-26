@@ -106,6 +106,18 @@ export function AlwaysLoad(props: { addr: string; domain: string | null; unverif
   );
 }
 
+/** At the end of the pictures bar: how many trackers the message has, blocked for good. */
+export function TrackersBlocked(props: { count: number }) {
+  return (
+    <Show when={props.count > 0}>
+      <span class="dot-sep">·</span>
+      <span class="remote-trackers" title={t('messageReader.trackersWhy')}>
+        {t('messageReader.trackersBlocked', { count: props.count })}
+      </span>
+    </Show>
+  );
+}
+
 export { Avatar } from './Avatar';
 import { Avatar } from './Avatar';
 
@@ -618,6 +630,7 @@ export function Reader(props: { ref?: (el: HTMLElement) => void }) {
                     }}
                   />
                 </Show>
+                <TrackersBlocked count={ready()?.d.trackers ?? 0} />
               </div>
             </Show>
             {/* Settings mailed to yourself (#94): known with the message's attachments. */}

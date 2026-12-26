@@ -313,6 +313,17 @@ const SCENES = [
     },
   },
   {
+    // A newsletter's pictures blocked, and its tracker for good.
+    name: 'pictures-blocked',
+    async run({ page, shot }) {
+      await openRow(page, '.row:has-text("Lumen Goods") >> nth=0');
+      await page.waitForSelector('.reader .remote-trackers');
+      await bodyShown(page);
+      await page.waitForTimeout(300);
+      await shot(page);
+    },
+  },
+  {
     // A meeting invitation, accepted.
     name: 'invitation',
     query: '&invites',

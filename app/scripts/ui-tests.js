@@ -6841,6 +6841,28 @@ describe('conversation actions', () => {
 });
 
 describe('images', () => {
+  test('a tracker is counted beside the blocked pictures, and stays out when they load', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.fill('.search-field input', 'from:lumengoods');
+      await page.waitForSelector('.search-layer .row');
+      await page.waitForTimeout(400);
+      await page.locator('.search-layer .row').first().click();
+      const bar = page.locator('.reader .remote-banner');
+      await bar.waitFor();
+      assert.equal(await bar.locator('.remote-trackers').textContent(), '1 tracker blocked');
+      assert.match(await bar.locator('.remote-trackers').getAttribute('title'), /stays blocked/);
+      await bar.locator('.link-btn', { hasText: 'Load images' }).click();
+      await bar.waitFor({ state: 'detached' });
+      const frame = page.locator('.reader iframe').first();
+      await page.waitForFunction(() => document.querySelector('.reader iframe')?.srcdoc.includes('picsum.photos'));
+      assert.equal(await frame.evaluate((f) => f.srcdoc.includes('news.example.com/open')), false, 'its tracker isn’t in it');
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test("a reply's or forward's quote shows the original's remote pictures where the reader may: blocked, then allowed", async () => {
     const { page, errors, context, close } = await open({ threaded: false });
     try {

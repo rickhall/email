@@ -25,7 +25,7 @@ import { chatName, isLocalChat, marksChats, setLocalChat } from '../lib/chats';
 import { showToast } from './Toast';
 import { chatLike } from '../lib/chat';
 import { WhoStrip } from './WhoStrip';
-import { AlwaysLoad, Recipients, AttachmentChips, Avatar, BodySkeleton, buildSrcdoc, PlainBody, ReaderEmpty } from './Reader';
+import { AlwaysLoad, Recipients, AttachmentChips, Avatar, BodySkeleton, buildSrcdoc, PlainBody, ReaderEmpty, TrackersBlocked } from './Reader';
 import { DRAG } from '../lib/platform';
 import { CardActions, HeaderActions, type ActionTarget } from './Actions';
 import { pendingSnooze } from './Snooze';
@@ -272,6 +272,7 @@ function ExpandedCard(props: { m: MessageSummary; me: Me; folderTag?: string; ac
               onPick={(who) => (who === 'domain' ? body.alwaysFromDomain() : body.alwaysFromSender())}
             />
           </Show>
+          <TrackersBlocked count={body.shown()?.d.trackers ?? 0} />
         </div>
       </Show>
       <Show when={body.shown()?.d}>{(d) => <Show when={d().invite}>{(i) => <InviteCard detail={d()} invite={i()} class="cm-invite" />}</Show>}</Show>

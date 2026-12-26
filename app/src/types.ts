@@ -227,6 +227,8 @@ export interface MessageDetail {
   text: string | null;
   attachments: Attachment[];
   hasRemoteContent: boolean;
+  /** Trackers taken out of its HTML: they never load, whatever's allowed. */
+  trackers: number;
   /** The user chose "Load images" for this message before. */
   remoteAllowed: boolean;
   /** The sender's own domain, for "Everyone at …" (null for gmail.com and the like). */

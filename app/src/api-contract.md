@@ -53,6 +53,7 @@ interface MessageDetail {
   text: string | null;
   attachments: Attachment[];
   hasRemoteContent: boolean; // true if remote images/css were blocked
+  trackers: number;          // trackers taken out of the HTML (never loaded, allowed or not)
   remoteAllowed: boolean;    // user chose "Load images" for this message before
   tags: string[];
   // How to leave the list it came from (#117); null for mail without List-Unsubscribe, the

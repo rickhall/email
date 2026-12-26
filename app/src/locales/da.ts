@@ -936,6 +936,8 @@ export const da = {
     attachments: { one: '{count} vedhæftet fil', other: '{count} vedhæftede filer' },
     remoteBlocked: 'Eksterne billeder blokeret',
     loadImages: 'Indlæs billeder',
+    trackersBlocked: { one: '{count} sporing blokeret', other: '{count} sporinger blokeret' },
+    trackersWhy: 'En sporing er et billede, der kun er der for at fortælle afsenderen, at du har åbnet beskeden. Den forbliver blokeret, når du indlæser billederne.',
     openFailed: 'Kunne ikke åbne denne besked',
     tryAgain: 'Prøv igen',
     downloading: 'Henter beskeden…',

@@ -1201,7 +1201,11 @@ body.resizing iframe {
 .remote-banner .dot-sep {
   margin: 0;
 }
-/* Why "Always load…" isn't offered: plain text, its reason on hover. */
+/* Why "Always load…" isn't offered, and what a blocked tracker is: plain text, the reason on hover. */
+.remote-trackers {
+  white-space: nowrap;
+}
+.remote-trackers,
 .remote-unverified {
   cursor: help;
   text-decoration: underline dotted;

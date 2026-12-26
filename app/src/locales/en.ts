@@ -1092,6 +1092,9 @@ export const en = {
     attachments: { one: '{count} attachment', other: '{count} attachments' },
     remoteBlocked: 'Remote images blocked',
     loadImages: 'Load images',
+    /** At the end of that bar; why, on hover. */
+    trackersBlocked: { one: '{count} tracker blocked', other: '{count} trackers blocked' },
+    trackersWhy: 'A tracker is a picture that’s only there to tell the sender you opened the message. It stays blocked when you load the images.',
     openFailed: 'Couldn’t open this message',
     tryAgain: 'Try again',
     downloading: 'Downloading message…',

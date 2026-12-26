@@ -28,6 +28,7 @@ pub mod sort;
 pub mod store;
 pub mod sync;
 pub mod tags;
+pub mod trackers;
 pub mod unsubscribe;
 
 use std::collections::HashMap;

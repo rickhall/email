@@ -293,7 +293,7 @@ function promoHtml(seed: number): string {
     <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px">
       <tr><td align="center" style="padding:8px 0 24px;font:700 13px Helvetica,Arial,sans-serif;letter-spacing:.3em;color:#1a1a1a">LUMEN GOODS</td></tr>
       <tr><td style="background:#2d3a2e url('https://picsum.photos/seed/hero${seed}/600/320') center/cover;height:320px;border-radius:2px" valign="bottom">
-        <div style="padding:28px;font:300 34px/1.15 Georgia,serif;color:#fff">The Autumn<br>Collection</div>
+        <div style="padding:28px;font:300 34px/1.15 Georgia,serif;color:#fff">The Autumn<br>Collection<img src="https://news.example.com/open?id=1" width="1" height="1" alt=""></div>
       </td></tr>
       <tr><td style="padding:28px 24px 8px;font:16px/1.6 Helvetica,Arial,sans-serif;color:#333" align="center">
         Wool, waxed canvas and warm light. Pieces made to be used every day and kept for years.
@@ -415,6 +415,9 @@ function textQuoteHtml(text: string, esc: (s: string) => string): string {
   });
   return out + '</blockquote>'.repeat(depth);
 }
+
+/** A 1×1 picture from the web: taken out, as the core's trackers.rs does (which knows more kinds). */
+const TRACKER_RE = /<img\b(?=[^>]*\ssrc="https?:)(?=[^>]*\swidth="1")(?=[^>]*\sheight="1")[^>]*>/gi;
 
 const REMOTE_IMG_RE = /<img\b[^>]*\bsrc=["']https?:[^"']*["'][^>]*>/gi;
 const REMOTE_URL_RE = /url\(['"]?https?:[^)'"]*['"]?\)/gi;
@@ -1959,6 +1962,8 @@ export function createMockBackend(): Backend {
         html = notifyHtml(m.subject, seed);
         break;
     }
+    let trackers = 0;
+    html = html?.replace(TRACKER_RE, () => (trackers++, '')) ?? null;
     let hasRemoteContent = false;
     if (html && !allowRemote) {
       const s = stripRemote(html);
@@ -1986,6 +1991,7 @@ export function createMockBackend(): Backend {
       text,
       attachments: (md?.attachments ?? []).map((a) => ({ ...a })),
       hasRemoteContent,
+      trackers,
       remoteAllowed: loadsImages(m, true),
       senderDomain: own || fromUnverified ? null : senderDomainOf(m.fromAddr),
       senderUnverified: fromUnverified,
