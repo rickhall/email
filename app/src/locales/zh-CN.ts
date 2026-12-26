@@ -284,8 +284,9 @@ export const zhCN = {
       dataFolderNote: '邮件在这台电脑上的存储位置。',
       showFolder: '显示文件夹',
       devtools: '开发者工具',
-      devtoolsNote: '此窗口的网页检查器。',
-      open: '打开',
+      devtoolsNote: '网页检查器。',
+      devtoolsMain: '主窗口',
+      devtoolsSettings: '设置窗口',
     },
   },
   sidebar: {

@@ -1122,7 +1122,7 @@ export interface CommandMap {
   suggest_addresses: { args: { query: string; limit: number | null }; ret: Addr[] };
   account_details: { args: undefined; ret: AccountDetails[] };
   show_data_dir: { args: undefined; ret: void };
-  open_devtools: { args: undefined; ret: void };
+  open_devtools: { args: { main: boolean }; ret: void };
   message_in_folder: { args: { id: number; folderId: number | null }; ret: boolean };
   set_allow_remote: { args: { id: number; allow: boolean }; ret: void };
   allow_remote_sender: { args: { id: number }; ret: string };

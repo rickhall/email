@@ -322,7 +322,8 @@ export const api = {
   /** Reveal the app's data folder (mail.db, bodies.db). */
   showDataDir: (): Promise<void> => call('show_data_dir', undefined),
   /** The web inspector for this window. */
-  openDevtools: (): Promise<void> => call('open_devtools', undefined),
+  /** `main`: the main window's; else this one's. */
+  openDevtools: (main: boolean): Promise<void> => call('open_devtools', { main }),
   /** People matching what's typed in To/Cc/Bcc, best first (from the mail you've exchanged). */
   suggestAddresses: (query: string, limit: number | null = null): Promise<Addr[]> => call('suggest_addresses', { query, limit }),
   /** Name and size of files to attach (missing files and folders are left out). */

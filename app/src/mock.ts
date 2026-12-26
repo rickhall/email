@@ -4608,8 +4608,9 @@ export function createMockBackend(): Backend {
     async show_data_dir() {
       await sleep(3);
     },
-    async open_devtools() {
+    async open_devtools({ main }) {
       await sleep(3);
+      localStorage.setItem('mock.devtools', main ? 'main' : 'this');
     },
     async suggest_addresses({ query, limit }) {
       await sleep(4);

@@ -287,8 +287,9 @@ export const de = {
       dataFolderNote: 'Wo E-Mails auf diesem Computer gespeichert sind.',
       showFolder: 'Ordner zeigen',
       devtools: 'Entwicklerwerkzeuge',
-      devtoolsNote: 'Der Web-Inspektor für dieses Fenster.',
-      open: 'Öffnen',
+      devtoolsNote: 'Der Web-Inspektor.',
+      devtoolsMain: 'Hauptfenster',
+      devtoolsSettings: 'Einstellungsfenster',
     },
   },
   sidebar: {

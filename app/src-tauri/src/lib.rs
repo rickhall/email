@@ -2267,10 +2267,17 @@ async fn show_data_dir(app: tauri::AppHandle) -> Res<()> {
     app.opener().reveal_item_in_dir(dir.join("mail.db")).map_err(|e| e.to_string())
 }
 
-/// The web inspector for the calling window.
+/// The web inspector for the main window (which comes forward with it), or for the calling one.
 #[tauri::command]
-async fn open_devtools(window: tauri::WebviewWindow) -> Res<()> {
-    window.open_devtools();
+async fn open_devtools(app: tauri::AppHandle, window: tauri::WebviewWindow, main: bool) -> Res<()> {
+    if !main {
+        window.open_devtools();
+    } else if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        w.open_devtools();
+    }
     Ok(())
 }
 

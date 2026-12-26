@@ -8924,6 +8924,24 @@ describe('notifications of each account', () => {
   });
 });
 
+describe('troubleshooting', () => {
+  test('developer tools open for the main window, or for Settings', async () => {
+    const { page, errors, close } = await open({ threaded: false });
+    try {
+      await page.keyboard.press('ControlOrMeta+,');
+      await page.locator('.st-nav-item', { hasText: 'Troubleshooting' }).click();
+      const tools = page.locator('.st-field', { hasText: 'Developer tools' });
+      for (const [name, which] of [['Main window', 'main'], ['Settings window', 'this']]) {
+        await tools.getByRole('button', { name }).click();
+        await page.waitForFunction((w) => localStorage.getItem('mock.devtools') === w, which);
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('updates', () => {
   test('a copy built here says it doesn\'t update itself', async () => {
     const { page, errors, close } = await open({ threaded: false });

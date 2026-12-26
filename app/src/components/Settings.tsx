@@ -1604,8 +1604,11 @@ function TroubleshootingSection() {
       </Field>
       <Field label={t('settings.troubleshooting.devtools')}>
         <span class="st-muted">{t('settings.troubleshooting.devtoolsNote')}</span>
-        <button class="link-btn st-field-action" onClick={act(() => api.openDevtools())}>
-          {t('settings.troubleshooting.open')}
+        <button class="link-btn st-field-action" onClick={act(() => api.openDevtools(true))}>
+          {t('settings.troubleshooting.devtoolsMain')}
+        </button>
+        <button class="link-btn st-field-action" onClick={act(() => api.openDevtools(false))}>
+          {t('settings.troubleshooting.devtoolsSettings')}
         </button>
       </Field>
       <Show when={msg()}>

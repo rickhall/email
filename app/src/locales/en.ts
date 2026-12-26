@@ -313,8 +313,10 @@ export const en = {
       dataFolderNote: 'Where mail is stored on this computer.',
       showFolder: 'Show folder',
       devtools: 'Developer tools',
-      devtoolsNote: 'The web inspector for this window.',
-      open: 'Open',
+      /** Beside it, the window to open it for: the two after this. */
+      devtoolsNote: 'The web inspector.',
+      devtoolsMain: 'Main window',
+      devtoolsSettings: 'Settings window',
     },
   },
   /** The sidebar: Favorites and the accounts' folders (its sync status is `sync`). */

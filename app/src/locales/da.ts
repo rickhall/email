@@ -287,8 +287,9 @@ export const da = {
       dataFolderNote: 'Her gemmes mail på denne computer.',
       showFolder: 'Vis mappe',
       devtools: 'Udviklerværktøjer',
-      devtoolsNote: 'Webinspektøren til dette vindue.',
-      open: 'Åbn',
+      devtoolsNote: 'Webinspektøren.',
+      devtoolsMain: 'Hovedvindue',
+      devtoolsSettings: 'Indstillingsvindue',
     },
   },
   sidebar: {

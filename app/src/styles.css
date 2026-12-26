@@ -7342,6 +7342,10 @@ body.dragging-message * {
   margin-left: auto;
   flex: none;
 }
+/* Two at the end of a row stay together. */
+.st-field-action + .st-field-action {
+  margin-left: 0;
+}
 .st-pw {
   display: flex;
   align-items: center;
