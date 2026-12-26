@@ -5166,6 +5166,86 @@ mod vault_tests {
 }
 
 #[cfg(test)]
+mod window_read_tests {
+    use super::*;
+    use crate::store::{ListedFolder, for_window};
+
+    /// What the window reads to show a list, open a message or a conversation, or search never
+    /// waits for sync, the indexing or the address suggestions: with every connection of theirs
+    /// held, each still answers.
+    #[test]
+    fn a_window_reads_while_the_background_holds_its_connections() {
+        let dir = std::env::temp_dir().join(format!("mail-core-window-reads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Arc::new(Core::open(&dir, Secrets::memory()).unwrap());
+        let acct = core.store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap().id;
+        let lf = |name: &str, role| ListedFolder { raw_name: name.into(), path: vec![name.into()], role: Some(role), selectable: true };
+        core.store.sync_folder_list(acct, &[lf("INBOX", FolderRole::Inbox), lf("Archive", FolderRole::Archive)]).unwrap();
+        let inbox = core.store.folders(acct).unwrap().into_iter().find(|f| f.raw_name == "INBOX").unwrap().id;
+        let raw = "From: News <news@example.org>\r\nTo: john.doe@example.com\r\nSubject: Lunch on Friday\r\n\
+                   Message-ID: <lunch@example.org>\r\nList-Unsubscribe: <https://example.org/off>\r\n\
+                   Content-Type: text/html\r\n\r\n<p>Are you free?</p><img src=\"https://example.org/a.png\">";
+        let record = crate::store::HeaderRecord {
+            original_message_id: None,
+            uid: 1,
+            remote_id: None,
+            gm_msgid: None,
+            email_id: None,
+            gm_labels: None,
+            keywords: vec![],
+            message_id: Some("lunch@example.org".into()),
+            in_reply_to: None,
+            refs: None,
+            subject: "Lunch on Friday".into(),
+            from_name: "News".into(),
+            from_addr: "news@example.org".into(),
+            to_addrs: "john.doe@example.com".into(),
+            date: 1_700_000_000,
+            size: raw.len() as u32,
+            flags: 0,
+            has_attachments: false,
+        };
+        let id = core.store.upsert_headers(acct, inbox, &[record], &Default::default()).unwrap()[0];
+        core.store.store_body(id, raw.as_bytes(), Some("Are you free?"), false, None).unwrap();
+        let thread = core.store.message_thread_id(id).unwrap().unwrap();
+
+        let _held = core.store.hold_background();
+        let (done, answered) = std::sync::mpsc::channel();
+        let reader = core.clone();
+        std::thread::spawn(move || {
+            let c = &reader;
+            let (sort, filter) = (sort::ListSort::default(), sort::ListFilter::default());
+            let scope = ThreadScope { all_folders: true, include_trash: true };
+            for_window(|| {
+                let say = |what: &'static str, n: usize| done.send((what, n)).unwrap();
+                say("accounts", c.accounts().unwrap().len());
+                say("folders", c.folders(acct).unwrap().len() - 1);
+                say("messages", c.list_messages_by(inbox, sort, &filter, 0, 10).unwrap().messages.len());
+                say("conversations", c.list_threads(inbox, scope, &filter, 0, 10).unwrap().threads.len());
+                say("groups", c.list_groups(inbox, true, sort, &filter, &[]).map(|_| 1).unwrap());
+                say("chats", c.list_chats(None, &[thread], 0, 10).unwrap().threads.len());
+                say("conversation", c.thread_messages(thread, inbox, scope).unwrap().messages.len());
+                let d = c.get_message(id).unwrap().unwrap();
+                say("message", (d.has_remote_content && d.unsubscribe.is_some()) as usize);
+                say("search", c.search_with(None, None, "lunch", &[], &filter, sort, 0, 10).unwrap().messages.len());
+                say("place", c.index_of(inbox, id, false, sort, &filter).map(|_| 1).unwrap());
+                say("sender", c.sender_messages(id, 0, 10).unwrap().unwrap().messages.len());
+                say("picked", c.selection_info(inbox, &[id], false).unwrap().ids.len());
+                say("tags", c.tags().map(|_| 1).unwrap());
+            })
+        });
+        let mut last = "nothing";
+        for _ in 0..13 {
+            let (what, n) = answered.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|_| panic!("waited, after {last}"));
+            assert_eq!(n, 1, "{what}");
+            last = what;
+        }
+        drop(_held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod local_draft_tests {
     use super::*;
     use crate::store::ListedFolder;

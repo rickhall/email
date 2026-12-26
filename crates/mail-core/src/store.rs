@@ -1529,16 +1529,108 @@ const SCOPE_FILTER: &str = "(
             WHERE e.message_id = m.id AND f.role IN ('trash', 'junk'))))";
 
 thread_local! {
-    /// Time this thread spent waiting for the read connection, and how often it took it,
+    /// Time this thread spent waiting for a connection to read with, and how often it took one,
     /// since [`take_read_wait`].
     static READ_WAIT: std::cell::Cell<(std::time::Duration, u32)> = const { std::cell::Cell::new((std::time::Duration::ZERO, 0)) };
 }
 
-/// How long this thread waited for the read connection, and how many times it took it, since
-/// the last call: a slow read logs it, to tell another read holding the connection from a slow
-/// query.
+/// How long this thread waited for a connection to read with, and how many times it took one,
+/// since the last call: a slow read logs it, to tell other reads holding them from a slow query.
 pub fn take_read_wait() -> (std::time::Duration, u32) {
     READ_WAIT.with(|w| w.replace((std::time::Duration::ZERO, 0)))
+}
+
+thread_local! {
+    /// This thread runs a read a window waits on: see [`for_window`].
+    static FOR_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, a read a window waits on: what it reads comes over the connections kept for that
+/// (`Store::window`), never waiting for a read or a write made in the background.
+pub fn for_window<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FOR_WINDOW.set(self.0);
+        }
+    }
+    let _restore = Restore(FOR_WINDOW.replace(true));
+    f()
+}
+
+/// Connections to one database, for reads only: each read takes a free one, or waits for the
+/// first given back. A read must not take a second while it has one: two doing so could wait
+/// for each other for good.
+struct Pool {
+    free: Mutex<Vec<Connection>>,
+    given_back: std::sync::Condvar,
+    /// The threads that have one, to catch a read taking a second.
+    #[cfg(debug_assertions)]
+    holders: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl Pool {
+    /// `n` connections to the database at `path`. Each keeps 8 MB of its pages at most: the
+    /// system keeps the file's too, and with more a list came up no faster.
+    fn open(path: &Path, n: usize) -> Result<Pool> {
+        let mut free = Vec::with_capacity(n);
+        for _ in 0..n {
+            let conn = open(path)?;
+            conn.execute_batch("PRAGMA cache_size=-8192; PRAGMA query_only=ON;")?;
+            free.push(conn);
+        }
+        Ok(Pool { free: Mutex::new(free), given_back: std::sync::Condvar::new(), #[cfg(debug_assertions)] holders: Mutex::new(Vec::new()) })
+    }
+
+    fn take(&self) -> Pooled<'_> {
+        #[cfg(debug_assertions)]
+        {
+            let me = std::thread::current().id();
+            let mut holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!holders.contains(&me), "a window's read took a second connection while it has one");
+            holders.push(me);
+        }
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(conn) = free.pop() {
+                return Pooled { conn: Some(conn), pool: self };
+            }
+            free = self.given_back.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// A connection of a [`Pool`], given back when dropped.
+struct Pooled<'a> {
+    conn: Option<Connection>,
+    pool: &'a Pool,
+}
+
+impl Drop for Pooled<'_> {
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        self.pool.holders.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| *t != std::thread::current().id());
+        if let Some(conn) = self.conn.take() {
+            self.pool.free.lock().unwrap_or_else(|e| e.into_inner()).push(conn);
+            self.pool.given_back.notify_one();
+        }
+    }
+}
+
+/// A connection to read with: the shared one, or one of those kept for the windows.
+enum ReadConn<'a> {
+    Shared(std::sync::MutexGuard<'a, Connection>),
+    Window(Pooled<'a>),
+}
+
+impl std::ops::Deref for ReadConn<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            ReadConn::Shared(c) => c,
+            ReadConn::Window(p) => p.conn.as_ref().expect("held until dropped"),
+        }
+    }
 }
 
 /// Writers (sync) and readers (UI) use separate connections so that WAL lets the UI read
@@ -1648,9 +1740,14 @@ fn write_card(db: &Connection, card: crate::addressbook::Card) -> Result<i64> {
 
 pub struct Store {
     db: Mutex<Connection>,
+    /// The reads of sync and the rest that no window waits on.
     read: Mutex<Connection>,
     bodies: Mutex<Connection>,
     bodies_read: Mutex<Connection>,
+    /// The reads a window waits on ([`for_window`]): on connections of their own, so a sync
+    /// step, the indexing or the address suggestions reading for a second don't hold them up.
+    window: Pool,
+    window_bodies: Pool,
     dir: std::path::PathBuf,
     /// Bumped by every local change (an action applied or undone). A sync step that read the
     /// server before the change must not write its results over it: see [`SyncSuperseded`].
@@ -1852,6 +1949,8 @@ impl Store {
             read: Mutex::new(open(&dir.join("mail.db"))?),
             bodies: Mutex::new(bodies),
             bodies_read: Mutex::new(open(&dir.join("bodies.db"))?),
+            window: Pool::open(&dir.join("mail.db"), 2)?,
+            window_bodies: Pool::open(&dir.join("bodies.db"), 1)?,
             dir: dir.to_path_buf(),
             local_epoch: AtomicU64::new(0),
             renamed: Mutex::new(Vec::new()),
@@ -1907,14 +2006,40 @@ impl Store {
         self.local_epoch.load(Ordering::SeqCst)
     }
 
-    fn rdb(&self) -> std::sync::MutexGuard<'_, Connection> {
+    /// The connection to read mail.db with: the windows' own for a read one waits on.
+    fn rdb(&self) -> ReadConn<'_> {
+        Self::read_conn(&self.window, &self.read)
+    }
+
+    /// [`Self::rdb`], for the stored messages (bodies.db).
+    fn read_bodies(&self) -> ReadConn<'_> {
+        Self::read_conn(&self.window_bodies, &self.bodies_read)
+    }
+
+    /// Holds every connection but the windows' own, as background work does, until dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_background(&self) -> [std::sync::MutexGuard<'_, Connection>; 4] {
+        [&self.db, &self.read, &self.bodies, &self.bodies_read].map(|c| c.lock().unwrap())
+    }
+
+    /// For a read that otherwise goes over the writer's connection: a window's doesn't wait for
+    /// what's being written.
+    fn db_or_window(&self) -> ReadConn<'_> {
+        Self::read_conn(&self.window, &self.db)
+    }
+
+    fn read_conn<'a>(window: &'a Pool, shared: &'a Mutex<Connection>) -> ReadConn<'a> {
         let started = std::time::Instant::now();
-        let db = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = if FOR_WINDOW.get() {
+            ReadConn::Window(window.take())
+        } else {
+            ReadConn::Shared(shared.lock().unwrap_or_else(|e| e.into_inner()))
+        };
         READ_WAIT.with(|w| {
             let (wait, n) = w.get();
             w.set((wait + started.elapsed(), n + 1));
         });
-        db
+        conn
     }
 
     // ---- accounts -------------------------------------------------------------------------
@@ -1982,7 +2107,7 @@ impl Store {
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        let db = self.db();
+        let db = self.db_or_window();
         let mut stmt = db.prepare(
             "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, auth,
                     CASE keywords WHEN 2 THEN 0 ELSE keywords END, mark_letter, mark_color, coalesce(graph, 0), nickname, shared_of,
@@ -2238,7 +2363,7 @@ impl Store {
 
     pub fn folder(&self, folder_id: i64) -> Result<Option<(i64, String)>> {
         Ok(self
-            .db()
+            .db_or_window()
             .query_row("SELECT account_id, raw_name FROM folders WHERE id=?1", [folder_id], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
@@ -4363,7 +4488,7 @@ impl Store {
         if omitted.as_deref().is_some_and(|o| !o.trim().is_empty() && o.trim() != "[]") {
             return Ok(false);
         }
-        let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+        let bodies = self.read_bodies();
         Ok(bodies.prepare_cached("SELECT 1 FROM bodies WHERE message_id=?1")?.exists([id])?)
     }
 
@@ -4825,7 +4950,7 @@ impl Store {
         let mut texts: Vec<(i64, Option<usize>, usize, Option<(String, String)>)> = Vec::with_capacity(ids.len());
         for id in &ids {
             let (raw, cached): (Option<Vec<u8>>, Vec<(usize, Vec<u8>)>) = {
-                let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+                let bodies = self.read_bodies();
                 let raw = bodies.prepare_cached("SELECT raw FROM bodies WHERE message_id=?1")?.query_row([id], |r| r.get(0)).optional()?;
                 let mut stmt = bodies.prepare_cached("SELECT idx, data FROM attachment_cache WHERE message_id=?1 ORDER BY idx")?;
                 let cached = stmt.query_map([id], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -4848,7 +4973,7 @@ impl Store {
             let mut add_files = tx.prepare_cached("INSERT INTO file_fts (rowid, files) VALUES (?1, ?2)")?;
             let mut done = tx.prepare_cached("UPDATE messages SET body_indexed=1 WHERE id=?1")?;
             let mut waiting = tx.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND has_body=1 AND body_indexed=0")?;
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             let mut len_now = bodies.prepare_cached("SELECT length(raw) FROM bodies WHERE message_id=?1")?;
             let mut cached_now = bodies.prepare_cached("SELECT count(*) FROM attachment_cache WHERE message_id=?1")?;
             for (id, len, cached, text) in &texts {
@@ -4896,7 +5021,7 @@ impl Store {
         // (id, the body's length as read, its headers)
         let mut heads: Vec<(i64, Option<i64>, String)> = Vec::with_capacity(ids.len());
         {
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             // The headers are at the start: no need to read a big message whole.
             let mut stmt = bodies.prepare_cached("SELECT length(raw), substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
             for id in &ids {
@@ -4914,7 +5039,7 @@ impl Store {
             let mut add = tx.prepare_cached("INSERT INTO head_fts (rowid, headers) VALUES (?1, ?2)")?;
             let mut done = tx.prepare_cached("UPDATE messages SET head_indexed=1 WHERE id=?1")?;
             let mut waiting = tx.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND has_body=1 AND head_indexed=0")?;
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             let mut len_now = bodies.prepare_cached("SELECT length(raw) FROM bodies WHERE message_id=?1")?;
             for (id, len, text) in &heads {
                 // As in `index_bodies`: a message gone or given a new body since is left for later.
@@ -5129,14 +5254,14 @@ impl Store {
     }
 
     pub fn cached_attachment(&self, id: i64, idx: usize) -> Result<Option<Vec<u8>>> {
-        let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+        let bodies = self.read_bodies();
         Ok(bodies
             .query_row("SELECT data FROM attachment_cache WHERE message_id=?1 AND idx=?2", params![id, idx as i64], |r| r.get(0))
             .optional()?)
     }
 
     pub fn cached_attachment_indices(&self, id: i64) -> Result<Vec<usize>> {
-        let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+        let bodies = self.read_bodies();
         let mut stmt = bodies.prepare_cached("SELECT idx FROM attachment_cache WHERE message_id=?1")?;
         let rows = stmt.query_map([id], |r| r.get::<_, i64>(0).map(|i| i as usize))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -5167,7 +5292,7 @@ impl Store {
     }
 
     pub fn body(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+        let bodies = self.read_bodies();
         Ok(bodies
             .query_row("SELECT raw FROM bodies WHERE message_id=?1", [id], |r| r.get(0))
             .optional()?)
@@ -6964,7 +7089,7 @@ impl Store {
         let accounts = self.accounts()?;
         let mut found = Vec::with_capacity(rows.len());
         {
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             let mut head = bodies.prepare_cached("SELECT substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
             for (id, account_id, from_addr, own) in rows {
                 let raw: Option<Vec<u8>> = head.query_row([id], |r| r.get(0)).optional()?;
@@ -7000,7 +7125,7 @@ impl Store {
         let Some(&last) = ids.last() else { return Ok(None) };
         let mut found = Vec::with_capacity(ids.len());
         {
-            let bodies = self.bodies_read.lock().unwrap_or_else(|e| e.into_inner());
+            let bodies = self.read_bodies();
             let mut head = bodies.prepare_cached("SELECT substr(raw, 1, 65536) FROM bodies WHERE message_id=?1")?;
             for id in ids {
                 let raw: Option<Vec<u8>> = head.query_row([id], |r| r.get(0)).optional()?;
