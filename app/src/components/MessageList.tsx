@@ -1518,6 +1518,7 @@ export function MessageList(props: {
         // messages: the held rows and the swipe's marks are let go in that very step (before
         // anything is painted), not when the core has answered, or the list would show a row
         // out of place meanwhile.
+        let gone = false;
         const letGo = () => {
           // Only once the row has gone: its element shows another message, or none. A sender's
           // picture loading or a page of rows arriving changes the list too, and letting go
@@ -1526,6 +1527,8 @@ export function MessageList(props: {
           seen.disconnect();
           held.forEach((a) => a.cancel());
           swipeClear(w);
+          gone = true;
+          swipeFollow();
         };
         const seen = new MutationObserver(letGo);
         seen.observe(scrollEl, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-id'] });
@@ -1534,7 +1537,8 @@ export function MessageList(props: {
           held.forEach((a) => a.cancel());
           // (One that was refused is still there: it slides back.)
           if (model.indexOfId(id) >= 0) swipeRelease(w);
-          else swipeClear(w);
+          // (Its marks went as it left: its element may be in another swipe by now.)
+          else if (!gone) swipeClear(w);
         });
       });
     }, 160);
@@ -1571,6 +1575,17 @@ export function MessageList(props: {
     if (w.el.dataset.id !== String(w.id)) return undefined;
     const i = model.indexOfId(w.id);
     return i >= 0 ? model.row(i) : undefined;
+  }
+  /** The row swiped away before this one has just left. The list is drawn by position, so the
+   *  message this swipe is on is in another element now, where it was on screen: the swipe goes
+   *  on there. (Only then: rows moved by mail coming or going elsewhere drop it.) */
+  function swipeFollow() {
+    const w = swiping;
+    if (!w || w.busy || w.g.done || w.el.dataset.id === String(w.id)) return;
+    const el = scrollEl.querySelector<HTMLElement>(`.row[data-id="${w.id}"]`);
+    if (!el) return;
+    swipeClear(w);
+    w.el = el;
   }
   /** They let go: what the swipe does, or the row slides back. */
   function swipeDecide(w: NonNullable<typeof swiping>) {

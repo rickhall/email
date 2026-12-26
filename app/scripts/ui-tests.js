@@ -13181,9 +13181,65 @@ describe('swiping a row sideways', () => {
         [box.x + box.width / 2, box.y + box.height / 2],
       );
       assert.ok(sent);
-      await page.waitForTimeout(800);
+      // (Until both are gone, not a fixed time: a busy machine takes longer. Then a moment more, for a third.)
+      const gone = async () => {
+        const now = await ids();
+        return before.filter((i) => !now.includes(i)).length;
+      };
+      for (let i = 0; i < 50 && (await gone()) < 2; i++) await page.waitForTimeout(100);
+      await page.waitForTimeout(500);
       const after = await ids();
       assert.equal(before.filter((i) => !after.includes(i)).length, 2, `two rows went, one for each swipe (${before} → ${after})`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a slow swipe begun as the row before closes up stays with its message as the list moves', async () => {
+    const { page, errors, close } = await openOn({ threaded: false });
+    try {
+      const { row } = await aRow(page);
+      const ids = async () => page.locator('.folder-layer .row').evaluateAll((els) => els.slice(0, 8).map((e) => e.dataset.id));
+      const before = await ids();
+      const box = await row.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      // Fingers across and lifted, then the Mac's momentum (steps shrinking) goes on for
+      // a while; in it, before it stops, another swipe is made.
+      const sent = await page.evaluate(
+        async ([x, y]) => {
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const send = (dx) => document.elementFromPoint(x, y).dispatchEvent(new WheelEvent('wheel', { deltaX: dx, bubbles: true, cancelable: true }));
+          const swipe = async (pace) => {
+            for (let i = 0; i < 12; i++) {
+              send(40);
+              await wait(pace);
+            }
+            let d = 40;
+            for (let i = 0; i < 14; i++) {
+              d *= 0.9;
+              send(d);
+              await wait(16);
+            }
+          };
+          await swipe(10);
+          await wait(30);
+          await swipe(45);
+          return true;
+        },
+        [box.x + box.width / 2, box.y + box.height / 2],
+      );
+      assert.ok(sent);
+      // (Until both are gone, not a fixed time: a busy machine takes longer. Then a moment more, for a third.)
+      const gone = async () => {
+        const now = await ids();
+        return before.filter((i) => !now.includes(i)).length;
+      };
+      for (let i = 0; i < 50 && (await gone()) < 2; i++) await page.waitForTimeout(100);
+      await page.waitForTimeout(500);
+      const after = await ids();
+      assert.equal(before.filter((i) => !after.includes(i)).length, 2, `two rows went, one for each swipe (${before} → ${after})`);
+      assert.equal(await page.locator('.folder-layer .row[data-swipe], .folder-layer .row[data-leaving]').count(), 0, 'no row is left with the swipe’s marks');
       assert.deepEqual(errors, []);
     } finally {
       await close();
