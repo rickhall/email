@@ -792,14 +792,18 @@ async fn run<H: Host>(core: &Core, host: &H, session: &Session, s: &Settings, na
         "find_contacts" => {
             let q = a.str("query").unwrap_or_default();
             let ql = q.to_lowercase();
-            let cards: Vec<Value> = core
-                .cards()?
+            // (Limited to some accounts: only what's theirs.)
+            let (cards, others) = match &s.accounts {
+                Some(only) => core.people_in(only, &q, 10)?,
+                None => (core.cards()?, core.suggest_addresses(&q, 10)?),
+            };
+            let cards: Vec<Value> = cards
                 .into_iter()
                 .filter(|c| [c.name.as_str(), c.company.as_str()].iter().any(|f| f.to_lowercase().contains(&ql)) || c.emails.iter().any(|e| e.to_lowercase().contains(&ql)))
                 .take(20)
                 .map(|c| json!({ "name": c.name, "emails": c.emails, "phones": c.phones, "company": c.company, "notes": c.notes }))
                 .collect();
-            let others: Vec<String> = core.suggest_addresses(&q, 10)?.iter().map(addr_text).collect();
+            let others: Vec<String> = others.iter().map(addr_text).collect();
             Ok(json!({ "address_book": cards, "others": others }))
         }
         "create_draft" => {
@@ -1112,6 +1116,34 @@ mod tests {
             assert_eq!(state["to"][0]["addr"], "bob@q.com");
             assert!(h.log.borrow().iter().any(|l| l.tool == "create_draft" && l.ok));
             assert!(h.log.borrow().iter().any(|l| l.tool == "delete_messages" && !l.ok), "a declined one is logged too");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn contacts_come_only_from_the_accounts_allowed() {
+        let (dir, core, me, work) = setup("contacts");
+        let card = |name: &str, email: &str, google| crate::addressbook::Card { name: name.into(), emails: vec![email.into()], google, ..Default::default() };
+        core.save_card(card("Doe Local", "local@example.com", None)).unwrap();
+        for (account, name, email) in [(me, "Doe Mine", "mine@example.com"), (work, "Doe Work", "work-card@example.com")] {
+            let id = core.save_card(card(name, email, None)).unwrap();
+            core.store.save_card_link(&crate::gcontacts::new_link(id, account, &[])).unwrap();
+        }
+        // Someone who wrote to each account.
+        for (account, addr) in [(me, "doe.wrote.me@example.com"), (work, "doe.wrote.work@example.com")] {
+            let inbox = core.store.folders(account).unwrap()[0].id;
+            let rec = HeaderRecord { uid: 2, subject: "Hi".into(), from_addr: addr.into(), date: 1_700_000_100, ..Default::default() };
+            core.store.upsert_headers(account, inbox, &[rec], &HashMap::new()).unwrap();
+        }
+        block(async {
+            let mut sess = Session::default();
+            let one = host(Settings { enabled: true, accounts: Some(vec![me]), ..Default::default() }, true);
+            let (err, text) = tool(&core, &one, &mut sess, "find_contacts", json!({ "query": "doe" })).await;
+            assert!(!err && ["local@", "mine@", "doe.wrote.me@"].iter().all(|a| text.contains(a)), "{text}");
+            assert!(!text.contains("work"), "{text}");
+            let all = host(Settings { enabled: true, ..Default::default() }, true);
+            let (_, text) = tool(&core, &all, &mut sess, "find_contacts", json!({ "query": "doe" })).await;
+            assert!(["local@", "mine@", "work-card@", "doe.wrote.me@", "doe.wrote.work@"].iter().all(|a| text.contains(a)), "{text}");
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

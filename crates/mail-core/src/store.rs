@@ -6557,6 +6557,12 @@ impl Store {
     /// people written to (`build` reads them only for mail from the user), and anyone can send
     /// mail that claims to be from the user's own address; in Sent, it really was sent.
     pub fn contact_rows(&self) -> Result<Vec<(String, String, String, i64)>> {
+        self.contact_rows_in(None)
+    }
+
+    /// [`Self::contact_rows`] from these accounts' mail alone (None: from all).
+    pub fn contact_rows_in(&self, accounts: Option<&[i64]>) -> Result<Vec<(String, String, String, i64)>> {
+        let only = accounts.map(serde_json::to_string).transpose()?;
         let db = self.rdb();
         // Not from Spam: spammers borrow familiar names ("Ya Hall" on a throwaway address).
         let mut stmt = db.prepare(
@@ -6566,9 +6572,10 @@ impl Store {
                          THEN m.to_addrs ELSE '' END,
                     m.date FROM messages m
              WHERE m.id NOT IN (SELECT e.message_id FROM entries e JOIN folders f ON f.id = e.folder_id
-                                WHERE f.role = 'junk')",
+                                WHERE f.role = 'junk')
+               AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let rows = stmt.query_map([only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

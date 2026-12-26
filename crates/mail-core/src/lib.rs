@@ -3031,6 +3031,22 @@ impl Core {
         Ok(out)
     }
 
+    /// People matching `query` for something that may use only these `accounts`: the address
+    /// book's (those of these accounts' contacts, and those kept only here, which are no
+    /// account's), and the people in their mail alone.
+    pub fn people_in(&self, accounts: &[i64], query: &str, limit: usize) -> Result<(Vec<addressbook::Card>, Vec<Addr>)> {
+        let cards: Vec<_> = self.store.cards()?.into_iter().filter(|c| c.google.is_none_or(|a| accounts.contains(&a))).collect();
+        let mut found = addressbook::suggest(&cards, query, limit);
+        // (Read each time: the list kept for the composer is of all accounts.)
+        let list = contacts::build(self.store.contact_rows_in(Some(accounts))?, &not_suggested(&self.store)?);
+        for a in contacts::suggest(&list, query, limit, chrono::Utc::now().timestamp()) {
+            if found.len() < limit && !found.iter().any(|x| x.addr.eq_ignore_ascii_case(&a.addr)) {
+                found.push(a);
+            }
+        }
+        Ok((cards, found))
+    }
+
     pub fn cards(&self) -> Result<Vec<addressbook::Card>> {
         self.store.cards()
     }
