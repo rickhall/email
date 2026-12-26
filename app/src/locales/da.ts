@@ -1666,6 +1666,8 @@ export const da = {
     directoryPrompt: 'Skriv et navn for at finde en person i firmaets kartotek.',
     searching: 'Søger…',
     directoryFailed: 'Der kunne ikke søges i kartoteket. {error}',
+    directorySignIn: 'Microsoft beder dig logge ind igen for at søge i firmaets kartotek.',
+    directoryStep: 'Din organisation kræver et ekstra trin, f.eks. en kode på din telefon.',
     directoryMore: 'Kun de første {count} vises. Skriv mere af navnet.',
     addToContacts: 'Føj til kontakter',
     showContact: 'Vis kontakt',

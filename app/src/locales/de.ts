@@ -1658,6 +1658,8 @@ export const de = {
     directoryPrompt: 'Geben Sie einen Namen ein, um jemanden im Firmenverzeichnis zu finden.',
     searching: 'Suche läuft…',
     directoryFailed: 'Das Verzeichnis konnte nicht durchsucht werden. {error}',
+    directorySignIn: 'Microsoft verlangt eine erneute Anmeldung, um das Firmenverzeichnis zu durchsuchen.',
+    directoryStep: 'Ihre Organisation verlangt einen zweiten Schritt, zum Beispiel einen Code auf Ihrem Telefon.',
     directoryMore: 'Nur die ersten {count} werden angezeigt. Geben Sie mehr vom Namen ein.',
     addToContacts: 'Zu Kontakten hinzufügen',
     showContact: 'Kontakt anzeigen',

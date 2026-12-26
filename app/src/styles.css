@@ -8049,6 +8049,14 @@ body.dragging-message * {
   font-size: 13px;
   color: var(--text-3);
 }
+.ct-signin {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.ct-signin .link-btn:first-child {
+  margin-left: -2px;
+}
 .ct-none {
   padding: 28px;
 }

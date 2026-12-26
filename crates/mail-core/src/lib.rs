@@ -3260,11 +3260,13 @@ impl Core {
         }
     }
 
-    /// The coworkers matching what's typed, by name.
+    /// The coworkers matching what's typed, by name. (`oauth::SignInNeeded`: `directory_connect`
+    /// again.)
     pub async fn directory_search(&self, account_id: i64, query: &str, limit: usize) -> Result<Vec<directory::Person>> {
-        directory::search(&self.directory(account_id)?, query, limit.clamp(1, 100)).await.map_err(|e| match e.downcast_ref::<oauth::SignInNeeded>() {
-            Some(why) => anyhow!("Microsoft wants you to sign in again ({}). Turn Company directory off and on in Settings › Accounts, on the account's Services tab.", why.0),
-            None => e,
+        directory::search(&self.directory(account_id)?, query, limit.clamp(1, 100)).await.inspect_err(|e| {
+            if let Some(why) = e.downcast_ref::<oauth::SignInNeeded>() {
+                tracing::warn!("the company directory needs a new sign-in: {}", why.0);
+            }
         })
     }
 

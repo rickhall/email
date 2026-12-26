@@ -1633,6 +1633,8 @@ export const zhCN = {
     directoryPrompt: '输入姓名，在公司通讯录中查找。',
     searching: '正在搜索…',
     directoryFailed: '无法搜索通讯录。{error}',
+    directorySignIn: 'Microsoft 要求您重新登录，才能搜索公司通讯录。',
+    directoryStep: '您的组织要求进行第二步验证，例如手机上的验证码。',
     directoryMore: '只显示前 {count} 个。请输入更完整的姓名。',
     addToContacts: '添加到联系人',
     showContact: '显示联系人',

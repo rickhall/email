@@ -2085,6 +2085,9 @@ export const en = {
     directoryPrompt: 'Type a name to find someone in your company’s directory.',
     searching: 'Searching…',
     directoryFailed: 'The directory couldn’t be searched. {error}',
+    /** In its place, with a button to do so; and when it's for a second step. */
+    directorySignIn: 'Microsoft needs you to sign in again to search the company directory.',
+    directoryStep: 'Your organization asks for a second step, such as a code on your phone.',
     directoryMore: 'Only the first {count} are shown. Type more of the name.',
     addToContacts: 'Add to contacts',
     showContact: 'Show contact',

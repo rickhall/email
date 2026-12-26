@@ -610,7 +610,12 @@ async fn directory_disconnect(core: State<'_, Arc<Core>>, account_id: i64) -> Re
 
 #[tauri::command]
 async fn directory_search(core: State<'_, Arc<Core>>, account_id: i64, query: String, limit: usize) -> Res<Vec<mail_core::directory::Person>> {
-    core.directory_search(account_id, &query, limit).await.map_err(err)
+    core.directory_search(account_id, &query, limit).await.map_err(|e| match e.downcast_ref::<mail_core::oauth::SignInNeeded>() {
+        // (The page says this, in the user's language, with a button.)
+        Some(why) if why.second_step() => "sign-in-needed:second-step".into(),
+        Some(_) => "sign-in-needed".into(),
+        None => err(e),
+    })
 }
 
 #[tauri::command]

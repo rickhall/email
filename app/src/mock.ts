@@ -3394,7 +3394,9 @@ export function createMockBackend(): Backend {
       await sleep(300); // the browser sign-in
       if (localStorage.getItem('mock.directoryRefused'))
         throw "The company directory isn't turned on: Microsoft: access_denied. If you didn't turn it down yourself, your organization may need its administrator to approve Email's access to it (Microsoft Graph's User.ReadBasic.All), or may keep its directory closed. Your mail and contacts aren't affected.";
-      localStorage.setItem('mock.directory', JSON.stringify([...directoryOn(), accountId]));
+      localStorage.setItem('mock.directory', JSON.stringify([...new Set([...directoryOn(), accountId])]));
+      // A new sign-in is what it wanted.
+      if (localStorage.getItem('mock.directoryError')?.startsWith('sign-in-needed')) localStorage.removeItem('mock.directoryError');
     },
     async directory_disconnect({ accountId }) {
       await sleep(3);

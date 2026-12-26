@@ -23,6 +23,10 @@ export const enough = (q: string) => q.trim().length >= 2 || /[^\u0000-\u024f]/.
 
 export const searchDirectory = (accountId: number, query: string, limit: number) => api.directorySearch(accountId, query.trim(), limit);
 
+/** What a search failed with when Microsoft wants a new sign-in (for a second step, too). */
+const SIGN_IN = 'sign-in-needed';
+export const needsSignIn = (error: string): 'again' | 'step' | null => (error === SIGN_IN ? 'again' : error === `${SIGN_IN}:second-step` ? 'step' : null);
+
 /** Whether someone found before still matches what's typed now, as the directory matches. */
 export function stillMatches(p: DirectoryPerson, query: string): boolean {
   const q = query.trim().toLowerCase();

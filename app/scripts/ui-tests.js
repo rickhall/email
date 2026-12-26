@@ -7835,6 +7835,30 @@ describe('company directory', () => {
     }
   });
 
+  test('Microsoft wants a new sign-in: the search says so, with a button, then finds people', async () => {
+    const { page, errors, close } = await start({ 'mock.directory': '[3]', 'mock.directoryError': 'sign-in-needed:second-step' });
+    try {
+      await page.reload();
+      await page.click('[aria-label="Address book"]');
+      await page.locator('.ct-source', { hasText: 'Directory' }).click();
+      await page.locator('.ct-search').fill('janet');
+      const says = page.locator('.ct-rows .ct-empty');
+      await says.getByText('Microsoft needs you to sign in again to search the company directory. Your organization asks for a second step').waitFor();
+      await says.getByRole('button', { name: 'Sign in again…' }).click();
+      await says.getByText('Finish in your browser…').waitFor();
+      await page.locator('.ct-row .ct-name', { hasText: 'Janet Roe' }).waitFor();
+      assert.equal(await page.locator('.ct-search').inputValue(), 'janet');
+      // Without a second step, that isn't said.
+      await page.evaluate(() => localStorage.setItem('mock.directoryError', 'sign-in-needed'));
+      await page.locator('.ct-search').fill('jane');
+      await says.getByRole('button', { name: 'Sign in again…' }).waitFor();
+      assert.doesNotMatch(await says.innerText(), /second step|sign-in-needed/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('refused: says so on the account, and it stays off', async () => {
     const { page, errors, close } = await start({ 'mock.directoryRefused': '1' });
     try {
