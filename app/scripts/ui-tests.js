@@ -7863,6 +7863,9 @@ describe('company directory', () => {
         }),
       );
       assert.equal(rows.length, 3);
+      // Contacts and the directory of coworkers one after the other.
+      const names = await page.locator('.st-services > .st-field > :first-child').allInnerTexts();
+      assert.deepEqual(names.map((n) => n.trim()), ['Tags & snooze', 'Outlook contacts', 'Company directory']);
       for (const r of rows) assert.ok(r.aligned && r.gap >= 0 && r.gap < r.after, JSON.stringify(rows));
       assert.deepEqual(errors, []);
     } finally {

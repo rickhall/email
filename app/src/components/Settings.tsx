@@ -1112,6 +1112,9 @@ function AccountPage(props: { d: AccountDetails }) {
           </Match>
           <Match when={tab() === 'services'}>
             <div class="st-services">
+              <Show when={account()?.auth === 'microsoft' ? account() : undefined}>
+                {(a) => <GraphField account={a()} onMessage={setMsg} />}
+              </Show>
               <Show when={account()?.provider === 'gmail' ? account() : undefined}>
                 {(a) => (
                   <Field label={t('settings.account.googleContacts')}>
@@ -1125,9 +1128,6 @@ function AccountPage(props: { d: AccountDetails }) {
                     <GoogleContactsField account={a()} />
                   </Field>
                 )}
-              </Show>
-              <Show when={account()?.auth === 'microsoft' ? account() : undefined}>
-                {(a) => <GraphField account={a()} onMessage={setMsg} />}
               </Show>
               {/* Last: which accounts have one is known a moment later, and nothing above moves. */}
               <Show when={googleStatus()?.directories?.some((d) => d.accountId === props.d.id) ? account() : undefined}>
