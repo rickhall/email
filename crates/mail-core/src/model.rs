@@ -822,6 +822,9 @@ pub struct ActionResult {
     pub op_id: Option<i64>,
     /// True while the action can still be undone (moves wait a few seconds before sending).
     pub undoable: bool,
+    /// Whether the messages went or changed. Without an `op_id` too: one only here (a draft not
+    /// uploaded yet, a message to be sent later) is dropped with nothing for the server to do.
+    pub changed: bool,
 }
 
 /// What emptying Trash or Spam did: how many messages, and the action, to undo while it waits.

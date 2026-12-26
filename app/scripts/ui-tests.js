@@ -11217,6 +11217,63 @@ describe('drafts', () => {
     }
   });
 
+  for (const threaded of [false, true])
+    test(`Drafts: Delete opens the next one, also for one only here: just written, or to be sent later (${threaded ? 'conversations' : 'messages'})`, async () => {
+      const { page, errors, context, close } = await open({
+        threaded,
+        init: `if (!localStorage.getItem('mock.scheduled')) localStorage.setItem('mock.scheduled', JSON.stringify({ 7: { request: {
+          accountId: 1, to: [{ name: 'Jane Doe', addr: 'jane.doe@example.org' }], cc: [], bcc: [], subject: 'Lunch on Friday',
+          html: '<p>Are you free?</p>', attachments: [], replyingTo: null, forwarding: null, draft: null }, sendAt: Date.now() + 86400_000 } }));`,
+      });
+      try {
+        await page.locator('.sidebar .account .folder', { hasText: 'Drafts' }).first().click();
+        const rows = page.locator('.folder-layer .row');
+        await rows.first().waitFor();
+        const write = async (subject) => {
+          await page.bringToFront();
+          const popup = context.waitForEvent('page');
+          await page.keyboard.press('c');
+          const w = await popup;
+          w.on('pageerror', (e) => errors.push(e.message));
+          await w.locator('#cmp-subject').fill(subject);
+          const closed = w.waitForEvent('close');
+          await w.keyboard.press('Escape');
+          await w.getByRole('button', { name: 'Save draft' }).click();
+          await closed;
+          await rows.filter({ hasText: subject }).waitFor();
+        };
+        await write('Plans for Monday');
+        await write('Packing list');
+        await page.bringToFront();
+        const subjects = async () => (await rows.locator('.row-subject').allTextContents()).map((s) => s.trim());
+        await rows.filter({ hasText: 'Packing list' }).click();
+        // One after another, the server's too: the row now in its place is selected and open.
+        let last = 'Packing list';
+        for (let i = 0; i < 4; i++) {
+          const before = await subjects();
+          const at = before.indexOf(last);
+          await page.locator('.folder-layer .row.selected', { hasText: before[at] }).waitFor();
+          await page.locator('.reader h1', { hasText: before[at] }).waitFor();
+          // (A conversation's keys work once it's loaded, as its buttons do.)
+          await page.locator('.act-bar:not(.off)').waitFor();
+          await page.keyboard.press('#');
+          const next = before[at + 1];
+          await page.locator('.folder-layer .row.selected', { hasText: next }).waitFor({ timeout: 5000 });
+          // (Still, once the core has answered and every check of what's selected has run.)
+          await page.waitForTimeout(600);
+          assert.deepEqual(await subjects(), before.filter((_, k) => k !== at));
+          assert.deepEqual((await page.locator('.folder-layer .row.selected .row-subject').allTextContents()).map((s) => s.trim()), [next], `after ${before[at]}`);
+          await page.locator('.reader h1', { hasText: next }).waitFor({ timeout: 5000 });
+          last = next;
+        }
+        // All of them were deleted on the way.
+        for (const s of ['Packing list', 'Plans for Monday', 'Lunch on Friday']) assert.ok(!(await subjects()).includes(s), s);
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    });
+
   test('a draft saved again shows its new text in the reader, without choosing it again', async () => {
     const { page, errors, context, close } = await open({ threaded: false });
     try {

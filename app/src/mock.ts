@@ -2683,6 +2683,8 @@ export function createMockBackend(): Backend {
 
   async function applyAction(action: Action, ids: number[], folderId: number): Promise<ActionResult> {
     let ms = ids.map((id) => byId.get(id)).filter((m): m is MessageSummary => !!m);
+    // (Those only here go at once, with nothing for the server.)
+    let dropped = false;
     // The copy in Sent of a message the server refused is only here: deleting it drops the
     // message (as the core's apply_action does).
     if (action.kind === 'trash' || action.kind === 'deleteForever') {
@@ -2696,14 +2698,24 @@ export function createMockBackend(): Backend {
         const qid = scheduledOf(m.id);
         if (qid != null) takeBackScheduled(qid);
       }
+      // A draft written here isn't on the server yet: deleted, it's gone (one it takes the place
+      // of stays in Trash).
+      const written = ms.filter((m) => m.draftId != null && draftCopies.get(m.draftId)?.m === m);
+      if (written.length) {
+        const all = loadMockDrafts();
+        for (const m of written) delete all[m.draftId!];
+        storeMockDrafts(all);
+        syncDraftCopies();
+      }
+      dropped = ms.some((m) => !byId.has(m.id));
       ms = ms.filter((m) => byId.has(m.id));
-      if (ms.length === 0) return { opId: null, undoable: false };
+      if (ms.length === 0) return { opId: null, undoable: false, changed: dropped };
     }
     if ((action.kind === 'archive' || action.kind === 'move' || action.kind === 'spam') && ms.some((m) => m.sendAt)) {
       throw 'A message to be sent later stays in Drafts until then: edit it to stop it going out, or delete it.';
     }
     const ctx = folders.get(folderId) ?? (ms[0] ? folders.get(ms[0].folderId) : undefined);
-    if (!ctx || ms.length === 0) return { opId: null, undoable: false };
+    if (!ctx || ms.length === 0) return { opId: null, undoable: false, changed: false };
     const acc = accounts.find((a) => a.id === ctx.accountId);
     const flagChange = (fn: (m: MessageSummary) => void) => {
       const touched = new Set<number>();
@@ -2717,7 +2729,7 @@ export function createMockBackend(): Backend {
       }
       emit('messages-changed', { folderIds: [...touched] });
       emit('folders-changed', { accountId: ctx.accountId });
-      return { opId: null, undoable: false };
+      return { opId: null, undoable: false, changed: true };
     };
     let target: Folder | null | undefined;
     switch (action.kind) {
@@ -2780,7 +2792,7 @@ export function createMockBackend(): Backend {
         break;
     }
     const affected = ms.filter((m) => target === null || m.folderId !== target!.id);
-    if (affected.length === 0) return { opId: null, undoable: false };
+    if (affected.length === 0) return { opId: null, undoable: false, changed: dropped };
     const rollback = relocate(affected, target ?? null);
     const opId = nextOpId++;
     const timer = setTimeout(() => {
@@ -2792,7 +2804,7 @@ export function createMockBackend(): Backend {
       }
     }, 5000);
     pendingOps.set(opId, { rollback, timer });
-    return { opId, undoable: true };
+    return { opId, undoable: true, changed: true };
   }
 
   // ---- tags (Thunderbird-compatible keywords; definitions are local)
@@ -3768,7 +3780,7 @@ export function createMockBackend(): Backend {
       const f = folders.get(folderId);
       if (f?.role !== 'trash' && f?.role !== 'junk') throw 'Only Trash and Spam can be emptied.';
       const ids = (folderMsgs.get(folderId) ?? []).map((m) => m.id);
-      const r = ids.length ? await applyAction({ kind: 'deleteForever' }, ids, folderId) : { opId: null, undoable: false };
+      const r = ids.length ? await applyAction({ kind: 'deleteForever' }, ids, folderId) : { opId: null, undoable: false, changed: false };
       return { count: ids.length, ...r };
     },
     async apply_action({ action, messageIds, folderId }) {
@@ -3826,7 +3838,7 @@ export function createMockBackend(): Backend {
         arriveIn(target, ms);
       }, 5000);
       pendingOps.set(opId, { rollback: () => {}, timer });
-      return { opId, undoable: true };
+      return { opId, undoable: true, changed: true };
     },
     async undo_action({ opId }) {
       // As slow as the real core's (a transaction behind IPC): what the UI does meanwhile shows.

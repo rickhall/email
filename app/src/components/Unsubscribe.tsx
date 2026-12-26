@@ -236,7 +236,7 @@ async function moveAll(action: Action, mail: MessageSummary[]) {
     const results = await Promise.all([...byFolder].map(([folderId, ids]) => api.applyAction(action, ids, folderId)));
     settled();
     const ops = results.filter((r) => r.opId != null && r.undoable).map((r) => r.opId!);
-    if (!results.some((r) => r.opId != null)) putBack?.();
+    if (!results.some((r) => r.changed)) putBack?.();
     const undoLeft = ops.length ? started + UNDO_WINDOW_MS - 300 - Date.now() : 0;
     const n = mail.length;
     const toast = showToast({

@@ -863,6 +863,9 @@ export interface ActionResult {
   /** null when nothing was queued (e.g. no-op, or read/star which apply at once) */
   opId: number | null;
   undoable: boolean;
+  /** the messages went or changed: without an `opId` too, for one that was only here (a draft
+   *  not uploaded yet, a message to be sent later) */
+  changed: boolean;
 }
 
 export interface ActionFailedPayload {

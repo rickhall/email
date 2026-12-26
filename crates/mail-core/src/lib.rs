@@ -1805,9 +1805,10 @@ impl Core {
                 }
             }
             if kept.is_empty() {
-                return Ok(ActionResult { op_id: None, undoable: false });
+                return Ok(ActionResult { op_id: None, undoable: false, changed: !message_ids.is_empty() });
             }
         }
+        let dropped = !kept.is_empty() && kept.len() < message_ids.len();
         let message_ids = if kept.is_empty() { message_ids } else { &kept };
         if matches!(action, actions::Action::Archive | actions::Action::Move { .. } | actions::Action::Spam) {
             for &id in message_ids {
@@ -1826,7 +1827,8 @@ impl Core {
                 }
             }
         }
-        let result = queue_action(&self.store, &self.events, action, message_ids, folder_id)?;
+        let mut result = queue_action(&self.store, &self.events, action, message_ids, folder_id)?;
+        result.changed |= dropped;
         if result.op_id.is_some() {
             if let Some(s) = self.running.lock().unwrap().get(&account_id) {
                 s.wake_outbox();
@@ -1951,7 +1953,7 @@ impl Core {
         if let Some(s) = self.running.lock().unwrap().get(&account_id) {
             s.wake_outbox();
         }
-        Ok(ActionResult { op_id: Some(op_id), undoable: true })
+        Ok(ActionResult { op_id: Some(op_id), undoable: true, changed: true })
     }
 
     /// Move messages viewed in `folder_id` to `target_folder_id`, a folder of another account
@@ -2027,7 +2029,7 @@ impl Core {
                 tracing::warn!("keeping a chat's mark: {e:#}");
             }
         }
-        Ok(ActionResult { op_id: Some(op_id), undoable: planned.delay_ms > 0 })
+        Ok(ActionResult { op_id: Some(op_id), undoable: planned.delay_ms > 0, changed: true })
     }
 
     /// A conversation is shown as a chat on every device (#131): the `$chat` keyword
@@ -2196,7 +2198,7 @@ impl Core {
         }
         let ids = self.store.all_in_folder(folder_id)?;
         let action = if ids.is_empty() {
-            ActionResult { op_id: None, undoable: false }
+            ActionResult { op_id: None, undoable: false, changed: false }
         } else {
             self.apply_action(actions::Action::DeleteForever, &ids, folder_id)?
         };
@@ -4393,7 +4395,7 @@ pub(crate) fn queue_action(
     let _ = events.send(CoreEvent::MessagesChanged { folder_ids: changed });
     let _ = events.send(CoreEvent::FoldersChanged { account_id });
     if planned.ops.is_empty() {
-        return Ok(ActionResult { op_id: None, undoable: false });
+        return Ok(ActionResult { op_id: None, undoable: false, changed: false });
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
     // Ops run in queue order among those due, so an op that looks its message up (a copy an
@@ -4410,7 +4412,7 @@ pub(crate) fn queue_action(
         &serde_json::to_string(&planned.folders)?,
         not_before,
     )?;
-    Ok(ActionResult { op_id: Some(op_id), undoable: planned.delay_ms > 0 })
+    Ok(ActionResult { op_id: Some(op_id), undoable: planned.delay_ms > 0, changed: true })
 }
 
 /// Addresses never suggested: the user's own, and those they removed from the suggestions.
@@ -5155,10 +5157,12 @@ mod local_draft_tests {
         for action in [actions::Action::Trash, actions::Action::DeleteForever] {
             let id = copy_of(if matches!(action, actions::Action::Trash) { a } else { b });
             let r = core.apply_action(action, &[id], drafts).unwrap();
-            assert_eq!(r.op_id, None, "nothing for the server");
+            assert_eq!((r.op_id, r.changed), (None, true), "gone, with nothing for the server");
         }
         assert!(core.store.list_messages(drafts, 0, 10).unwrap().messages.is_empty());
         assert!(core.store.draft(a).unwrap().is_none() && core.store.draft(b).unwrap().is_none());
+        // Nothing to delete: nothing changed.
+        assert!(!core.apply_action(actions::Action::Trash, &[], drafts).unwrap().changed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5195,7 +5199,7 @@ mod local_draft_tests {
             let (q, copy) = queue(&format!("{action:?}"));
             core.store.fail_outgoing(q, "535 5.7.139 Authentication unsuccessful").unwrap();
             let r = core.apply_action(action, &[copy], sent).unwrap();
-            assert_eq!(r.op_id, None, "nothing for the server");
+            assert_eq!((r.op_id, r.changed), (None, true), "gone, with nothing for the server");
             assert_eq!(core.store.cancel_outgoing(q).unwrap(), None, "no longer queued");
         }
         assert!(core.store.list_messages(sent, 0, 10).unwrap().messages.is_empty());
@@ -5323,7 +5327,7 @@ mod local_draft_tests {
         assert_eq!(core.edit_scheduled(rows(drafts)[0].id).await.unwrap().draft, Some(serde_json::json!({ "subject": "Lunch" })));
         core.send_message(req(Some(now + day))).await.unwrap();
         let r = core.apply_action(actions::Action::Trash, &[rows(drafts)[0].id], drafts).unwrap();
-        assert_eq!(r.op_id, None);
+        assert_eq!((r.op_id, r.changed), (None, true));
         assert_eq!((rows(drafts).len(), core.store.next_outgoing_due(acct.id).unwrap()), (0, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
