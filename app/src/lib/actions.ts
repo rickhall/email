@@ -13,6 +13,7 @@ import {
   selectedThreadId,
   selectMessage,
   selectThread,
+  picked,
   setPicked,
   threaded,
 } from '../state';
@@ -39,8 +40,8 @@ export interface ListNav {
   /** Re-sync the list's keyboard index to the current selection. */
   sync(): void;
   /** Drop several rows (own action on rows picked together) and select the row now where the
-   *  first of them was. */
-  removeMany(items: number[]): void;
+   *  first of them was (with `keepOpen`, the open row stays open: they weren't it). */
+  removeMany(items: number[], keepOpen?: boolean): void;
   /** Taken before `advance` or `removeMany` drop rows the core hasn't stored the removal of yet:
    *  until the returned function is called (stored, or refused) a page read may still have
    *  them, so it isn't shown but read again after. */
@@ -140,6 +141,9 @@ export interface RunOpts {
   /** rows picked together (message or conversation ids): dropped from the list when this
    *  removes them, picked again on undo */
   items?: number[];
+  /** with `items`: the open row and the rows picked are left as they are (an action on one
+   *  row beside them, a swipe) */
+  keepOpen?: boolean;
   /** folder the messages are being viewed in (apply_action's folderId) */
   folderId: number;
   /** open the next older item first when this removes what's being viewed */
@@ -202,9 +206,12 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
   const inSearch = searchActive();
   // The list holds back pages read before the core has the change.
   const settle = removing && (many ? !inSearch : o.advance && !inSearch) ? (nav?.hold() ?? (() => {})) : () => {};
+  // The rows picked before (with `keepOpen` they stay picked, but for those this takes away),
+  // picked again if it fails or changes nothing.
+  const pickedBefore = [...picked()];
   if (many) {
-    if (!inSearch) nav?.removeMany(o.items!);
-    setPicked([]);
+    if (!inSearch) nav?.removeMany(o.items!, o.keepOpen);
+    setPicked(o.keepOpen ? pickedBefore.filter((id) => !o.items!.includes(id)) : []);
   } else if (removing && o.advance) {
     // Own action: open the next older item right away (the "left this folder → blank pane"
     // rule is for changes made elsewhere).
@@ -216,7 +223,7 @@ export async function runAction(action: Action, o: RunOpts): Promise<void> {
   const putBack = () => {
     if (many) {
       nav?.refresh();
-      setPicked(o.items!);
+      setPicked(o.keepOpen ? pickedBefore : o.items!);
       return;
     }
     if (!prev) return;
@@ -312,7 +319,7 @@ async function undo(entry: UndoEntry) {
   // a conversation opened earlier would find nothing in this folder and close again.
   if (entry.items && entry.nav && entry.nav === activeNav()) {
     entry.nav.refresh();
-    setPicked(entry.items);
+    if (entry.items.length > 1) setPicked(entry.items);
   } else if (entry.removed && entry.nav && entry.nav === activeNav()) entry.nav.putBack(entry.removed);
   else if (entry.prev != null && currentId() === entry.next) restore(entry.prev);
 }

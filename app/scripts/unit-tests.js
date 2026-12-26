@@ -23,6 +23,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { devConfig, tauriArgs } from './tauri-args.js';
 import { translator } from '../src/lib/i18n.ts';
 import { highlightRegex, parseQuery, parseTree, positive } from '../src/lib/query.ts';
+import { newSwipe, swipeActsOnLift, swipeOffset, swipePast, swipeSpeed, swipeProgress, swipeSide, swipeStep, swipeWait, wheelPixels } from '../src/lib/swipe.ts';
 import { en } from '../src/locales/en.ts';
 import { da } from '../src/locales/da.ts';
 import { de } from '../src/locales/de.ts';
@@ -668,6 +669,112 @@ test('quotes: a "-- " signature under the quote still folds it, shown under the 
   // A line ending a sentence above an attribution stays with the reply.
   r = analyzePlain(`Thanks, that helps.\nOn Tue Jane Doe wrote:\n${quote}\n`);
   assert.equal(r.collapsed[0].text, 'On Tue Jane Doe wrote:');
+});
+
+// ------------------------------------------------------------- swiping a row
+
+/** The wheel events of a swipe: `n` of them, `dx` and `dy` each, `gap` ms apart from `at`. */
+const wheel = (s, n, dx, dy, at = 0, gap = 16) => {
+  for (let i = 0; i < n; i++) s = swipeStep(s, dx, dy, at + i * gap);
+  return s;
+};
+test('a swipe is sideways scrolling, and the row follows it', () => {
+  const s = wheel(newSwipe(), 3, 10, 0);
+  assert.equal(s.axis, 'x');
+  assert.equal(swipeSide(s), 'left', 'scrolled right: the content moved left with the fingers');
+  assert.ok(swipeOffset(s, 400) < 0, 'the row follows to the left');
+  assert.equal(swipeSide(wheel(newSwipe(), 12, -10, 0)), 'right');
+  assert.ok(Math.abs(swipeOffset(wheel(newSwipe(), 80, 20, 0), 400) + 200) < 1e-6, 'and goes no further than where the bar is full (half the row)');
+});
+
+test('scrolling up and down, even with a little sideways, is not a swipe', () => {
+  const s = wheel(newSwipe(), 30, 3, 20);
+  assert.equal(s.axis, 'y');
+  assert.equal(swipeSide(s), null);
+  assert.equal(swipePast(s, 400), false);
+  assert.equal(swipeOffset(s, 400), 0);
+});
+
+test('the swipe acts when the bar is full, however fast or slow: only the distance counts', () => {
+  // Half of a 400 px row: 200 px.
+  assert.equal(swipePast(wheel(newSwipe(), 39, 5, 0, 0, 40), 400), false, '195 px, slowly');
+  assert.equal(swipePast(wheel(newSwipe(), 40, 5, 0, 0, 40), 400), true, '200 px, slowly');
+  assert.equal(swipePast(wheel(newSwipe(), 5, 40, 0, 0, 4), 400), true, '200 px, at once');
+  assert.equal(swipePast(wheel(newSwipe(), 5, 30, 0, 0, 4), 400), false, '150 px, at once');
+  assert.ok(swipeProgress(wheel(newSwipe(), 20, 5, 0, 0, 40), 400) === 0.5);
+  assert.equal(swipeProgress(wheel(newSwipe(), 80, 5, 0, 0, 40), 400), 1);
+});
+
+test('going back takes the row back: stopping and going on is the same swipe', () => {
+  let s = wheel(newSwipe(), 30, 5, 0, 0, 16);
+  assert.equal(swipePast(s, 400), false);
+  // Back toward where it began.
+  s = wheel(s, 20, -5, 0, 500, 16);
+  assert.ok(Math.abs(s.x - 50) < 1e-6);
+  // Held still for half a second (fingers down, nothing sent), then on: the same swipe.
+  const held = swipeStep(s, 5, 0, 500 + 20 * 16 + 500);
+  assert.equal(held.began, false);
+  assert.equal(held.x, s.x + 5);
+  // Left alone for good, it is over, and the next is a new one.
+  assert.equal(swipeStep(s, 5, 0, 500 + 20 * 16 + 800).began, true);
+  assert.ok(swipeWait(s) >= 700);
+  assert.ok(swipeWait(wheel(newSwipe(), 30, 3, 20)) < 700, 'up and down is over sooner');
+});
+
+test('a swipe begun while the last one’s momentum goes on is a new one', () => {
+  let s = { ...wheel(newSwipe(), 12, 20, 0, 0, 8), done: true };
+  s = { ...s, last: 18 };
+  const before = s.x;
+  // The tail goes on, and changes nothing.
+  s = swipeStep(s, 10, 0, 120);
+  assert.equal(s.done, true);
+  assert.equal(s.x, before);
+  assert.equal(s.began, false);
+  // A step much larger than the last: someone swiping again, right away.
+  const again = swipeStep(s, 30, 0, 130);
+  assert.equal(again.began, true);
+  assert.equal(again.done, false);
+  assert.equal(again.x, 30);
+  // The other way round too.
+  assert.equal(swipeStep(s, -6, 0, 130).began, true);
+  // And after a pause, as ever.
+  assert.equal(swipeStep(s, 2, 0, 600).began, true);
+});
+
+test('the end of a momentum tail, its steps jumping about by a pixel or two, is not a new swipe', () => {
+  let s = { ...wheel(newSwipe(), 12, 20, 0, 0, 8), done: true, last: 1 };
+  for (const [dx, at] of [[1, 100], [3, 116], [1, 132], [5, 148], [2, 164], [-2, 180], [-5, 196]]) {
+    s = swipeStep(s, dx, 0, at);
+    assert.equal(s.began, false, `a step of ${dx}`);
+    assert.equal(s.done, true);
+  }
+});
+
+test('where the fingers lifting is known, it acts by how far it went, or how fast', () => {
+  // Half of a 400 px row: 200 px.
+  const slow = (n) => wheel(newSwipe(), n, 5, 0, 0, 40);
+  assert.equal(swipeActsOnLift(slow(34), 400), false, '170 px, slowly (and 15 px more at its speed)');
+  assert.equal(swipeActsOnLift(slow(40), 400), true, '200 px, slowly');
+  // A third of the way, slowly or slowing down: no. At speed: yes.
+  assert.equal(swipeActsOnLift(slow(27), 400), false, '135 px, slowly');
+  const flick = wheel(newSwipe(), 6, 22, 0, 0, 10);
+  assert.ok(swipeSpeed(flick) > 1.5, 'about 2 px/ms');
+  assert.equal(swipeActsOnLift(flick, 400), true, '132 px at 2 px/ms');
+  const slowed = wheel(flick, 8, 1, 0, 60 + 10, 16);
+  assert.equal(swipeActsOnLift(slowed, 400), false, 'the same, slowed down before lifting');
+  // Hardly anywhere, however fast: no. And a burst of events at once isn't fast.
+  assert.equal(swipeActsOnLift(wheel(newSwipe(), 3, 8, 0, 0, 2), 400), false);
+  assert.equal(swipeSpeed(wheel(newSwipe(), 5, 20, 0, 0, 1)), 0);
+  // Held as long as anyone likes, with the word for the fingers lifting.
+  const held = swipeStep(wheel(newSwipe(), 10, 5, 0, 0, 16), 5, 0, 3000, 4000);
+  assert.equal(held.began, false);
+  assert.equal(swipeOffset(wheel(newSwipe(), 80, 20, 0), 400, 0.5, true) + 340 < 1e-6, true, 'and goes further than the bar is full');
+});
+
+test('wheel lines and pages are taken as pixels', () => {
+  assert.deepEqual(wheelPixels({ deltaX: 2, deltaY: 1, deltaMode: 1 }), [32, 16]);
+  assert.deepEqual(wheelPixels({ deltaX: 1, deltaY: 0, deltaMode: 2 }, 500), [500, 0]);
+  assert.deepEqual(wheelPixels({ deltaX: 3, deltaY: 4, deltaMode: 0 }), [3, 4]);
 });
 
 // ------------------------------------------------------------- a conversation as a chat (#131)
