@@ -17,6 +17,9 @@ import { t } from './locales';
 const [accounts, setAccounts] = createSignal<Account[] | null>(null);
 /** Whether account `id` is muted (#110): its counts subdued, Next unread passes it by. */
 export const mutedAccount = (id: number | undefined): boolean => id != null && !!accounts()?.find((a) => a.id === id)?.muted;
+/** Folder `f`'s count is gray, in the sidebar and on the rail: its account is muted (#110), or it
+ *  counts drafts, which aren't new mail. */
+export const quietCount = (f: Folder): boolean => mutedAccount(f.accountId) || f.role === 'drafts';
 
 /** Where the order was kept before the core kept it: moved there once, then dropped. */
 const OLD_ORDER_KEY = 'ui.accountOrder';

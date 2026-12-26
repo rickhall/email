@@ -4,7 +4,7 @@ import { accountMenu, folderMenu, savedSearchMenu } from './ContextMenu';
 import { hint } from '../lib/shortcuts';
 import { createStore } from 'solid-js/store';
 import { api, errorMessage, type Account, type Folder, type FolderRole, type GoogleLink, type SyncStatus } from '../api';
-import { checkNow, checking, contactsStatus, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, mutedAccount, chatsAccount, setChatsAccount } from '../state';
+import { checkNow, checking, contactsStatus, folderById, foldersByAccount, moveAccount, selectedFolderId, selectFolder, syncByAccount, accounts, mainView, setMainView, accountName, accountTitle, mutedAccount, quietCount, chatsAccount, setChatsAccount } from '../state';
 import { accountsWithChats, chats, chatsToChoose, unreadChats } from '../lib/chats';
 import { ChatList } from './ChatList';
 import { AccountDot } from './FolderSwitcher';
@@ -497,10 +497,7 @@ export function SyncFooter(props: { compact?: boolean }) {
   );
 }
 
-/** Its count is gray: its account is muted (#110), or it counts drafts, which aren't new mail. */
-const quiet = (f: Folder) => mutedAccount(f.accountId) || f.role === 'drafts';
-
-/** `muted`: it's there but doesn't ask for attention (`quiet`). `unsent`:
+/** `muted`: it's there but doesn't ask for attention (`quietCount`). `unsent`:
  *  messages of ours that couldn't be sent, in red (muted or not), in place of the count. */
 function Badge(props: { n: number; muted?: boolean; unsent?: number }) {
   return (
@@ -601,7 +598,7 @@ function FolderRow(props: { folder: Folder; depth: number; role?: boolean; fav?:
             not the name mail goes out under, often the same for all of one person's accounts). */}
         <span class="folder-sub">{acct() ? accountName(acct()!) : ''}</span>
       </Show>
-      <Badge n={badgeFor(props.folder)} muted={quiet(props.folder)} unsent={props.folder.unsent} />
+      <Badge n={badgeFor(props.folder)} muted={quietCount(props.folder)} unsent={props.folder.unsent} />
     </button>
   );
 }
@@ -705,7 +702,7 @@ function TreeItem(props: { node: TreeNode }) {
           <FolderIcon />
         </span>
         <span class="folder-name">{n().name}</span>
-        <Show when={n().folder}>{(f) => <Badge n={badgeFor(f())} muted={quiet(f())} unsent={f().unsent} />}</Show>
+        <Show when={n().folder}>{(f) => <Badge n={badgeFor(f())} muted={quietCount(f())} unsent={f().unsent} />}</Show>
       </div>
       <Show when={hasKids() && open()}>
         <div role="group">

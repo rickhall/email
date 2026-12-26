@@ -10908,6 +10908,12 @@ describe('a message that failed to send', () => {
       assert.equal(await draftsOf(page).locator('.badge.muted').count(), 1);
       const inbox = page.locator('.sidebar .account').first().locator('.folder', { hasText: /^Inbox/ }).first();
       assert.equal(await inbox.locator('.badge:not(.muted)').count(), 1);
+      // The same with the sidebar collapsed.
+      await page.locator('[aria-label^="Collapse sidebar"]').first().click();
+      const rail = (name) => page.locator(`.rail .rail-btn[aria-label*="${name}"]`).filter({ has: page.locator('.rail-badge') }).first();
+      await rail('Drafts').waitFor();
+      assert.equal(await rail('Drafts').locator('.rail-badge.muted').count(), 1);
+      assert.equal(await rail('Inbox').locator('.rail-badge:not(.muted)').count(), 1);
       assert.deepEqual(errors, []);
     } finally {
       await close();

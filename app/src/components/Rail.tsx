@@ -6,7 +6,7 @@ import { hint } from '../lib/shortcuts';
 import type { Account, Folder } from '../api';
 import { flyout, setFlyout, toggleSidebar } from '../lib/layout';
 import { DRAG } from '../lib/platform';
-import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle, mutedAccount, chatsAccount, setChatsAccount } from '../state';
+import { accountMark, accounts, folderById, foldersByAccount, mainView, selectedFolderId, selectFolder, setMainView, accountName, accountTitle, quietCount, chatsAccount, setChatsAccount } from '../state';
 import { BellOffIcon, ChatsIcon, FoldersIcon, PeopleIcon, RoleIcon, SidebarIcon, TagIcon } from './Icons';
 import { ContactSources } from './ContactSources';
 import { sourcesToChoose } from '../lib/contactSources';
@@ -47,7 +47,7 @@ function RailFolder(props: { f: Folder; acct?: string }) {
     >
       <RoleIcon role={props.f.role ?? (isInboxPath(props.f) ? 'inbox' : null)} size={17} />
       <Show when={props.f.unsent || n() > 0}>
-        <span class="rail-badge" classList={{ muted: !props.f.unsent && mutedAccount(props.f.accountId), unsent: props.f.unsent > 0 }}>
+        <span class="rail-badge" classList={{ muted: !props.f.unsent && quietCount(props.f), unsent: props.f.unsent > 0 }}>
           {compact(props.f.unsent || n())}
         </span>
       </Show>
