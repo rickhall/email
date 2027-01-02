@@ -797,6 +797,7 @@ where
 {
     let mut backoff = Duration::from_secs(1);
     let mut check = shared.check.subscribe();
+    let mut woke = imap::wake_watch();
     loop {
         let started = std::time::Instant::now();
         let limited;
@@ -830,20 +831,26 @@ where
         if started.elapsed() > Duration::from_secs(60) {
             backoff = Duration::from_secs(1);
         }
-        // Checking for new mail (the user asked) ends the wait: after an outage it has grown to
-        // two minutes, long after the network is back. Only a check asked for from now on; not
-        // at the connection limit, where retrying sooner only makes it worse.
-        check.mark_unchanged();
-        let checked = tokio::select! {
-            _ = tokio::time::sleep(backoff) => false,
-            r = check.changed(), if !limited => r.is_ok(),
-        };
-        if checked {
-            tracing::info!(account = shared.account.email, task = name, "checking now: reconnecting without waiting");
+        if let Some(why) = wait_to_retry(backoff, limited, &mut check, &mut woke).await {
+            tracing::info!(account = shared.account.email, task = name, "{why}: reconnecting without waiting");
             backoff = Duration::from_secs(1);
         } else {
             backoff = (backoff * 2).min(Duration::from_secs(120));
         }
+    }
+}
+
+/// Wait `backoff` before connecting again. Ended sooner (and why) by the user checking for new
+/// mail, or by the computer waking from sleep: after an outage the wait has grown to two minutes,
+/// long after the network is back. Only a check asked for from now on, but also a wake since the
+/// last wait: that's what broke the connection. Not at the connection limit (`limited`), where
+/// retrying sooner only makes it worse.
+async fn wait_to_retry(backoff: Duration, limited: bool, check: &mut watch::Receiver<u64>, woke: &mut watch::Receiver<u64>) -> Option<&'static str> {
+    check.mark_unchanged();
+    tokio::select! {
+        _ = tokio::time::sleep(backoff) => None,
+        r = check.changed(), if !limited => r.is_ok().then_some("checking now"),
+        r = woke.changed(), if !limited => r.is_ok().then_some("woke from sleep"),
     }
 }
 
@@ -2881,6 +2888,50 @@ mod snooze_tests;
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+
+    /// The wait before connecting again ends with a check for new mail, or a wake from sleep:
+    /// one since the last wait too, which is what broke the connection. Not at the limit.
+    #[tokio::test]
+    async fn a_wake_ends_the_wait_to_connect_again() {
+        let (check_tx, mut check) = watch::channel(0);
+        let (woke_tx, mut woke) = watch::channel(0);
+        let long = Duration::from_secs(120);
+        /// What ended it; an error: still waiting after a moment.
+        async fn ended(wait: impl std::future::Future<Output = Option<&'static str>>) -> Result<Option<&'static str>, tokio::time::error::Elapsed> {
+            tokio::time::timeout(Duration::from_millis(200), wait).await
+        }
+        // Nothing happens: it's waited out.
+        assert!(ended(wait_to_retry(long, false, &mut check, &mut woke)).await.is_err());
+        assert_eq!(ended(wait_to_retry(Duration::from_millis(20), false, &mut check, &mut woke)).await.unwrap(), None);
+        // The computer wakes while it waits.
+        let wakes = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            woke_tx.send_modify(|n| *n += 1);
+        };
+        let (why, ()) = tokio::join!(ended(wait_to_retry(long, false, &mut check, &mut woke)), wakes);
+        assert_eq!(why.unwrap(), Some("woke from sleep"));
+        // It woke before the connection was found broken: once, not for every wait after that.
+        woke_tx.send_modify(|n| *n += 1);
+        assert_eq!(ended(wait_to_retry(long, false, &mut check, &mut woke)).await.unwrap(), Some("woke from sleep"));
+        assert!(ended(wait_to_retry(long, false, &mut check, &mut woke)).await.is_err());
+        // A check asked for before is another connection's; one from now on counts.
+        check_tx.send_modify(|n| *n += 1);
+        assert!(ended(wait_to_retry(long, false, &mut check, &mut woke)).await.is_err());
+        let asks = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            check_tx.send_modify(|n| *n += 1);
+        };
+        let (why, ()) = tokio::join!(ended(wait_to_retry(long, false, &mut check, &mut woke)), asks);
+        assert_eq!(why.unwrap(), Some("checking now"));
+        // Too many connections: sooner would only make it worse.
+        woke_tx.send_modify(|n| *n += 1);
+        let asks = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            check_tx.send_modify(|n| *n += 1);
+        };
+        let (why, ()) = tokio::join!(ended(wait_to_retry(long, true, &mut check, &mut woke)), asks);
+        assert!(why.is_err());
+    }
 
     #[test]
     fn counts_that_stay_wrong_have_a_folder_synced_once_an_hour_and_a_change_at_once() {
