@@ -1573,17 +1573,22 @@ export function MessageList(props: {
   }
   /** The rows below `gone` (which has slid off) slide up by its height, and its bar closes to nothing, and they stay so until
    *  the returned animations are canceled. The list places a row by `translateY`. Resolves
-   *  when they have arrived. */
+   *  when they have arrived. The groups' headers below go along; the last message of a group
+   *  takes its header with it, so they close over that too. */
   function closeGap(gone: HTMLElement): Promise<Animation[]> {
     const place = (el: HTMLElement) => Number(/translateY\(([-\d.]+)px\)/.exec(el.style.transform)?.[1] ?? NaN);
     const top = place(gone);
     const h = gone.getBoundingClientRect().height;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches || Number.isNaN(top) || !h) return Promise.resolve([]);
     const held: Animation[] = [];
-    for (const el of scrollEl.querySelectorAll<HTMLElement>('.row[data-id]')) {
-      const y = place(el);
+    const i = model.indexOfId(Number(gone.dataset.id));
+    const by = h + (startsGroup(groups(), i)?.count === 1 ? GROUP_HEAD : 0);
+    for (const el of scrollEl.querySelectorAll<HTMLElement>('.row[data-id], .group-box')) {
+      const row = el.classList.contains('row');
+      const y = row ? place(el) : parseFloat(el.style.top);
       if (el === gone || !(y > top)) continue;
-      held.push(el.animate([{ transform: `translateY(${y}px)` }, { transform: `translateY(${y - h}px)` }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }));
+      const from = row ? y : 0;
+      held.push(el.animate([{ transform: `translateY(${from}px)` }, { transform: `translateY(${from - by}px)` }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }));
     }
     // The red bar the row left over closes with the gap: its height shrinks away as the rows rise.
     const bar = gone.querySelector<HTMLElement>('.swipe-bar');

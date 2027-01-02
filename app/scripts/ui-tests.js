@@ -13462,6 +13462,64 @@ describe('swiping a row sideways', () => {
     }
   });
 
+  // (30: a header's height. A group's last message takes its header with it.)
+  for (const [which, more] of [['the last before another group’s header', 0], ['a group’s only one', 30]]) {
+    test(`a deleted row’s gap closes with the headers below moving along with the rows (${which})`, async () => {
+      const { page, errors, close } = await openOn({ threaded: false });
+      try {
+        const rows = page.locator('.folder-layer .row');
+        const last = page.locator('.folder-layer .row.before-group').first();
+        if (more) {
+          // All of the first group but its last: picked together, and deleted.
+          const n = await last.evaluate((e) => [...document.querySelectorAll('.folder-layer .row')].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).indexOf(e));
+          await rows.first().click();
+          await rows.nth(n - 1).click({ modifiers: ['Shift'] });
+          // (The key acts on them once the pane beside the list knows them.)
+          await page.waitForFunction((n) => document.querySelectorAll('.multi-list li').length === n, n);
+          await page.keyboard.press('#');
+          await page.locator('.confirm-backdrop .btn.danger').click(); // (that many: it asks)
+          await page.waitForFunction(() => document.querySelector('.folder-layer .row')?.classList.contains('before-group'));
+          await page.waitForTimeout(300);
+        } else {
+          await last.evaluate((e) => (e.closest('.list-scroll').scrollTop += e.getBoundingClientRect().top - 350));
+          await page.waitForTimeout(300);
+        }
+        const id = await last.getAttribute('data-id');
+        const row = page.locator(`.folder-layer .row[data-id="${id}"]`);
+        const { y: at, height } = await row.boundingBox();
+        // Each frame: how far the header below it and the row after that are from where they were.
+        await page.evaluate(([gone, at]) => {
+          const top = (e) => e?.getBoundingClientRect().top;
+          const below = (sel) => [...document.querySelectorAll(`.folder-layer ${sel}`)].filter((e) => top(e) > at + 1).sort((a, b) => top(a) - top(b))[0];
+          const name = below('.group-head').querySelector('.group-label').textContent;
+          const next = below('.row').dataset.id;
+          const head = () => [...document.querySelectorAll('.folder-layer .group-head')].find((h) => h.querySelector('.group-label').textContent === name);
+          const now = () => [top(head()), top(document.querySelector(`.folder-layer .row[data-id="${next}"]`))];
+          const was = now();
+          window.__moved = [];
+          const look = () => {
+            const [h, r] = now();
+            window.__moved.push({ head: was[0] - h, row: was[1] - r, there: !!document.querySelector(`.folder-layer .row[data-id="${gone}"]`) });
+            requestAnimationFrame(look);
+          };
+          look();
+        }, [id, at]);
+        await swipe(page, row, 320);
+        await row.waitFor({ state: 'detached' });
+        await page.waitForTimeout(500);
+        const moved = await page.evaluate(() => window.__moved);
+        for (const m of moved) assert.ok(Math.abs(m.head - m.row) < 1, `the header is with the rows (${m.head}, ${m.row})`);
+        assert.ok(moved.some((m) => m.there && m.head > 1 && m.head < height + more - 1), 'sliding');
+        assert.ok(Math.abs(moved.at(-1).head - height - more) < 1, `up by ${height + more} (${moved.at(-1).head})`);
+        const left = moved.filter((m) => m.there).at(-1);
+        assert.ok(Math.abs(left.head - height - more) < 1, `and there before the row has gone: nothing jumps then (${left.head})`);
+        assert.deepEqual(errors, []);
+      } finally {
+        await close();
+      }
+    });
+  }
+
   test('the row follows the swipe over a strip that names the action', async () => {
     const { page, errors, close } = await openOn({ threaded: false });
     try {
