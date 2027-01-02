@@ -1228,8 +1228,9 @@ export function createMockBackend(): Backend {
   }
 
   /** Tests: a reply from Jane coming into a `?chat` sample now, its body not yet downloaded (as
-   *  new mail is, for a moment); its id. Set by `addChatSamples`. */
-  let chatArrival: ((subject: string, text: string) => number | null) | null = null;
+   *  new mail is, for a moment); its id. With `sent`, the user's own, sent from another device: in
+   *  Sent, there and read. Set by `addChatSamples`. */
+  let chatArrival: ((subject: string, text: string, sent?: boolean) => number | null) | null = null;
   /** Tests: the messages whose body was asked for (`get_message`). */
   const bodiesRead = new Set<number>();
   /** Those read before they're opened (`ahead`). */
@@ -1339,9 +1340,12 @@ export function createMockBackend(): Backend {
       }
     };
 
-    chatArrival = (subject, text) => {
-      const tid = [...threads.entries()].find(([, l]) => l[0]?.subject === subject)?.[0];
-      const inbox = folders.get(inboxId);
+    chatArrival = (subject, text, own) => {
+      // (The newest of that name. A message on its own isn't among the threads yet.)
+      const first = folderMsgs.get(inboxId)?.find((m) => m.subject === subject);
+      if (first && !threads.has(threadOf(first))) addToThread(first.id, first);
+      const tid = first ? threadOf(first) : [...threads.entries()].find(([, l]) => l[0]?.subject === subject)?.[0];
+      const inbox = own ? sent : folders.get(inboxId);
       if (tid == null || !inbox) return null;
       const list = threads.get(tid)!;
       const last = list[list.length - 1]!;
@@ -1349,11 +1353,11 @@ export function createMockBackend(): Backend {
         id: nextMsgId++,
         folderId: inbox.id,
         subject: `Re: ${subject}`,
-        fromName: jane.name,
-        fromAddr: jane.addr,
+        fromName: own ? me.name : jane.name,
+        fromAddr: own ? me.addr : jane.addr,
         date: Math.floor(Date.now() / 1000),
         snippet: null,
-        unread: true,
+        unread: !own,
         flagged: false,
         hasAttachments: false,
         hasBody: false,
@@ -1363,11 +1367,11 @@ export function createMockBackend(): Backend {
         sending: false,
         sendFailed: false,
         draftId: null,
-        to: [me],
+        to: [own ? jane : me],
         repliesTo: last.id,
       };
       meta.set(m.id, { kind: 'person', seed: m.id, accountId, attachments: [], cc: false, threadId: tid });
-      quoteSampleFor.set(m.id, { label: 'chat', from: jane, text });
+      quoteSampleFor.set(m.id, { label: 'chat', from: own ? me : jane, text });
       byId.set(m.id, m);
       const inInbox = folderMsgs.get(inbox.id) ?? [];
       inInbox.unshift(m);
@@ -2155,7 +2159,7 @@ export function createMockBackend(): Backend {
       __busySync: (listMs: number, everyMs: number) => void;
       __stopBusySync: () => void;
       __newInboxMail: () => string;
-      __chatArrival: (subject: string, text: string) => number | null;
+      __chatArrival: (subject: string, text: string, sent?: boolean) => number | null;
       __chatEditNotStored: (subject: string) => number | null;
       __chatListReads: () => number;
       __countsChecked: () => void;
@@ -2285,7 +2289,7 @@ export function createMockBackend(): Backend {
       listDelay = 0;
     };
     // New mail in the first account's Inbox; the newest one's subject.
-    w.__chatArrival = (subject, text) => chatArrival?.(subject, text) ?? null;
+    w.__chatArrival = (subject, text, sent) => chatArrival?.(subject, text, sent) ?? null;
     // The edit in the chat with this subject, its body not stored yet (as a chat opened before
     // a sync read it): what it edits isn't known until it is. Its id.
     w.__chatEditNotStored = (subject) => {

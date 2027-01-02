@@ -616,12 +616,13 @@ function ConversationView(props: { thread: ThreadSummary; ref?: (el: HTMLElement
   // Live updates: our folder or any folder the conversation touches.
   let refetchTimer: ReturnType<typeof setTimeout> | undefined;
   const unlistenP = events.onMessagesChanged(({ folderIds }) => {
-    // (Its account's Drafts too: a first reply to it written elsewhere, as by an AI app.)
-    const drafts = (id: number) => {
+    // (Its account's Drafts too, and where sent mail is (All Mail on Gmail): a first reply to it
+    // written elsewhere, as by an AI app, or sent from another device.)
+    const ours = (id: number) => {
       const f = folderById(id);
-      return f?.role === 'drafts' && f.accountId === folderById(thread.folderId)?.accountId;
+      return !!f && ['drafts', 'sent', 'all'].includes(f.role ?? '') && f.accountId === folderById(thread.folderId)?.accountId;
     };
-    const touched = folderIds.includes(thread.folderId) || state.all.some((m) => folderIds.includes(m.folderId)) || folderIds.some(drafts);
+    const touched = folderIds.includes(thread.folderId) || state.all.some((m) => folderIds.includes(m.folderId)) || folderIds.some(ours);
     if (!touched) return;
     clearTimeout(refetchTimer);
     refetchTimer = setTimeout(() => void refresh(), 80);

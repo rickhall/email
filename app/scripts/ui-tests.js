@@ -16275,6 +16275,22 @@ describe('a conversation as a chat', () => {
     }
   });
 
+  test('the user\'s first answer, sent from another device, shows in the chat already open', async () => {
+    const { page, errors, close } = await open({ threaded: true, query: '&chat' });
+    try {
+      page.setDefaultTimeout(8000); // so a wait that fails is named
+      // One message, in the Inbox: none of the conversation is in Sent.
+      await openChat(page, 'Updated proposal attached');
+      assert.equal(await page.locator('.chat-row').count(), 1);
+      assert.ok(await page.evaluate(() => window.__chatArrival('Updated proposal attached', 'Let us take the first one.', true)));
+      await page.locator('.chat-row.mine', { hasText: 'Let us take the first one.' }).waitFor();
+      assert.equal(await page.locator('.chat-row').count(), 2);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
   test('a draft in a chat’s conversation that isn’t in its box (from an AI app, or a compose window) shows under the messages; Edit draft opens it', async () => {
     const { page, errors, close } = await open({ threaded: true, query: '&chat' });
     try {
