@@ -1313,11 +1313,12 @@ async fn snoozed_mail_stays_put_and_comes_back_unread() {
         let stays = on_server(&mut other, "INBOX", "Later").await;
         let back = on_server(&mut other, "INBOX", "Now").await;
         if stays.len() == 1 && back.len() == 1 && on_server(&mut other, "Projects", "Now").await.is_empty() {
-            let flags = flags_on_server(&mut other, "INBOX", stays[0]).await;
-            assert!(flags.iter().any(|f| f.contains("$snooze-")), "the time is on the server: {flags:?}");
+            // (Its time gets there once it can't be undone anymore, 5 s. The other may be back before
+            // that: it goes off at the next look for what's due, at once or up to 30 s later.)
+            let timed = flags_on_server(&mut other, "INBOX", stays[0]).await.iter().any(|f| f.contains("$snooze-"));
             let flags = flags_on_server(&mut other, "INBOX", back[0]).await;
             assert!(!flags.iter().any(|f| f.contains("Seen")), "back unread: {flags:?}");
-            if flags.iter().any(|f| f.contains("$woke-")) {
+            if timed && flags.iter().any(|f| f.contains("$woke-")) {
                 assert!(!flags.iter().any(|f| f.contains("$snooze-")), "gone off once: {flags:?}");
                 break;
             }
