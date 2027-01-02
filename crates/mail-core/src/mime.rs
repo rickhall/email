@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use base64::Engine;
-use mail_parser::{Address, MessageParser, MimeHeaders};
+use mail_parser::{Address, MessageParser, MimeHeaders, PartType};
 
 use crate::model::{Addr, Attachment, MessageDetail};
 
@@ -249,7 +249,7 @@ pub fn search_text(raw: &[u8], fetched: &[(String, String, Vec<u8>)], read_files
     let msg = MessageParser::default().parse(raw)?;
     let mut text = String::new();
     let mut i = 0;
-    while let Some(t) = msg.body_text(i) {
+    while let Some(t) = text_of(&msg, i) {
         if !text.is_empty() {
             text.push('\n');
         }
@@ -344,12 +344,86 @@ pub fn pdf_text_here(data: &[u8]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// HTML as text, without what's never shown of it: its styles, scripts, templates, title and head.
+/// (The parser's own conversion knows those by a tag without attributes only: the rules in a
+/// `<style type="text/css">` came out as text.)
+pub fn html_to_text(html: &str) -> String {
+    let mut hidden = vec!["style", "script", "template", "title", "head"];
+    let lower = html.to_ascii_lowercase();
+    let mut shown = String::with_capacity(html.len());
+    let (mut from, mut at) = (0, 0);
+    while let Some(tag) = lower[at..].find('<').map(|i| at + i) {
+        if lower[tag..].starts_with("<!--") {
+            // (What's in a comment opens and closes nothing. One that never ends: the parser's to handle.)
+            let Some(end) = lower[tag + 2..].find("-->") else { break };
+            at = tag + 2 + end + 3;
+            continue;
+        }
+        at = tag + 1;
+        let named = |n: &&str| {
+            lower[at..].strip_prefix(*n).is_some_and(|r| r.starts_with(|c: char| c == '>' || c == '/' || c.is_ascii_whitespace()))
+        };
+        let Some(name) = hidden.iter().copied().find(named) else { continue };
+        let close = lower[at..].find(&format!("</{name}")).map(|i| at + i);
+        match close.and_then(|c| lower[c..].find('>').map(|i| c + i + 1)) {
+            Some(end) => {
+                shown.push_str(&html[from..tag]);
+                (from, at) = (end, end);
+            }
+            // Never closed: the rest is style or script, to a browser too.
+            None if matches!(name, "style" | "script") => {
+                shown.push_str(&html[from..tag]);
+                from = html.len();
+                break;
+            }
+            // (Nor is a later one: not looked for again.)
+            None => hidden.retain(|n| *n != name),
+        }
+    }
+    shown.push_str(&html[from..]);
+    mail_parser::decoders::html::html_to_text(&shown)
+}
+
+/// The `i`th part of a message's text, HTML as text (`html_to_text`).
+fn text_of<'a>(msg: &'a mail_parser::Message, i: usize) -> Option<std::borrow::Cow<'a, str>> {
+    match &msg.text_part(i as u32)?.body {
+        PartType::Html(html) => Some(html_to_text(html).into()),
+        _ => msg.body_text(i),
+    }
+}
+
+/// How a message begins, for its row. From its plain text, unless the sender left styles in that
+/// (made from the HTML, as above) and the HTML has better.
+fn preview(msg: &mail_parser::Message) -> Option<String> {
+    let start = |text: std::borrow::Cow<str>| mail_parser::parsers::preview::preview_text(text, 160).into_owned();
+    let text = start(text_of(msg, 0)?);
+    if has_styles(&text)
+        && let Some(PartType::Html(html)) = msg.html_part(0).map(|p| &p.body)
+    {
+        let shown = start(html_to_text(html).into());
+        if !shown.trim().is_empty() && !has_styles(&shown) {
+            return Some(shown);
+        }
+    }
+    Some(text)
+}
+
+/// Whether there's a style rule in `text`, such as `a { color: red; }`, or the start of one.
+fn has_styles(text: &str) -> bool {
+    text.split('{').skip(1).any(|rule| {
+        rule.split(['}', ';']).next().and_then(|first| first.split_once(':')).is_some_and(|(name, value)| {
+            let name = name.trim();
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic() || c == '-') && !value.trim().is_empty()
+        })
+    })
+}
+
 /// Snippet and real attachment presence, computed once a body is downloaded.
 pub fn body_summary(raw: &[u8]) -> (Option<String>, bool) {
     let Some(msg) = MessageParser::default().parse(raw) else {
         return (None, false);
     };
-    let snippet = msg.body_preview(160).map(|s| {
+    let snippet = preview(&msg).map(|s| {
         s.split_whitespace().collect::<Vec<_>>().join(" ")
     });
     let has_attachments = msg.attachments().any(|a| !is_inline_image(&msg, a));
@@ -363,7 +437,7 @@ pub fn body_summary(raw: &[u8]) -> (Option<String>, bool) {
 /// characters. None: nothing of its own (only a quote).
 pub fn chat_text(raw: &[u8]) -> Option<String> {
     let msg = MessageParser::default().parse(raw)?;
-    let text = msg.body_text(0)?;
+    let text = text_of(&msg, 0)?;
     let lines: Vec<&str> = text.lines().collect();
     let quoted = |l: &str| l.trim_start().starts_with('>');
     let mut own: Vec<&str> = Vec::new();
@@ -481,7 +555,7 @@ pub fn render(id: i64, raw: &[u8], date: i64) -> Option<MessageDetail> {
         Some((h, n)) => (Some(h), n),
         None => (None, 0),
     };
-    let text = msg.body_text(0).map(|t| match flowed_params(&msg) {
+    let text = text_of(&msg, 0).map(|t| match flowed_params(&msg) {
         Some(delsp) => decode_flowed(&t, delsp),
         None => t.into_owned(),
     });
@@ -1167,6 +1241,50 @@ pub(crate) mod tests {
             }
         }
         println!("{n} PDFs ({} MB), {read} with text ({} KB of it), in {:?}; slowest {slowest:?}", bytes / 1_000_000, text_len / 1000, t.elapsed());
+    }
+
+    #[test]
+    fn styles_are_no_text() {
+        // Styles and scripts with attributes, in the body too, or in a comment; a title; a head.
+        let html = "<html><head profile=\"x\"><title>News</title><style media=\"all\">a { color: red; }</style></head><body>\
+                    <!--[if mso]><style type=\"text/css\">table { border: 0; }</style><![endif]--><title>News</title>\
+                    <STYLE type=\"text/css\"><!-- p > a { color: blue; } --></STYLE><script type=\"text/javascript\">if (1 < 2) go();</script>\
+                    <header>Hello <b>Jane</b></header><p>Lunch?</p></body></html>";
+        assert_eq!(html_to_text(html).trim(), "Hello JaneLunch?");
+        // A style never closed: none of it is text, nor anything after.
+        assert_eq!(html_to_text("<p>Hi</p><style type=\"text/css\">a { color: red; }<p>x</p>").trim(), "Hi");
+        // What only looks like one, or is in a comment, hides nothing.
+        assert_eq!(html_to_text("<p>One <styled>two</styled></p><!-- <style> --><p>three <title>four</p>").trim(), "One two\nthree four");
+        assert_eq!(html_to_text("<!-->En æble</style> &amp; pære").trim(), "En æble & pære");
+        assert_eq!(html_to_text("a < b, <style").trim(), "a");
+
+        // The preview, what search looks through, a reply's notification and the message's own text.
+        let raw = b"From: jane.doe@example.com\r\nSubject: Lunch\r\nContent-Type: text/html\r\n\r\n\
+                    <html><body><style type=\"text/css\">a { color: red; }</style><p>Shall we have lunch?</p></body></html>";
+        assert_eq!(body_summary(raw).0.as_deref(), Some("Shall we have lunch?"));
+        assert_eq!(search_text(raw, &[], false).unwrap().0.trim(), "Shall we have lunch?");
+        assert_eq!(chat_text(raw).as_deref(), Some("Shall we have lunch?"));
+        assert_eq!(render(1, raw, 0).unwrap().text.unwrap().trim(), "Shall we have lunch?");
+    }
+
+    /// A sender's plain text made from its HTML with the styles left in: the row shows the HTML's.
+    #[test]
+    fn a_preview_is_of_the_html_where_the_plain_text_has_styles_in_it() {
+        let both = |text: &str, html: &str| {
+            let raw = format!(
+                "From: news@example.com\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n\
+                 --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n--b--\r\n"
+            );
+            body_summary(raw.as_bytes()).0.unwrap()
+        };
+        let styled = "\n\nGarden  96  table { border-collapse: collapse\n!important; } a {\ntext-decoration: none !important; }\n\nNice work!";
+        assert_eq!(both(styled, "<title>Garden</title><p>Nice work, John!</p>"), "Nice work, John!");
+        assert_eq!(both("@media only screen { .row { display: block", "<p>Nice work, John!</p>"), "Nice work, John!");
+        // As it is where the HTML has nothing better, and where braces are only text.
+        assert!(both(styled, "<img src=\"https://example.com/a.png\">").starts_with("Garden 96 table {"));
+        for text in ["Use {name} here: it's filled in.", "{ \"a\": 1 }", "Lunch at 12:30 {or later}"] {
+            assert_eq!(both(text, "<p>The HTML</p>"), text);
+        }
     }
 
     #[test]

@@ -5300,6 +5300,40 @@ impl Store {
         Ok(n)
     }
 
+    /// Once, after the upgrade that leaves styles out of previews (`mime::html_to_text`): those that
+    /// may have some are made again, and the messages' text made searchable again without them.
+    /// Returns the folders of those that changed.
+    pub fn previews_without_styles_once(&self) -> Result<Vec<i64>> {
+        if self.choice("previews_without_styles", false)? {
+            return Ok(Vec::new());
+        }
+        let had: Vec<(i64, String)> = {
+            let db = self.rdb();
+            let mut stmt = db.prepare("SELECT id, snippet FROM messages WHERE has_body=1 AND (snippet LIKE '%{%' OR snippet LIKE '%@import %')")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut folders = Vec::new();
+        let mut n = 0;
+        for (id, old) in had {
+            let Some(raw) = self.body(id)? else { continue };
+            let (new, _) = crate::mime::body_summary(&raw);
+            // (As read: it may have gone or got a new body since.)
+            if new.as_deref() != Some(&old)
+                && self.db().execute("UPDATE messages SET snippet=?2, body_indexed=0 WHERE id=?1 AND snippet=?3", params![id, new, old])? > 0
+            {
+                folders.extend(self.message_folder_ids(id)?);
+                n += 1;
+            }
+        }
+        self.set_choice("previews_without_styles", true)?;
+        if n > 0 {
+            tracing::info!(messages = n, "previews made again, without styles");
+        }
+        folders.sort_unstable();
+        folders.dedup();
+        Ok(folders)
+    }
+
     /// Messages whose body is here and still to be made searchable.
     pub fn bodies_to_index(&self) -> Result<u64> {
         let db = self.rdb();
@@ -10675,6 +10709,41 @@ mod tests {
             }
         }
         assert!(store.search_groups(None, None, "nothing-matches-this", &[], &all, ListSort::From, &[]).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Previews from before styles were left out of them are made again, once.
+    #[test]
+    fn previews_with_styles_in_them_are_made_again_once() {
+        let dir = std::env::temp_dir().join(format!("mail-core-preview-styles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "h", 993).unwrap();
+        let listed = |name: &str, role| ListedFolder { raw_name: name.into(), path: vec![name.into()], role, selectable: true };
+        store.sync_folder_list(acct.id, &[listed("INBOX", Some(FolderRole::Inbox)), listed("News", None)]).unwrap();
+        let folder = |name: &str| store.folders(acct.id).unwrap().into_iter().find(|f| f.raw_name == name).unwrap().id;
+        let (inbox, news) = (folder("INBOX"), folder("News"));
+        let mk = |uid: u32, subject: &str| HeaderRecord { gm_msgid: None, gm_labels: None, subject: subject.into(), ..rec(uid, 0, &[]) };
+        store.upsert_headers(acct.id, inbox, &[mk(1, "Template"), mk(2, "Lunch")], &HashMap::new()).unwrap();
+        store.upsert_headers(acct.id, news, &[mk(3, "Styled"), mk(4, "Fonts")], &HashMap::new()).unwrap();
+        let id = |subject: &str| -> i64 { store.db().query_row("SELECT id FROM messages WHERE subject=?1", [subject], |r| r.get(0)).unwrap() };
+        let snippet = |subject: &str| -> String { store.db().query_row("SELECT snippet FROM messages WHERE subject=?1", [subject], |r| r.get(0)).unwrap() };
+        let html = b"Subject: Styled\r\nContent-Type: text/html\r\n\r\n<style type=\"text/css\">a { color: red; }</style><p>Meet the kangaroo</p>\r\n";
+        store.store_body(id("Styled"), html, Some("a { color: red; }Meet the kangaroo"), false, None).unwrap();
+        let import = b"Subject: Fonts\r\nContent-Type: text/html\r\n\r\n<style media=\"all\">@import url(https://example.com/a.css);</style><p>Your report</p>\r\n";
+        store.store_body(id("Fonts"), import, Some("@import url(https://example.com/a.css);Your report"), false, None).unwrap();
+        store.store_body(id("Template"), b"Subject: Template\r\n\r\nDear {name}, hello\r\n", Some("Dear {name}, hello"), false, None).unwrap();
+        store.store_body(id("Lunch"), b"Subject: Lunch\r\n\r\nAt noon?\r\n", Some("as it was"), false, None).unwrap();
+        while store.index_bodies(100).unwrap() > 0 {}
+
+        assert_eq!(store.previews_without_styles_once().unwrap(), [news], "only the folder with a change");
+        assert_eq!((snippet("Styled"), snippet("Template")), ("Meet the kangaroo".into(), "Dear {name}, hello".into()));
+        assert_eq!(snippet("Fonts"), "Your report");
+        assert_eq!(snippet("Lunch"), "as it was", "nothing in it that could be a style: not read");
+        assert_eq!(store.bodies_to_index().unwrap(), 2, "their text is made searchable again");
+
+        store.db().execute("UPDATE messages SET snippet='a { color: red; }' WHERE subject='Styled'", []).unwrap();
+        assert!(store.previews_without_styles_once().unwrap().is_empty(), "only once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

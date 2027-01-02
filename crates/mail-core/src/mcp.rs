@@ -591,7 +591,7 @@ fn signature_for<'a>(sigs: &'a crate::signatures::Signatures, account_id: i64, i
 
 /// A signature as plain text, its blank lines left out.
 fn signature_text(html: &str) -> String {
-    let text = mail_parser::decoders::html::html_to_text(html);
+    let text = crate::mime::html_to_text(html);
     text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
@@ -886,7 +886,7 @@ async fn run<H: Host>(core: &Core, host: &H, session: &Session, s: &Settings, na
             let id = a.need_i64("message_id")?;
             message_account(core, s, id)?;
             let d = core.detail_now(id).await?;
-            let text = d.text.clone().or_else(|| d.html.as_deref().map(mail_parser::decoders::html::html_to_text)).unwrap_or_default();
+            let text = d.text.clone().or_else(|| d.html.as_deref().map(crate::mime::html_to_text)).unwrap_or_default();
             let folders: Vec<String> = core.store.message_folder_ids(id)?.into_iter().filter_map(|f| core.store.folder_name(f).ok().flatten()).collect();
             Ok(json!({
                 "id": id,
@@ -910,7 +910,7 @@ async fn run<H: Host>(core: &Core, host: &H, session: &Session, s: &Settings, na
             let mut out = Vec::new();
             for m in view.messages.iter().take(50) {
                 let text = match core.detail_now(m.id).await {
-                    Ok(d) => d.text.clone().or_else(|| d.html.as_deref().map(mail_parser::decoders::html::html_to_text)).unwrap_or_default(),
+                    Ok(d) => d.text.clone().or_else(|| d.html.as_deref().map(crate::mime::html_to_text)).unwrap_or_default(),
                     Err(e) => format!("[couldn't open: {e:#}]"),
                 };
                 let mut v = summary(core, m);
@@ -1076,7 +1076,7 @@ async fn run<H: Host>(core: &Core, host: &H, session: &Session, s: &Settings, na
                 if !files.is_empty() {
                     lines.push(format!("Attachments: {}", files.join(", ")));
                 }
-                let quote = mail_parser::decoders::html::html_to_text(state["quoteHtml"].as_str().unwrap_or_default());
+                let quote = crate::mime::html_to_text(state["quoteHtml"].as_str().unwrap_or_default());
                 body = format!("{}\n\n{}", body.trim_end(), clip(quote.trim(), TEXT_MAX)).trim_start().to_string();
             }
             let ok = host

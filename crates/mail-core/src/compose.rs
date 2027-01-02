@@ -183,7 +183,7 @@ pub fn plain_text(html: &str) -> String {
     }
     out.push_str(&inline_code_marks(&html[at..], &lower[at..]));
     let out = lines_started(&quotes_marked(&rules_as_dashes(&paragraphs_apart(&out))));
-    let text = mail_parser::decoders::html::html_to_text(&out).replace(LINE_START, "").replace(LINE_START.trim_end(), "");
+    let text = crate::mime::html_to_text(&out).replace(LINE_START, "").replace(LINE_START.trim_end(), "");
     let mut text = one_blank_line(&text);
     for (i, code) in blocks.iter().enumerate() {
         text = text.replace(&format!("\u{1}CODEBLOCK{i}\u{1}"), &format!("```\n{}\n```", code.trim_end_matches('\n')));
@@ -949,6 +949,13 @@ mod tests {
         assert_eq!(plain_text(&table(row("td", &long, "b"))), format!("{} | b", long.trim()));
         // In a quote, its lines are marked.
         assert_eq!(plain_text(&format!("<blockquote>{}</blockquote>", table(row("td", "a", "b")))), "> a  b");
+    }
+
+    /// A message answered or forwarded has its styles in the quote; the plain text goes without.
+    #[test]
+    fn plain_text_has_no_styles() {
+        let html = "<p>Yes.</p><blockquote><style type=\"text/css\">p { color: red; } @media print { a { color: blue; } }</style><p>Lunch?</p></blockquote>";
+        assert_eq!(plain_text(html), "Yes.\n\n> Lunch?");
     }
 
     #[test]

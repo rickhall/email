@@ -681,7 +681,15 @@ impl Core {
     /// each body as it arrives, within seconds.
     fn spawn_body_indexer(&self) {
         let store = self.store.clone();
+        let events = self.events.clone();
         let spawned = std::thread::Builder::new().name("body-index".into()).spawn(move || {
+            match store.previews_without_styles_once() {
+                Ok(folder_ids) if folder_ids.is_empty() => {}
+                Ok(folder_ids) => {
+                    let _ = events.send(CoreEvent::MessagesChanged { folder_ids });
+                }
+                Err(e) => tracing::warn!("making previews again: {e:#}"),
+            }
             match store.index_attachment_text_once() {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(messages = n, "making the text in attachments searchable"),
@@ -2577,7 +2585,7 @@ impl Core {
         let empty = !req.listed
             || msg.recipients().is_empty()
             && msg.subject.trim().is_empty()
-            && mail_parser::decoders::html::html_to_text(&req.html).trim().is_empty();
+            && mime::html_to_text(&req.html).trim().is_empty();
         if !empty {
             if let Some(old) = req.replaces {
                 self.retire_replaced_draft(old);
