@@ -190,4 +190,11 @@ export function savePref(key: string, value: unknown): void {
   } catch {
     /* storage unavailable */
   }
+  for (const cb of saved) cb(key);
+}
+
+const saved: ((key: string) => void)[] = [];
+/** Whenever this window saves something here. */
+export function onPrefSaved(cb: (key: string) => void): void {
+  saved.push(cb);
 }

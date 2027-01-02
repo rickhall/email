@@ -23,6 +23,8 @@ pub mod partial;
 pub mod pdf_helper;
 pub mod search;
 pub mod settings_file;
+pub mod settings_sync;
+pub mod settings_turn;
 pub mod signatures;
 pub mod smtp;
 pub mod sort;
@@ -523,6 +525,10 @@ pub struct Core {
     drafts_changed: tokio::sync::Notify,
     /// Messages opened from files, each in its window (`file_message`).
     files: file_message::FileMessages,
+    /// One turn of the settings kept in step at a time, and what it leaves for the next.
+    settings_turn: tokio::sync::Mutex<settings_turn::Turn>,
+    /// How they stood after the last one, to show without waiting for one under way.
+    settings_standing: Mutex<settings_turn::SettingsSynced>,
 }
 
 /// A Microsoft account's refresh token lives in the keychain entry a password would use.
@@ -591,6 +597,8 @@ impl Core {
             accounts_change: Mutex::new(()),
             drafts_changed: tokio::sync::Notify::new(),
             files: Default::default(),
+            settings_turn: Default::default(),
+            settings_standing: Default::default(),
         })
     }
 
@@ -4269,18 +4277,23 @@ impl Core {
         settings: bool,
     ) -> Result<settings_file::Applied> {
         let file = self.settings_in(id).await?.ok_or_else(|| anyhow!("This message has no settings to import."))?;
+        self.take_settings(&file, &settings_file::Taking { servers: accounts.clone(), accounts, rest: settings, signature_ids: false })
+    }
+
+    /// Take `file` in (`settings_file::take`), starting the accounts it adds or connects otherwise.
+    fn take_settings(&self, file: &settings_file::SettingsFile, taking: &settings_file::Taking) -> Result<settings_file::Applied> {
         let (applied, again) = {
             let _turn = self.accounts_change.lock().unwrap();
             // An account pointed at other servers, or signing in otherwise: its sync stops
             // first, so nothing it's doing lands after its folders are reset.
-            let again = settings_file::reconnecting(&self.store, &file, &accounts)?;
+            let again = settings_file::reconnecting(&self.store, file, &taking.servers)?;
             for id in &again {
                 if let Some(old) = self.running.lock().unwrap().remove(id) {
                     old.stop();
                 }
                 self.needs_password.lock().unwrap().remove(id);
             }
-            (settings_file::apply(&self.store, &file, &accounts, settings)?, again)
+            (settings_file::take(&self.store, file, taking)?, again)
         };
         for &account_id in applied.added.iter().chain(&again) {
             let account = self.account(account_id)?;

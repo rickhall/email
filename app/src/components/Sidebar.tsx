@@ -18,6 +18,7 @@ import { ContactList } from './ContactsView';
 import { contactLinks, sourcesToChoose } from '../lib/contactSources';
 import { openAccountServices, openSettings } from './Settings';
 import { PasswordDialog } from './PasswordPrompt';
+import { SettingsSyncRow } from './SettingsSync';
 import { restartToUpdate, updateStatus } from '../lib/updates';
 import { showToast } from './Toast';
 import { setFlyout, toggleSidebar } from '../lib/layout';
@@ -433,6 +434,7 @@ export function SyncFooter(props: { compact?: boolean }) {
           <div class="sp-version">{appVersion() ? t('sync.version', { version: appVersion()! }) : '\u00a0'}</div>
         </div>
       </Show>
+      <SettingsSyncRow compact={props.compact} />
       <Show when={updateStatus()?.ready}>
         {(v) => (
           <button

@@ -3,7 +3,7 @@ import { createStore, produce, reconcile } from 'solid-js/store';
 import { api, events, type Account, type Folder, type MessageSummary, type SyncStatus, type ThreadSummary, type ConversationScope, type ListSort, type SearchField } from './api';
 import { accountMarks, type AccountMark } from './lib/accountMarks';
 import { loadPref, savePref } from './lib/format';
-import { localSetting, onChanged, onUnlessOff, tellChanged } from './lib/settings';
+import { localSetting, onChanged, onTaken, onUnlessOff, tellChanged } from './lib/settings';
 import { isComposeWindow, isFileWindow } from './lib/windows';
 import { googleStatus, syncGoogle } from './lib/googleContacts';
 import { showToast } from './components/Toast';
@@ -77,11 +77,10 @@ const [selectedMessageId, setSelectedMessageId] = createSignal<number | null>(nu
 const [selectedSummary, setSelectedSummary] = createSignal<MessageSummary | null>(null);
 
 /** "Group by conversation" as chosen (persisted). */
-const [threadedPref, setThreadedSig] = createSignal<boolean>(loadPref<boolean>('ui.threaded', true) !== false);
+const [threadedPref, setThreadedSig] = createSignal<boolean>(onUnlessOff(loadPref<unknown>('ui.threaded', true)));
 /** The folder list's order (and grouping); app-wide, persisted. */
-const [listSort, setListSortSig] = createSignal<ListSort>(
-  ((s) => (s === 'from' || s === 'to' || s === 'size' ? s : 'received'))(loadPref<string>('ui.listSort', 'received')),
-);
+const sortOf = (s: unknown): ListSort => (s === 'from' || s === 'to' || s === 'size' ? s : 'received');
+const [listSort, setListSortSig] = createSignal<ListSort>(sortOf(loadPref<unknown>('ui.listSort', 'received')));
 /** Conversation view in effect: list shows threads, reader shows the whole conversation. Only
  *  sorted by date: a conversation has no one sender to sort or group it by. */
 const threaded = createRoot(() => createMemo(() => threadedPref() && listSort() === 'received'));
@@ -367,9 +366,7 @@ export function openTagView(query: string): void {
 /** Search results' own order (View options › Sort by while searching, #91): apart from the
  *  folders', so a folder sorted by sender doesn't sort its searches; newest first to start,
  *  persisted. */
-const [searchSort, setSearchSortSig] = createSignal<ListSort>(
-  ((s) => (s === 'from' || s === 'to' || s === 'size' ? s : 'received'))(loadPref<string>('ui.searchSort', 'received')),
-);
+const [searchSort, setSearchSortSig] = createSignal<ListSort>(sortOf(loadPref<unknown>('ui.searchSort', 'received')));
 /** The results' order now: a saved search's own, else as chosen. */
 export const searchSortNow = (): ListSort => activeSearchView()?.sort ?? searchSort();
 export function setSearchSort(s: ListSort): void {
@@ -464,6 +461,10 @@ export function flushReader(): void {
 
 export function setThreaded(v: boolean): void {
   if (v === threadedPref()) return;
+  showThreaded(v);
+  savePref('ui.threaded', v);
+}
+function showThreaded(v: boolean): void {
   batch(() => {
     const was = threaded();
     setThreadedSig(v);
@@ -472,13 +473,16 @@ export function setThreaded(v: boolean): void {
       selectThread(null);
     }
   });
-  savePref('ui.threaded', v);
 }
 
 /** Sort (and group) the folder list. Switching in or out of conversations (they only sort by
  *  date) starts without a selection, like "Group by conversation"; otherwise it stays. */
 export function setListSort(s: ListSort): void {
   if (s === listSort()) return;
+  showListSort(s);
+  savePref('ui.listSort', s);
+}
+function showListSort(s: ListSort): void {
   batch(() => {
     const was = threaded();
     setListSortSig(s);
@@ -487,8 +491,18 @@ export function setListSort(s: ListSort): void {
       selectThread(null);
     }
   });
-  savePref('ui.listSort', s);
 }
+
+// Those changed on another of the user's computers (lib/settingsSync.ts), shown here.
+onTaken('ui.threaded', (v) => showThreaded(onUnlessOff(v)));
+onTaken('ui.listSort', (v) => showListSort(sortOf(v)));
+onTaken('ui.searchSort', (v) => setSearchSortSig(sortOf(v)));
+onTaken('ui.senderPane', (v) => setSenderPaneSig(v === true));
+onTaken('ui.conversationScope', (v) => setConversationScopeSig(v === 'all' ? 'all' : 'folder'));
+onTaken('ui.includeTrash', (v) => setIncludeTrashSig(v === true));
+onTaken('ui.searchScope', (v) => setSearchScopeSig(v === 'folder' || v === 'accounts' ? v : 'all'));
+onTaken('ui.searchIn', () => setSearchFieldsSig(loadFields()));
+onTaken('ui.searchTrash', (v) => setSearchTrashSig(v === true));
 
 /** Rows picked in the folder list (⌘/Ctrl-click, ⇧-click, Select All): their ids (messages,
  *  or conversations when grouped). Fewer than two is no selection of several: the open row

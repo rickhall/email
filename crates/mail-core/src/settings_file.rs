@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::gcontacts::LinkKind;
 use crate::model::{Account, AccountNotifications, AuthKind, Provider};
+use crate::signatures::Signature;
 use crate::store::Store;
 
 pub const FORMAT: &str = "email-settings";
@@ -133,6 +134,10 @@ pub struct SendAs {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SignatureSettings {
+    /// What it's known by among the user's computers (`settings_sync`), which its accounts then
+    /// have in place of its name. None in a file mailed to yourself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     pub html: String,
 }
@@ -226,8 +231,14 @@ fn sign_in_label(provider: &str, auth: &str) -> String {
 
 /// The settings as they are here, with the window's options `ui`.
 pub fn export(store: &Store, ui: Map<String, Value>, own_google_client: bool, now_ms: i64) -> Result<SettingsFile> {
+    export_as(store, ui, own_google_client, now_ms, None)
+}
+
+/// `export`, the signatures named by `ids` rather than by their names (`SignatureSettings::id`).
+pub(crate) fn export_as(store: &Store, ui: Map<String, Value>, own_google_client: bool, now_ms: i64, ids: Option<HashMap<i64, String>>) -> Result<SettingsFile> {
     let sigs = store.signatures()?;
-    let sig_name: HashMap<i64, String> = sigs.signatures.iter().map(|s| (s.id, s.name.clone())).collect();
+    let with_ids = ids.is_some();
+    let sig_name: HashMap<i64, String> = ids.unwrap_or_else(|| sigs.signatures.iter().map(|s| (s.id, s.name.clone())).collect());
     let name_of = |id: Option<i64>| id.and_then(|id| sig_name.get(&id).cloned());
     let identities = store.identities()?;
     let links = store.google_links()?;
@@ -289,7 +300,7 @@ pub fn export(store: &Store, ui: Map<String, Value>, own_google_client: bool, no
         app: env!("CARGO_PKG_VERSION").into(),
         made: now_ms,
         accounts,
-        signatures: sigs.signatures.into_iter().map(|s| SignatureSettings { name: s.name, html: s.html }).collect(),
+        signatures: sigs.signatures.into_iter().map(|s| SignatureSettings { id: sig_name.get(&s.id).filter(|_| with_ids).cloned(), name: s.name, html: s.html }).collect(),
         tags: store
             .tags()?
             .into_iter()
@@ -314,32 +325,38 @@ pub fn parse(bytes: &[u8]) -> Result<SettingsFile> {
         bail!("These settings were saved by a newer version of Email ({}). Update this one to import them.", file.app);
     }
     for a in &file.accounts {
-        if !a.email.contains('@') {
-            bail!("This settings file has an account without an address (\"{}\").", a.email);
-        }
-        parse_auth(&a.sign_in)?;
-        if let Some(p) = &a.opens_through {
-            let before = &file.accounts[..file.accounts.iter().position(|x| std::ptr::eq(x, a)).unwrap_or(0)];
-            if !before.iter().any(|x| x.opens_through.is_none() && x.email.eq_ignore_ascii_case(p) && x.sign_in == "microsoft") {
-                bail!("The shared mailbox {} in this settings file doesn't say which Microsoft account opens it.", a.email);
-            }
-            continue;
-        }
-        if Provider::parse(&a.provider) == Provider::Imap {
-            match &a.servers {
-                Some(s) if !s.imap_host.trim().is_empty() && s.imap_port != 0 => {}
-                _ => bail!("The account {} in this settings file has no mail server.", a.email),
-            }
-        }
+        check(&file, a)?;
     }
     Ok(file)
+}
+
+/// Whether this version can add the account `a` of `file`, or why not.
+pub(crate) fn check(file: &SettingsFile, a: &AccountSettings) -> Result<()> {
+    if !a.email.contains('@') {
+        bail!("This settings file has an account without an address (\"{}\").", a.email);
+    }
+    parse_auth(&a.sign_in)?;
+    if let Some(p) = &a.opens_through {
+        let before = &file.accounts[..file.accounts.iter().position(|x| std::ptr::eq(x, a)).unwrap_or(0)];
+        if !before.iter().any(|x| x.opens_through.is_none() && x.email.eq_ignore_ascii_case(p) && x.sign_in == "microsoft") {
+            bail!("The shared mailbox {} in this settings file doesn't say which Microsoft account opens it.", a.email);
+        }
+        return Ok(());
+    }
+    if Provider::parse(&a.provider) == Provider::Imap {
+        match &a.servers {
+            Some(s) if !s.imap_host.trim().is_empty() && s.imap_port != 0 => {}
+            _ => bail!("The account {} in this settings file has no mail server.", a.email),
+        }
+    }
+    Ok(())
 }
 
 fn local_account<'a>(accounts: &'a [Account], email: &str) -> Option<&'a Account> {
     accounts.iter().find(|a| a.email.eq_ignore_ascii_case(email))
 }
 
-fn servers_shown(s: &Servers) -> String {
+pub(crate) fn servers_shown(s: &Servers) -> String {
     let mut out = format!("{}:{}", s.imap_host, s.imap_port);
     if let Some(h) = &s.smtp_host {
         out.push_str(&format!(", {h}:{}", s.smtp_port.unwrap_or(465)));
@@ -470,6 +487,19 @@ fn by_graph(a: &AccountSettings) -> bool {
     a.mail_by_graph.unwrap_or_else(|| crate::oauth::personal_address(&a.email))
 }
 
+/// What of a file to take (`take`).
+#[derive(Debug, Default)]
+pub struct Taking {
+    /// The accounts to add or overwrite, by address.
+    pub accounts: Vec<String>,
+    /// Of those, the ones whose servers and way to sign in are taken as well, when they're here.
+    pub servers: Vec<String>,
+    /// The rest of the settings.
+    pub rest: bool,
+    /// The file's signatures are told by their ids (`SignatureSettings::id`), not by their names.
+    pub signature_ids: bool,
+}
+
 /// The accounts here, of those in `ticked`, that `apply` would point at other servers or sign in
 /// otherwise: their sync stops first and starts again after.
 pub fn reconnecting(store: &Store, file: &SettingsFile, ticked: &[String]) -> Result<Vec<i64>> {
@@ -492,33 +522,56 @@ pub fn reconnecting(store: &Store, file: &SettingsFile, ticked: &[String]) -> Re
 /// rules, the Privacy choices and forgotten addresses, the window's options) becomes the file's,
 /// what isn't in it removed. What isn't ticked stays as it is.
 pub fn apply(store: &Store, file: &SettingsFile, ticked: &[String], settings: bool) -> Result<Applied> {
+    take(store, file, &Taking { accounts: ticked.to_vec(), servers: ticked.to_vec(), rest: settings, signature_ids: false })
+}
+
+/// `apply`, an account's servers apart.
+pub fn take(store: &Store, file: &SettingsFile, taking: &Taking) -> Result<Applied> {
+    let settings = taking.rest;
+    let has = |list: &[String], email: &str| list.iter().any(|e| e.eq_ignore_ascii_case(email));
     let mut applied = Applied::default();
 
+    // What a signature is called in the file: its name, or its id.
+    let by_id = |store: &Store| -> Result<Option<HashMap<i64, String>>> { taking.signature_ids.then(|| store.signature_ids()).transpose() };
+    fn called<'a>(s: &'a Signature, ids: &'a Option<HashMap<i64, String>>) -> Option<&'a str> {
+        ids.as_ref().map_or(Some(&s.name), |ids| ids.get(&s.id)).map(String::as_str)
+    }
     // Signatures first: accounts and send-as addresses name them.
     if settings {
-        let local = store.signatures()?;
+        let local = store.signatures()?.signatures;
+        let ids = by_id(store)?;
+        let same = |l: &Signature, s: &SignatureSettings| if ids.is_some() { called(l, &ids) == s.id.as_deref() } else { l.name == s.name };
         for s in &file.signatures {
-            match local.signatures.iter().find(|l| l.name == s.name) {
+            // (Cleaned as one typed here is: it's shown in the app's own page.)
+            let html = crate::mime::sanitize_signature(&s.html);
+            match local.iter().find(|l| same(l, s)) {
                 None => {
-                    store.save_signature(None, &s.name, &s.html)?;
+                    let id = store.save_signature(None, &s.name, &html)?;
+                    if ids.is_some() {
+                        store.set_signature_id(id, s.id.as_deref())?;
+                    }
                 }
-                Some(l) if l.html != s.html => {
-                    store.save_signature(Some(l.id), &s.name, &s.html)?;
+                Some(l) if l.html != html || l.name != s.name => {
+                    store.save_signature(Some(l.id), &s.name, &html)?;
                 }
                 Some(_) => {}
             }
         }
-        for l in local.signatures.iter().filter(|l| !file.signatures.iter().any(|s| s.name == l.name)) {
+        for l in local.iter().filter(|l| !file.signatures.iter().any(|s| same(l, s))) {
             store.delete_signature(l.id)?;
         }
     }
-    let sigs = store.signatures()?.signatures;
-    let sig_id = |name: &Option<String>| name.as_ref().and_then(|n| sigs.iter().find(|s| &s.name == n).map(|s| s.id));
+    let (sigs, ids) = (store.signatures()?.signatures, by_id(store)?);
+    // (By its id, one that isn't here leaves what's chosen here, `own`.)
+    let sig_id = |name: &Option<String>, own: Option<i64>| {
+        let n = name.as_ref()?;
+        sigs.iter().find(|s| called(s, &ids) == Some(n)).map(|s| s.id).or(own.filter(|_| ids.is_some()))
+    };
     // A send-as address's choice: None, the account's; "", none (0); else that one.
-    let sig_choice = |name: &Option<String>| match name.as_deref() {
+    let sig_choice = |name: &Option<String>, own: Option<i64>| match name.as_deref() {
         None => None,
         Some("") => Some(0),
-        Some(_) => sig_id(name),
+        Some(_) => sig_id(name, own),
     };
 
     if settings {
@@ -559,7 +612,7 @@ pub fn apply(store: &Store, file: &SettingsFile, ticked: &[String], settings: bo
     let accounts = store.accounts()?;
     let identities = store.identities()?;
     for a in &file.accounts {
-        if !ticked.iter().any(|e| e.eq_ignore_ascii_case(&a.email)) {
+        if !has(&taking.accounts, &a.email) {
             continue;
         }
         let id = if let Some(through) = &a.opens_through {
@@ -580,7 +633,7 @@ pub fn apply(store: &Store, file: &SettingsFile, ticked: &[String], settings: bo
             match local_account(&accounts, &a.email) {
                 // Overwritten: its servers and how it signs in too (`reconnecting`).
                 Some(l) => {
-                    if c.differs(l) {
+                    if has(&taking.servers, &a.email) && c.differs(l) {
                         store.set_imap_server(l.id, &c.host, c.port)?;
                         store.set_account_auth(l.id, c.auth)?;
                         store.set_smtp_server(l.id, smtp)?;
@@ -607,7 +660,9 @@ pub fn apply(store: &Store, file: &SettingsFile, ticked: &[String], settings: bo
         store.set_account_mark(id, a.mark_letter.as_deref(), a.mark_color.as_deref())?;
         store.set_keep_attachments(id, a.offline)?;
         store.set_account_notifications(id, a.notifications)?;
-        store.set_signature_defaults(id, sig_id(&a.new_signature), sig_id(&a.reply_signature))?;
+        let own = store.signatures()?.defaults.into_iter().find(|d| d.account_id == id);
+        let own = own.map_or((None, None), |d| (d.new_id, d.reply_id));
+        store.set_signature_defaults(id, sig_id(&a.new_signature, own.0), sig_id(&a.reply_signature, own.1))?;
         // Its send-as addresses: the file's, and only those.
         for i in identities.iter().filter(|i| i.account_id == id && !a.send_as.iter().any(|s| s.email.eq_ignore_ascii_case(&i.email))) {
             store.delete_identity(i.id)?;
@@ -619,8 +674,8 @@ pub fn apply(store: &Store, file: &SettingsFile, ticked: &[String], settings: bo
                 account_id: id,
                 email: s.email.clone(),
                 name: s.name.clone(),
-                new_signature_id: sig_choice(&s.new_signature),
-                reply_signature_id: sig_choice(&s.reply_signature),
+                new_signature_id: sig_choice(&s.new_signature, here.and_then(|i| i.new_signature_id)),
+                reply_signature_id: sig_choice(&s.reply_signature, here.and_then(|i| i.reply_signature_id)),
                 is_default: s.is_default,
             })?;
         }
@@ -690,6 +745,21 @@ mod tests {
 
     fn round_trip(file: &SettingsFile) -> SettingsFile {
         parse(&serde_json::to_vec(file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_signature_taken_in_is_cleaned_as_one_typed_here() {
+        let (to, dir) = store();
+        let (from, from_dir) = johns();
+        let mut file = export(&from, Map::new(), false, 0).unwrap();
+        file.signatures[0].html = "<p>John</p><script>x()</script><form action=\"https://example.net\"><b onclick=\"x()\">Doe</b></form>".into();
+        apply(&to, &file, &[], true).unwrap();
+        let html = to.signatures().unwrap().signatures[0].html.clone();
+        assert!(html.contains("John"), "{html}");
+        assert!(["script", "form", "onclick"].iter().all(|x| !html.contains(x)), "{html}");
+        for d in [dir, from_dir] {
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

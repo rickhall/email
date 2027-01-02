@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
+import { startSettingsSync } from './lib/settingsSync';
 import { startUpdateChecks } from './lib/updates';
 import type { Account, ListSort } from './api';
 import {
@@ -75,6 +76,7 @@ import { GraphOfferHost, offerGraph } from './components/GraphOffer';
 import { AccountSetupHost, OnboardingHost } from './components/Onboarding';
 import { askAboutAccount } from './lib/onboarding';
 import { AddAccountModal, Onboarding } from './components/AddAccount';
+import { SettingsSyncDialog } from './components/SettingsSync';
 import { ContextMenuHost, markFolderRead } from './components/ContextMenu';
 import { MessageDragGhost } from './components/MessageDragGhost';
 import { AiAppsHost } from './components/AiApps';
@@ -122,6 +124,7 @@ export function App() {
     initExports();
     startGoogleSync();
     startUpdateChecks();
+    startSettingsSync();
     watchChats();
     setChatOpener(openReader);
   });
@@ -524,6 +527,7 @@ export function App() {
           <CompactHost />
           <GraphOfferHost />
           <OnboardingHost />
+          <SettingsSyncDialog />
           <AccountSetupHost />
           <FolderSwitcherHost />
           <Show when={addingAccount()}>

@@ -994,6 +994,46 @@ export interface SettingsSaved {
   summary: { accounts: string[]; signatures: number; tags: number; pictureRules: number };
 }
 
+/** What this computer does with settings changed on another (`settings_sync::Mode`). */
+export type SettingsSyncMode = 'auto' | 'ask' | 'ignore';
+
+/** A setting changed on another computer (`settings_sync::Change`): `name` is which signature,
+ *  tag, account, sender or option; `detail` more of it, as an account's servers. */
+export interface SettingsChange {
+  kind: 'newAccount' | 'account' | 'servers' | 'sendAs' | 'signature' | 'tag' | 'pictureRule' | 'forgottenAddress' | 'choice' | 'option';
+  name: string;
+  removed: boolean;
+  /** Always asked about, though the rest is taken by itself. */
+  asks: boolean;
+  detail?: string;
+}
+
+/** How the settings kept in step stand, and what a turn did (`settings_turn::SettingsSynced`). */
+export interface SettingsSynced {
+  /** The account whose mailbox keeps them, by address; null: off. */
+  account: string | null;
+  mode: SettingsSyncMode;
+  /** When a turn last got through (ms); null: not yet. */
+  checked: number | null;
+  /** Why the last one didn't. */
+  error: string | null;
+  /** Waiting for the user. `joining`: this computer hasn't said yet whether it goes along, and
+   *  these are all the settings that differ. */
+  offer: { save: string; by: string | null; made: number; joining: boolean; changes: SettingsChange[] } | null;
+  /** Taken on in this turn, from computer `by`; `options`: the window's among them, by key. */
+  taken: SettingsChange[];
+  by: string | null;
+  options: Record<string, unknown>;
+  /** The answer given was to what's there, and is done; else that changed meanwhile (`offer`). */
+  answered: boolean;
+}
+
+export interface SettingsSyncAnswer {
+  save: string;
+  take: boolean;
+  accounts: string[];
+}
+
 export interface SettingsApplied {
   added: number[];
   /** The window's options to take on. */
@@ -1175,6 +1215,10 @@ export interface CommandMap {
   settings_file: { args: { ui: Record<string, unknown> }; ret: SettingsSaved };
   settings_offer: { args: { id: number }; ret: SettingsOffer | null };
   settings_import: { args: { id: number; accounts: string[]; settings: boolean }; ret: SettingsApplied };
+  settings_sync_state: { args: undefined; ret: SettingsSynced };
+  set_settings_sync: { args: { account: string | null; mode: SettingsSyncMode }; ret: void };
+  settings_sync: { args: { ui: Record<string, unknown>; took: string[] }; ret: SettingsSynced };
+  settings_sync_answer: { args: { ui: Record<string, unknown>; answer: SettingsSyncAnswer }; ret: SettingsSynced };
   http_pictures: { args: undefined; ret: boolean };
   set_http_pictures: { args: { on: boolean }; ret: void };
   attachment_search: { args: undefined; ret: boolean };

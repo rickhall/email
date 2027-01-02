@@ -10399,6 +10399,72 @@ body.dragging-message iframe {
   flex: none;
   align-self: stretch;
 }
+/* Settings › General › Another computer › Keep in step: a choice a line, how it stands under them. */
+.st-settings-sync {
+  flex: 1;
+}
+.st-sync-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.st-sync-note {
+  min-height: 1.5em;
+}
+/* (Room for the longest of what it says, so nothing under it moves when there's trouble.) */
+.st-sync-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  align-self: stretch;
+  min-height: 36px;
+}
+@media (max-width: 900px) {
+  .st-sync-status {
+    min-height: 72px;
+  }
+}
+.st-stack .st-sync-status .st-status {
+  flex: 1;
+  height: auto;
+  overflow: visible;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+.st-sync-status .btn {
+  flex: none;
+}
+/* What was changed on another computer (SettingsSync.tsx) */
+.settings-sync .form-actions {
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.settings-sync .form-actions .btn {
+  flex: none;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .settings-sync .form-actions .btn {
+    flex: 1 0 auto;
+  }
+}
+.sy-list {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.sy-list li,
+.sy-line {
+  overflow-wrap: anywhere;
+}
+.sy-line {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
 /* Settings › General › Email links: the status, and the button at the end of the row. */
 .st-default-mail {
   display: flex;

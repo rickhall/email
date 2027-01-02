@@ -246,6 +246,36 @@ async fn settings_import(
     core.settings_import(id, accounts, settings).await.map_err(err)
 }
 
+/// How the settings kept in step with the user's other computers stand (#146).
+#[tauri::command]
+async fn settings_sync_state(core: State<'_, Arc<Core>>) -> Res<mail_core::settings_turn::SettingsSynced> {
+    core.settings_sync_state().map_err(err)
+}
+
+#[tauri::command]
+async fn set_settings_sync(core: State<'_, Arc<Core>>, account: Option<String>, mode: mail_core::settings_sync::Mode) -> Res<()> {
+    core.set_settings_sync(account, mode).map_err(err)
+}
+
+/// A turn of it: `ui`, the window's options; `took`, those it took of the last turn's.
+#[tauri::command]
+async fn settings_sync(
+    core: State<'_, Arc<Core>>,
+    ui: serde_json::Map<String, serde_json::Value>,
+    took: Vec<String>,
+) -> Res<mail_core::settings_turn::SettingsSynced> {
+    core.settings_sync(ui, took).await.map_err(err)
+}
+
+#[tauri::command]
+async fn settings_sync_answer(
+    core: State<'_, Arc<Core>>,
+    ui: serde_json::Map<String, serde_json::Value>,
+    answer: mail_core::settings_turn::Answer,
+) -> Res<mail_core::settings_turn::SettingsSynced> {
+    core.settings_sync_answer(ui, answer).await.map_err(err)
+}
+
 #[tauri::command]
 async fn remote_senders(core: State<'_, Arc<Core>>, mail: bool) -> Res<Vec<mail_core::RemoteSender>> {
     core.remote_senders(mail).map_err(err)
@@ -2868,6 +2898,10 @@ pub fn run() {
             settings_file,
             settings_offer,
             settings_import,
+            settings_sync_state,
+            set_settings_sync,
+            settings_sync,
+            settings_sync_answer,
             set_remote_sender,
             get_thread,
             list_chats,

@@ -1,7 +1,7 @@
 import { createEffect, createRoot, createSignal } from 'solid-js';
 import { api, events } from '../api';
 import { loadPref, savePref } from './format';
-import { localSetting, onUnlessOff } from './settings';
+import { localSetting, onTaken, onUnlessOff } from './settings';
 import { tagInfo, tagList } from './tags';
 import {
   accounts,
@@ -79,12 +79,19 @@ const validSearch = (x: unknown): x is SavedSearch => {
 const SEARCH = 'search:';
 export const searchKey = (s: SavedSearch) => `${SEARCH}${s.id}`;
 
-const [keys, setKeys] = createSignal<string[]>(loadPref<unknown[]>(PREF, []).filter((k): k is string => typeof k === 'string'));
-const [searches, setSearches] = createSignal<SavedSearch[]>(
+const loadKeys = () => loadPref<unknown[]>(PREF, []).filter((k): k is string => typeof k === 'string');
+const loadSearches = () =>
   loadPref<unknown[]>(SEARCHES_PREF, [])
     .filter(validSearch)
-    .filter((s) => keys().includes(searchKey(s))),
-);
+    .filter((s) => keys().includes(searchKey(s)));
+const [keys, setKeys] = createSignal<string[]>(loadKeys());
+const [searches, setSearches] = createSignal<SavedSearch[]>(loadSearches());
+// Changed on another of the user's computers (lib/settingsSync.ts): both are saved by then.
+for (const key of [PREF, SEARCHES_PREF])
+  onTaken(key, () => {
+    setKeys(loadKeys());
+    setSearches(loadSearches());
+  });
 
 function storeKeys(next: string[]) {
   setKeys(next);

@@ -14,6 +14,7 @@ use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
 
 use super::later::Held;
+use super::settings::SettingsListed;
 use super::{FolderCtx, HeaderSync, PartRequest, Step};
 use crate::imap::{self, Activity, Connection, ServerConfig};
 use crate::partial;
@@ -214,6 +215,28 @@ pub trait MailSession: Send {
     /// Whether `folder` has a message with this Message-ID.
     fn has_message<'a>(&'a mut self, _folder: &'a str, _message_id: &'a str) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async { Ok(false) })
+    }
+
+    // The settings kept in step (`settings_sync`), in a folder no list shows (`settings::run`).
+
+    /// The folder's raw name. None: it isn't there; with `make`, it's made.
+    fn settings_folder(&mut self, _make: bool) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async { Err(anyhow!("settings aren't kept here")) })
+    }
+
+    /// What's in it, as the server has it now.
+    fn settings_listed<'a>(&'a mut self, _folder: &'a str) -> BoxFuture<'a, Result<SettingsListed>> {
+        Box::pin(async { Err(anyhow!("settings aren't kept here")) })
+    }
+
+    /// Adds a message to it, read.
+    fn add_settings<'a>(&'a mut self, _folder: &'a str, _raw: &'a [u8]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err(anyhow!("settings aren't kept here")) })
+    }
+
+    /// Takes messages out of it for good; those gone already are no error.
+    fn remove_settings<'a>(&'a mut self, _folder: &'a str, _trash: Option<&'a str>, _at: &'a [Address]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err(anyhow!("settings aren't kept here")) })
     }
 
     /// Opens `folder` to watch it.
@@ -448,6 +471,25 @@ impl MailSession for ImapSession {
 
     fn has_message<'a>(&'a mut self, folder: &'a str, message_id: &'a str) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async move { Ok(!self.c()?.waiting(folder, message_id).await?.is_empty()) })
+    }
+
+    fn settings_folder(&mut self, make: bool) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move { self.c()?.settings_folder(make).await })
+    }
+
+    fn settings_listed<'a>(&'a mut self, folder: &'a str) -> BoxFuture<'a, Result<SettingsListed>> {
+        Box::pin(async move {
+            let (uidvalidity, uids) = self.c()?.settings_listed(folder).await?;
+            Ok(SettingsListed { version: format!("{uidvalidity}:{uids:?}"), at: uids.into_iter().map(Address::Uid).collect() })
+        })
+    }
+
+    fn add_settings<'a>(&'a mut self, folder: &'a str, raw: &'a [u8]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.c()?.add_settings(folder, raw).await })
+    }
+
+    fn remove_settings<'a>(&'a mut self, folder: &'a str, trash: Option<&'a str>, at: &'a [Address]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.c()?.remove_settings(folder, trash, &uids(at)?).await })
     }
 
     fn move_all<'a>(&'a mut self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<()>> {

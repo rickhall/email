@@ -49,6 +49,7 @@ use serde_json::{Value, json};
 
 use super::later::Held;
 use super::service::{Address, Fetched, FolderMoved, MailService, MailSession, OpenFolder};
+use super::settings::SettingsListed;
 use super::{FolderCtx, PartRequest, Progress, Step};
 use crate::actions::{PartlyRefused, Remote};
 use crate::graph::{DeltaExpired, Graph, GraphFailed, GraphGone, GraphRejected};
@@ -276,6 +277,12 @@ pub struct GraphSession {
 impl GraphSession {
     async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
         self.graph.call_tracked(method, path, body, &self.activity).await
+    }
+
+    /// The settings' folder's id (hidden ones are listed only for who asks).
+    async fn find_settings_folder(&self) -> Result<Option<String>> {
+        let found = self.get_all(&format!("{ROOT}?$top=100&includeHiddenFolders=true&$select=id,displayName")).await?;
+        Ok(found.iter().find(|f| f["displayName"] == crate::settings_sync::FOLDER).and_then(|f| f["id"].as_str()).map(str::to_string))
     }
 
     async fn get_all(&self, first: &str) -> Result<Vec<Value>> {
@@ -739,6 +746,57 @@ impl MailSession for GraphSession {
                 marks.extend(add.iter().cloned());
                 gone_is_done(self.call("PATCH", &path, Some(&crate::graph::markers_body(&marks))).await)?;
             }
+            Ok(())
+        })
+    }
+
+    // (Hidden, in Outlook's terms: neither Outlook nor `list_folders` shows it.)
+    fn settings_folder(&mut self, make: bool) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move {
+            let name = crate::settings_sync::FOLDER;
+            let found = self.find_settings_folder().await?;
+            if found.is_some() || !make {
+                return Ok(found);
+            }
+            match self.call("POST", ROOT, Some(&json!({ "displayName": name, "isHidden": true }))).await {
+                Ok(v) => v["id"].as_str().map(|id| Some(id.to_string())).ok_or_else(|| anyhow!("Microsoft Graph made the settings' folder but didn't say its id")),
+                // (Refused as another computer made it just now? Then it's that one.)
+                Err(e) => match self.find_settings_folder().await {
+                    Ok(Some(id)) => Ok(Some(id)),
+                    _ => Err(e),
+                },
+            }
+        })
+    }
+
+    fn settings_listed<'a>(&'a mut self, folder: &'a str) -> BoxFuture<'a, Result<SettingsListed>> {
+        Box::pin(async move {
+            let mut found = self.get_all(&format!("{ROOT}/{}/messages?$select=id,createdDateTime&$top=50", enc(folder))).await?;
+            found.sort_by(|a, b| a["createdDateTime"].as_str().cmp(&b["createdDateTime"].as_str()));
+            let ids: Vec<&str> = found.iter().filter_map(|m| m["id"].as_str()).collect();
+            Ok(SettingsListed { version: ids.join(" "), at: ids.iter().map(|id| Address::Remote(id.to_string())).collect() })
+        })
+    }
+
+    fn add_settings<'a>(&'a mut self, folder: &'a str, raw: &'a [u8]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            use base64::Engine;
+            if !crate::graph::fits_in_one_send(raw.len()) {
+                return Err(GraphRejected(
+                    "Your settings are over the 3 MB Microsoft takes at once (pictures in signatures, most likely), so they can't be kept in this account.".into(),
+                )
+                .into());
+            }
+            let body = base64::engine::general_purpose::STANDARD.encode(raw);
+            self.graph.request("POST", &format!("{ROOT}/{}/messages", enc(folder)), Some(("text/plain", body.as_bytes())), &self.activity).await?;
+            Ok(())
+        })
+    }
+
+    fn remove_settings<'a>(&'a mut self, folder: &'a str, trash: Option<&'a str>, at: &'a [Address]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let held: Vec<Held> = at.iter().map(|a| Held { at: a.clone(), marks: Vec::new(), changed: None }).collect();
+            self.remove_waiting(folder, trash, &held).await?;
             Ok(())
         })
     }

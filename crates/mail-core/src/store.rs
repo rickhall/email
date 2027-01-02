@@ -372,6 +372,11 @@ CREATE TABLE IF NOT EXISTS signatures (
     html     TEXT NOT NULL,
     position INTEGER NOT NULL
 );
+-- What each is known by among the user's computers (see crate::settings_sync).
+CREATE TABLE IF NOT EXISTS signature_ids (
+    signature_id INTEGER PRIMARY KEY REFERENCES signatures(id) ON DELETE CASCADE,
+    shared       TEXT NOT NULL UNIQUE
+);
 -- Other addresses an account sends as (see crate::identities).
 CREATE TABLE IF NOT EXISTS identities (
     id         INTEGER PRIMARY KEY,
@@ -1241,6 +1246,31 @@ pub fn message_identity(rec: &HeaderRecord) -> Option<String> {
         return Some(format!("e:{e}"));
     }
     rec.message_id.as_ref().filter(|m| !m.is_empty()).map(|m| format!("m:{m}:{}", rec.size))
+}
+
+/// The UIDs of a folder's messages that are on the server and in no list here: those that keep the
+/// settings in step (`settings_sync`), in Gmail's All Mail. Counted as here, or every pass would
+/// find them missing and fetch them again.
+fn unlisted(db: &Connection, folder_id: i64) -> Result<Vec<u32>> {
+    let uids: Option<String> = db.prepare_cached("SELECT value FROM settings WHERE key=?1")?.query_row([unlisted_key(folder_id)], |r| r.get(0)).optional()?;
+    Ok(uids.map(|s| s.split(' ').filter_map(|u| u.parse().ok()).collect()).unwrap_or_default())
+}
+
+fn set_unlisted(db: &Connection, folder_id: i64, uids: &[u32]) -> Result<()> {
+    if uids.is_empty() {
+        db.execute("DELETE FROM settings WHERE key=?1", [unlisted_key(folder_id)])?;
+        return Ok(());
+    }
+    let uids: Vec<String> = uids.iter().map(u32::to_string).collect();
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![unlisted_key(folder_id), uids.join(" ")],
+    )?;
+    Ok(())
+}
+
+fn unlisted_key(folder_id: i64) -> String {
+    format!("unlisted_uids.{folder_id}")
 }
 
 /// In `settings` while an account's next folder list takes its folders over (`Store::begin_switch`).
@@ -2315,6 +2345,8 @@ impl Store {
             let mut stmt = db.prepare("SELECT id FROM messages WHERE account_id=?1")?;
             stmt.query_map([account_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
+        // (A folder's id may be another's later: what's noted by it goes too.)
+        db.execute("DELETE FROM settings WHERE key IN (SELECT 'unlisted_uids.' || id FROM folders WHERE account_id=?1)", [account_id])?;
         db.execute("DELETE FROM accounts WHERE id=?1", [account_id])?;
         drop(db);
         let bodies = self.bodies.lock().unwrap_or_else(|e| e.into_inner());
@@ -2341,7 +2373,14 @@ impl Store {
     /// ids): a listing without it is a server glitch, not a mass deletion, so what's listed is
     /// updated but nothing is removed.
     pub fn sync_folder_list_from(&self, account_id: i64, listed: &[ListedFolder], complete: bool) -> Result<()> {
-        let listed = &self.behind_renames(account_id, listed)[..];
+        // (The one that keeps the settings in step is no folder of mail.)
+        let mut listed = self.behind_renames(account_id, listed);
+        listed.retain(|f| {
+            // (At the top, or in the Inbox where the server has folders only there.)
+            let (last, under) = (f.path.last(), &f.path[..f.path.len().saturating_sub(1)]);
+            f.role.is_some() || last.is_none_or(|n| n != crate::settings_sync::FOLDER) || !matches!(under, [] | [_]) || under.iter().any(|p| !p.eq_ignore_ascii_case("INBOX"))
+        });
+        let listed = &listed[..];
         let trustworthy = if complete {
             listed.iter().any(|f| f.role == Some(crate::model::FolderRole::Inbox))
         } else {
@@ -2389,6 +2428,7 @@ impl Store {
             let mut stmt = tx.prepare("SELECT raw_name FROM folders WHERE account_id=?1 AND present=0")?;
             stmt.query_map([account_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
+        tx.execute("DELETE FROM settings WHERE key IN (SELECT 'unlisted_uids.' || id FROM folders WHERE account_id=?1 AND present=0)", [account_id])?;
         tx.execute("DELETE FROM folders WHERE account_id=?1 AND present=0", [account_id])?;
         tx.commit()?;
         drop(db);
@@ -2675,15 +2715,13 @@ impl Store {
             [folder_id],
         )?;
         db.execute("DELETE FROM listed WHERE folder_id=?1", [folder_id])?;
-        Ok(())
+        set_unlisted(&db, folder_id, &[])
     }
 
     pub fn local_uid_count(&self, folder_id: i64) -> Result<u32> {
-        Ok(self.db().query_row(
-            "SELECT count(*) FROM entries WHERE folder_id=?1 AND uid IS NOT NULL",
-            [folder_id],
-            |r| r.get(0),
-        )?)
+        let db = self.db();
+        let n: u32 = db.query_row("SELECT count(*) FROM entries WHERE folder_id=?1 AND uid IS NOT NULL", [folder_id], |r| r.get(0))?;
+        Ok(n + unlisted(&db, folder_id)?.len() as u32)
     }
 
     /// (messages, unread) stored for `folder_id` with a server address (a UID, or a service's
@@ -2702,7 +2740,9 @@ impl Store {
         let db = self.db();
         let mut stmt = db.prepare("SELECT uid FROM entries WHERE folder_id=?1 AND uid IS NOT NULL")?;
         let rows = stmt.query_map([folder_id], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut uids: Vec<u32> = rows.collect::<rusqlite::Result<_>>()?;
+        uids.extend(unlisted(&db, folder_id)?);
+        Ok(uids)
     }
 
     /// [`Self::local_uids`] for a server without UIDs: the remote ids stored for `folder_id` (to
@@ -2815,7 +2855,22 @@ impl Store {
             let mut adopt_draft = tx.prepare_cached(
                 "UPDATE messages SET local_copy=0, gm_msgid=?2, identity=?3, message_id=?4, size=?5 WHERE id=?1",
             )?;
+            // What keeps the settings in step isn't mail, though Gmail has it in All Mail too: only
+            // its UID is noted, as one that's here. By its folder's label, not its Message-ID
+            // alone, which anyone can give a message they send.
+            let settings_too: bool = tx
+                .query_row("SELECT coalesce(role = 'all', 0) FROM folders WHERE id=?1", [folder_id], |r| r.get(0))
+                .optional()?
+                .unwrap_or(false);
             for rec in records {
+                if settings_too && rec.gm_labels.iter().flatten().any(|l| l == crate::settings_sync::FOLDER) && rec.message_id.as_deref().is_some_and(|m| m.starts_with(crate::settings_sync::MESSAGE_ID)) {
+                    let mut uids = unlisted(&tx, folder_id)?;
+                    if !uids.contains(&rec.uid) {
+                        uids.push(rec.uid);
+                        set_unlisted(&tx, folder_id, &uids)?;
+                    }
+                    continue;
+                }
                 let mut identity = message_identity(rec);
                 // Its address here: a UID, or (no UIDs on this server) its remote id.
                 let (uid, remote) = match &rec.remote_id {
@@ -3091,6 +3146,12 @@ impl Store {
                         del.execute(params![folder_id, uid])?;
                         candidates.push(id);
                     }
+                }
+                let mut left = unlisted(&tx, folder_id)?;
+                let before = left.len();
+                left.retain(|u| !uids.contains(u));
+                if left.len() != before {
+                    set_unlisted(&tx, folder_id, &left)?;
                 }
             }
             tx.commit()?;
@@ -5420,6 +5481,20 @@ impl Store {
         self.db().execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [key, if on { "1" } else { "0" }],
+        )?;
+        Ok(())
+    }
+
+    /// What this computer knows of the settings kept in step with the user's other ones (#146).
+    pub fn settings_sync(&self) -> Result<crate::settings_sync::State> {
+        let kept: Option<String> = self.rdb().query_row("SELECT value FROM settings WHERE key='settings_sync'", [], |r| r.get(0)).optional()?;
+        Ok(kept.map(|s| serde_json::from_str(&s)).transpose().context("reading what's known of the settings kept in step")?.unwrap_or_default())
+    }
+
+    pub fn set_settings_sync(&self, state: &crate::settings_sync::State) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO settings (key, value) VALUES ('settings_sync', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(state)?],
         )?;
         Ok(())
     }
@@ -8053,6 +8128,29 @@ impl Store {
                 Ok(db.last_insert_rowid())
             }
         }
+    }
+
+    /// What each signature is known by among the user's computers (`settings_sync`), by its id here:
+    /// one that isn't yet is given a random one.
+    pub fn signature_ids(&self) -> Result<std::collections::HashMap<i64, String>> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO signature_ids (signature_id, shared)
+             SELECT id, lower(hex(randomblob(8))) FROM signatures WHERE id NOT IN (SELECT signature_id FROM signature_ids)",
+            [],
+        )?;
+        let ids = db.prepare_cached("SELECT signature_id, shared FROM signature_ids")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// The signature `id` is the one the other computers know by `shared` (None: one of its own).
+    pub fn set_signature_id(&self, id: i64, shared: Option<&str>) -> Result<()> {
+        let db = self.db();
+        match shared {
+            Some(shared) => db.execute("INSERT INTO signature_ids (signature_id, shared) VALUES (?1, ?2) ON CONFLICT(signature_id) DO UPDATE SET shared=excluded.shared", params![id, shared])?,
+            None => db.execute("DELETE FROM signature_ids WHERE signature_id=?1", [id])?,
+        };
+        Ok(())
     }
 
     /// Delete a signature; accounts using it by default then have none.
@@ -11168,6 +11266,63 @@ mod tests {
         // Body is fetched from All Mail when preferred.
         let loc = store.body_location(all_page.messages[0].id, Some(all), AddressKind::Uid).unwrap().unwrap();
         assert_eq!((loc.folder_id, loc.uid), (all, 900));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The message that keeps the settings in step (#146): its folder is no folder here, and in
+    /// All Mail it's counted, not shown, so the sync doesn't take it for one it missed.
+    #[test]
+    fn what_keeps_the_settings_in_step_isnt_mail() {
+        let dir = std::env::temp_dir().join(format!("mail-core-test-unlisted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Gmail, "h", 993).unwrap();
+        let lf = |name: &str, role| ListedFolder { raw_name: name.into(), path: name.split('/').map(str::to_string).collect(), role, selectable: true };
+        let listed = [
+            lf("INBOX", Some(FolderRole::Inbox)),
+            lf("All Mail", Some(FolderRole::All)),
+            lf(crate::settings_sync::FOLDER, None),
+            lf(&format!("INBOX/{}", crate::settings_sync::FOLDER), None),
+            // (One of the user's own, elsewhere.)
+            lf(&format!("Work/{}", crate::settings_sync::FOLDER), None),
+        ];
+        store.sync_folder_list(acct.id, &listed).unwrap();
+        let folders = store.folders(acct.id).unwrap();
+        assert_eq!(folders.iter().map(|f| f.raw_name.as_str()).collect::<Vec<_>>(), ["All Mail", "INBOX", "Work/Email app settings"]);
+        let id = |n: &str| folders.iter().find(|f| f.raw_name == n).unwrap().id;
+        let (inbox, all) = (id("INBOX"), id("All Mail"));
+        let labels = HashMap::new();
+        let settings = HeaderRecord { message_id: Some(format!("{}0a1b@example.com", crate::settings_sync::MESSAGE_ID)), ..rec(901, 101, &[crate::settings_sync::FOLDER]) };
+        store.upsert_headers(acct.id, all, &[rec(900, 100, &[]), settings.clone()], &labels).unwrap();
+        assert_eq!(store.list_messages(all, 0, 10).unwrap().total, 1);
+        assert_eq!(store.count_missing_bodies(acct.id).unwrap().0, 1, "nor downloaded");
+        assert_eq!((store.local_uid_count(all).unwrap(), store.local_uids(all).unwrap()), (2, vec![900, 901]));
+        // Known already: counted once.
+        store.upsert_headers(acct.id, all, &[settings.clone()], &labels).unwrap();
+        assert_eq!(store.local_uid_count(all).unwrap(), 2);
+        // Replaced on the server: gone here.
+        store.remove_uids(all, &[901]).unwrap();
+        assert_eq!(store.local_uids(all).unwrap(), [900]);
+        // Without the folder's label it was sent by someone: mail, whatever it calls itself.
+        let sent = HeaderRecord { uid: 902, gm_msgid: Some(102), gm_labels: Some(Vec::new()), ..settings.clone() };
+        store.upsert_headers(acct.id, all, &[sent], &labels).unwrap();
+        assert_eq!(store.list_messages(all, 0, 10).unwrap().total, 2);
+        store.upsert_headers(acct.id, inbox, &[settings.clone()], &labels).unwrap();
+        assert_eq!(store.list_messages(inbox, 0, 10).unwrap().total, 1);
+        // Its folder gone, or the account: nothing is left noted for another with that id.
+        let noted = || store.db().query_row("SELECT count(*) FROM settings WHERE key LIKE 'unlisted_uids.%'", [], |r| r.get::<_, i64>(0)).unwrap();
+        for account_too in [false, true] {
+            store.sync_folder_list(acct.id, &listed).unwrap();
+            let all = store.folders(acct.id).unwrap().into_iter().find(|f| f.raw_name == "All Mail").unwrap().id;
+            store.upsert_headers(acct.id, all, &[settings.clone()], &labels).unwrap();
+            assert_eq!(noted(), 1);
+            if account_too {
+                store.delete_account(acct.id).unwrap();
+            } else {
+                store.sync_folder_list(acct.id, &listed[..1]).unwrap();
+            }
+            assert_eq!(noted(), 0, "the account too: {account_too}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

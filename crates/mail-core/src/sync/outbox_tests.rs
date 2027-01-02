@@ -227,6 +227,7 @@ pub(super) fn shared_for(store: Arc<Store>, account: Account, service: Arc<dyn M
         counts_dirty: Default::default(),
         count_mismatch: Default::default(),
         strays: Default::default(),
+        settings_folder: Default::default(),
         urgent: mpsc::unbounded_channel().0,
         options: SyncOptions::default(),
         syncs: Arc::default(),

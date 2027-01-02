@@ -157,6 +157,15 @@ export interface WindowEvents {
   'setting-changed': { name: string };
   /** Settings' window, already open: show this */
   'settings-show': SettingsAt;
+  /** options taken from another computer (lib/settingsSync.ts): in use in the other windows too */
+  'settings-taken': { keys: string[] };
+  /** keeping them in step was set otherwise (the main window takes a turn), or took a turn */
+  'settings-sync-set': Record<string, never>;
+  'settings-synced': Record<string, never>;
+  /** Settings' window asks the main window to show what waits (lib/settingsSync.ts) */
+  'settings-review': Record<string, never>;
+  /** the language taken from another computer is to be used now */
+  'language-now': Record<string, never>;
   /** Settings' window asks the main window to add an account (over the mail) */
   'add-account': Record<string, never>;
 }

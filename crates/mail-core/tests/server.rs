@@ -733,8 +733,15 @@ struct GraphMailbox {
     sent: Vec<String>,
     /// Deleted for good: what the changes since then name as removed.
     removed: Vec<String>,
+    /// Folders made hidden (their names, which are their ids too).
+    hidden: Vec<String>,
+    /// What happens just before the settings' folder is looked at, so many looks from now.
+    at_look: Option<(usize, Box<dyn FnOnce(&mut Vec<GraphMessage>) + Send>)>,
+    /// Drafts added go here, as with a server that doesn't show them yet.
+    late: Option<Vec<GraphMessage>>,
 }
 
+#[derive(Clone)]
 struct GraphMessage {
     id: String,
     folder: String,
@@ -788,6 +795,25 @@ impl GraphMailbox {
         };
         match (method, &parts[..]) {
             ("GET", ["mailFolders"]) if path.contains("$filter") => ok(json!({ "value": [] })),
+            // The hidden ones only for who asks for them.
+            ("GET", ["mailFolders"]) if path.contains("includeHiddenFolders=true") => {
+                ok(json!({ "value": self.hidden.iter().map(|f| f.as_str()).chain(Self::FOLDERS).map(|f| folder(self, f)).collect::<Vec<_>>() }))
+            }
+            ("POST", ["mailFolders"]) => {
+                assert_eq!(body["isHidden"], true, "a folder every mail app shows: {body}");
+                self.hidden.push(body["displayName"].as_str().unwrap().to_string());
+                (201, json!({ "id": body["displayName"] }).to_string().into_bytes())
+            }
+            ("GET", ["mailFolders", f, "messages"]) if path.contains("createdDateTime") && !path.contains("$filter") => {
+                let f = f.replace("%20", " ");
+                if let Some((looks, _)) = &mut self.at_look {
+                    *looks -= 1;
+                }
+                if let Some((_, then)) = self.at_look.take_if(|(looks, _)| *looks == 0) {
+                    then(&mut self.messages);
+                }
+                ok(json!({ "value": self.messages.iter().filter(|m| m.folder == f).map(|m| json!({ "id": m.id, "createdDateTime": m.date })).collect::<Vec<_>>() }))
+            }
             ("GET", ["mailFolders"]) => ok(json!({ "value": Self::FOLDERS.map(|f| folder(self, f)) })),
             ("GET", ["mailFolders", f]) if Self::FOLDERS.contains(f) => ok(folder(self, f)),
             // By Message-ID, with its markers.
@@ -816,7 +842,7 @@ impl GraphMailbox {
                 }
                 ok(json!({ "id": id }))
             }
-            ("POST", ["mailFolders", "drafts", "messages"]) | ("POST", ["sendMail"]) => {
+            ("POST", ["mailFolders", _, "messages"]) | ("POST", ["sendMail"]) => {
                 use base64::Engine;
                 let raw = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(given).unwrap()).unwrap();
                 let subject = raw.lines().find_map(|l| l.strip_prefix("Subject: ")).unwrap_or_default().to_string();
@@ -827,8 +853,9 @@ impl GraphMailbox {
                 if sends {
                     self.sent.push(raw);
                 }
-                let folder = if sends { "sentitems" } else { "drafts" }.to_string();
-                self.messages.push(GraphMessage { id: id.clone(), folder, subject, raw: kept, date: "2026-01-09T10:00:00Z", read: true, flagged: false, markers: String::new() });
+                let folder = if sends { "sentitems".to_string() } else { parts[1].replace("%20", " ") };
+                let to = self.late.as_mut().filter(|_| !sends).unwrap_or(&mut self.messages);
+                to.push(GraphMessage { id: id.clone(), folder, subject, raw: kept, date: "2026-01-09T10:00:00Z", read: true, flagged: false, markers: String::new() });
                 (if sends { 202 } else { 201 }, if sends { Vec::new() } else { json!({ "id": id }).to_string().into_bytes() })
             }
             // (Every message each time: the delta's own changes have their tests in `graph_mail`.)
@@ -2351,4 +2378,490 @@ async fn a_draft_changed_in_another_app_is_kept_beside_one_changed_here() {
         a.core.check_now().await;
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+/// The window's options on a computer, for `settings_turn`: those it knows, null where not set.
+fn options(theme: Option<&str>) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::json!({ "ui.theme": theme, "ui.threaded": null }).as_object().unwrap().clone()
+}
+
+/// A turn of the settings kept in step (#146) on `a`, as its window asks for one: it takes the
+/// options it's given. Panics on trouble with the server.
+async fn settings_turn(a: &App, ui: &mut serde_json::Map<String, serde_json::Value>) -> mail_core::settings_turn::SettingsSynced {
+    let out = a.core.settings_sync(ui.clone(), Vec::new()).await.unwrap();
+    assert_eq!(out.error, None);
+    if !out.options.is_empty() {
+        ui.extend(out.options.clone());
+        let took = out.options.keys().cloned().collect();
+        assert_eq!(a.core.settings_sync(ui.clone(), took).await.unwrap().error, None);
+    }
+    out
+}
+
+const SETTINGS_FOLDER: &str = "Email app settings";
+
+/// Settings changed on one computer reach the other through a folder on the mail server that
+/// neither shows (#146): each saves only what changed there, one message holds them all, and an
+/// option is only counted as taken once the window has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_stay_in_step_between_two_computers() {
+    use mail_core::settings_sync::Mode;
+    let Some(s) = servers() else { return };
+    let user = new_user("settings");
+    let (a, b) = (computer(&s, &user, "-a").await, computer(&s, &user, "-b").await);
+    let mut other = other_client(&s, &user).await;
+    let (mut ui_a, mut ui_b) = (options(None), options(None));
+    // Off until it's turned on: nothing is looked at or saved.
+    assert_eq!(settings_turn(&a, &mut ui_a).await.account, None);
+    assert!(other.settings_folder(false).await.unwrap().is_none());
+
+    for x in [&a, &b] {
+        x.core.set_settings_sync(Some(user.clone()), Mode::Auto).unwrap();
+    }
+    settings_turn(&a, &mut ui_a).await;
+    let first = settings_turn(&b, &mut ui_b).await;
+    assert!(first.offer.is_none(), "the same settings on both: {:?}", first.offer);
+    assert_eq!(count_in(&mut other, SETTINGS_FOLDER).await, 1);
+
+    // Each changes something before it has seen the other's.
+    ui_a.insert("ui.theme".into(), "dark".into());
+    a.core.store.save_signature(None, "Work", "<p>John Doe</p>").unwrap();
+    b.core.store.set_account_nickname(b.account.id, Some("Home")).unwrap();
+    settings_turn(&a, &mut ui_a).await;
+    let out = settings_turn(&b, &mut ui_b).await;
+    assert_eq!(out.taken.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Work", "ui.theme"]);
+    assert_eq!(ui_b["ui.theme"], "dark");
+    settings_turn(&a, &mut ui_a).await;
+    for x in [&a, &b] {
+        assert_eq!(x.core.store.signatures().unwrap().signatures[0].html, "<p>John Doe</p>");
+        assert_eq!(x.core.store.accounts().unwrap()[0].nickname.as_deref(), Some("Home"));
+    }
+    // Nothing more to say: no new message for a turn that changes nothing.
+    let uids = other.settings_listed(SETTINGS_FOLDER).await.unwrap();
+    for _ in 0..2 {
+        assert!(settings_turn(&a, &mut ui_a).await.taken.is_empty());
+        assert!(settings_turn(&b, &mut ui_b).await.taken.is_empty());
+    }
+    assert_eq!(other.settings_listed(SETTINGS_FOLDER).await.unwrap(), uids);
+    assert_eq!(uids.1.len(), 1, "one message, not one for each save");
+
+    // The folder is on the server, read, and in neither's list, nor after listing them again.
+    assert_eq!(flags_on_server(&mut other, SETTINGS_FOLDER, uids.1[0]).await, ["Seen"]);
+    a.core.create_folder(a.account.id, None, "Projects").await.unwrap();
+    let names: Vec<String> = a.core.folders(a.account.id).unwrap().into_iter().map(|f| f.display_name).collect();
+    assert!(names.contains(&"Projects".to_string()) && !names.iter().any(|n| n == SETTINGS_FOLDER), "{names:?}");
+
+    // Set to ask: offered, by each answer once.
+    b.core.set_settings_sync(Some(user.clone()), Mode::Ask).unwrap();
+    ui_a.insert("ui.theme".into(), "light".into());
+    settings_turn(&a, &mut ui_a).await;
+    let offer = settings_turn(&b, &mut ui_b).await.offer.expect("offered");
+    assert_eq!((offer.changes.len(), offer.joining), (1, false));
+    assert_eq!(ui_b["ui.theme"], "dark", "not taken without an answer");
+    assert!(b.core.settings_sync_state().unwrap().offer.is_some());
+    // Changed again before the answer: that was to what was shown, so it's asked anew.
+    ui_a.insert("ui.theme".into(), "paper".into());
+    settings_turn(&a, &mut ui_a).await;
+    let answer = |save: &str| mail_core::settings_turn::Answer { save: save.into(), take: true, accounts: Vec::new() };
+    let out = b.core.settings_sync_answer(ui_b.clone(), answer(&offer.save)).await.unwrap();
+    assert!(!out.answered && out.options.is_empty());
+    let out = b.core.settings_sync_answer(ui_b.clone(), answer(&out.offer.expect("offered anew").save)).await.unwrap();
+    assert!(out.answered);
+    assert_eq!(out.options["ui.theme"], "paper");
+    ui_b.extend(out.options);
+    assert!(b.core.settings_sync(ui_b.clone(), vec!["ui.theme".into()]).await.unwrap().offer.is_none());
+
+    // The folder deleted (on the provider's website): made again, from this computer's.
+    other.session.delete(SETTINGS_FOLDER).await.unwrap();
+    let mut other = other_client(&s, &user).await;
+    settings_turn(&a, &mut ui_a).await;
+    assert_eq!(count_in(&mut other, SETTINGS_FOLDER).await, 1);
+    assert!(settings_turn(&b, &mut ui_b).await.offer.is_none());
+
+    // Off: what changes stays here.
+    a.core.set_settings_sync(None, Mode::Auto).unwrap();
+    let uids = other.settings_listed(SETTINGS_FOLDER).await.unwrap();
+    ui_a.insert("ui.theme".into(), "dark".into());
+    assert_eq!(settings_turn(&a, &mut ui_a).await.account, None);
+    assert_eq!(other.settings_listed(SETTINGS_FOLDER).await.unwrap(), uids);
+}
+
+async fn count_in(c: &mut Connection, folder: &str) -> usize {
+    c.settings_listed(folder).await.expect("listing").1.len()
+}
+
+/// Two computers saving at the same moment, again and again: every change of both gets to both,
+/// and one message is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_saved_at_the_same_moment_are_both_kept() {
+    use mail_core::settings_sync::Mode;
+    let Some(s) = servers() else { return };
+    let user = new_user("settings-both");
+    let (a, b) = (computer(&s, &user, "-a").await, computer(&s, &user, "-b").await);
+    let (mut ui_a, mut ui_b) = (options(None), options(None));
+    for x in [&a, &b] {
+        x.core.set_settings_sync(Some(user.clone()), Mode::Auto).unwrap();
+    }
+    settings_turn(&a, &mut ui_a).await;
+    settings_turn(&b, &mut ui_b).await;
+    for n in 0..8 {
+        // (All named as the app proposes it.)
+        a.core.store.save_signature(None, "Signature", &format!("<p>A{n}</p>")).unwrap();
+        b.core.store.save_signature(None, "Signature", &format!("<p>B{n}</p>")).unwrap();
+        tokio::join!(settings_turn(&a, &mut ui_a), settings_turn(&b, &mut ui_b));
+    }
+    // A few quiet turns, as follow a minute apart.
+    for _ in 0..3 {
+        settings_turn(&a, &mut ui_a).await;
+        settings_turn(&b, &mut ui_b).await;
+    }
+    for x in [&a, &b] {
+        let mut texts: Vec<String> = x.core.store.signatures().unwrap().signatures.into_iter().map(|s| s.html).collect();
+        texts.sort();
+        let all: Vec<String> = ["A", "B"].iter().flat_map(|c| (0..8).map(move |n| format!("<p>{c}{n}</p>"))).collect();
+        assert_eq!(texts, all);
+    }
+    // Two saves of one moment stay there, until the next puts one in their place.
+    ui_a.insert("ui.theme".into(), "dark".into());
+    settings_turn(&a, &mut ui_a).await;
+    settings_turn(&b, &mut ui_b).await;
+    assert_eq!(ui_b["ui.theme"], "dark");
+    let mut other = other_client(&s, &user).await;
+    assert_eq!(count_in(&mut other, SETTINGS_FOLDER).await, 1);
+}
+
+/// Joining with a signature of its own by a name that's there already, and leaving this computer
+/// as it is: both are kept, on both. Using the others' instead, its own goes. One that's the same
+/// on both is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signature_kept_when_joining_goes_beside_the_others() {
+    use mail_core::settings_sync::Mode;
+    let Some(s) = servers() else { return };
+    let user = new_user("settings-sign");
+    let (a, b) = (computer(&s, &user, "-a").await, computer(&s, &user, "-b").await);
+    let (mut ui_a, mut ui_b) = (options(None), options(None));
+    for (x, html) in [(&a, "<p>From A</p>"), (&b, "<p>From B</p>")] {
+        x.core.store.save_signature(None, "Work", html).unwrap();
+        x.core.store.save_signature(None, "Short", "<p>J</p>").unwrap();
+        x.core.set_settings_sync(Some(user.clone()), Mode::Auto).unwrap();
+    }
+    settings_turn(&a, &mut ui_a).await;
+    let offer = settings_turn(&b, &mut ui_b).await.offer.expect("asked");
+    assert_eq!((offer.joining, offer.changes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()), (true, vec!["Work"]));
+    let no = mail_core::settings_turn::Answer { save: offer.save, take: false, accounts: Vec::new() };
+    assert!(b.core.settings_sync_answer(ui_b.clone(), no).await.unwrap().answered);
+    for _ in 0..2 {
+        settings_turn(&b, &mut ui_b).await;
+        settings_turn(&a, &mut ui_a).await;
+    }
+    let texts = |x: &App| x.core.store.signatures().unwrap().signatures.into_iter().map(|s| s.html).collect::<Vec<_>>();
+    assert_eq!((texts(&a), texts(&b)), (vec!["<p>From A</p>".into(), "<p>J</p>".into(), "<p>From B</p>".into()], vec!["<p>From B</p>".to_string(), "<p>J</p>".to_string()]));
+
+    let (c, mut ui_c) = (computer(&s, &user, "-c").await, options(None));
+    c.core.store.save_signature(None, "Work", "<p>From C</p>").unwrap();
+    c.core.set_settings_sync(Some(user.clone()), Mode::Auto).unwrap();
+    let offer = settings_turn(&c, &mut ui_c).await.offer.expect("asked");
+    let yes = mail_core::settings_turn::Answer { save: offer.save, take: true, accounts: Vec::new() };
+    assert!(c.core.settings_sync_answer(ui_c.clone(), yes).await.unwrap().answered);
+    let mut there = texts(&c);
+    there.sort();
+    assert_eq!(there, ["<p>From A</p>", "<p>From B</p>", "<p>J</p>"]);
+}
+
+/// Without UIDPLUS, only a plain EXPUNGE takes a message out, and that takes all that are marked
+/// deleted: not while someone else's is among them.
+#[tokio::test(flavor = "multi_thread")]
+async fn others_deleted_mail_in_the_settings_folder_stays_without_uidplus() {
+    let Some(mut s) = servers() else { return };
+    let user = new_user("settings-uidplus");
+    let mut other = other_client(&s, &user).await;
+    let relay = DroppingRelay::start(s.imap.clone()).await;
+    relay.rewrite(" UIDPLUS", "");
+    s.imap = (s.imap.0.clone(), relay.port);
+    let mut c = other_client(&s, &user).await;
+    c.settings_folder(true).await.unwrap();
+    for (n, flags) in [(1, Some("(\\Deleted)")), (2, None), (3, None)] {
+        other.session.append(SETTINGS_FOLDER, flags, None, raw_message("Jane Doe <jane@example.test>", &user, "Lunch", n)).await.unwrap();
+    }
+    let uids = c.settings_listed(SETTINGS_FOLDER).await.unwrap().1;
+    c.remove_settings(SETTINGS_FOLDER, None, &uids[1..2]).await.unwrap();
+    assert_eq!(other.settings_listed(SETTINGS_FOLDER).await.unwrap().1, uids, "marked, not taken out");
+    other.session.uid_store(uids[0].to_string(), "-FLAGS (\\Deleted)").await.unwrap().try_collect::<Vec<_>>().await.unwrap();
+    // (The one still marked goes with the next, as it's still among the app's own.)
+    c.remove_settings(SETTINGS_FOLDER, None, &uids[1..]).await.unwrap();
+    assert_eq!(other.settings_listed(SETTINGS_FOLDER).await.unwrap().1, uids[..1]);
+}
+
+/// A listing that comes back empty isn't taken for a mailbox with no settings yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_listing_isnt_a_mailbox_without_settings() {
+    let Some(mut s) = servers() else { return };
+    let user = new_user("settings-empty");
+    let mut other = other_client(&s, &user).await;
+    let relay = DroppingRelay::start(s.imap.clone()).await;
+    s.imap = (s.imap.0.clone(), relay.port);
+    let mut c = other_client(&s, &user).await;
+    relay.rewrite("* LIST ", "* OK ");
+    for make in [false, true] {
+        assert!(c.settings_folder(make).await.is_err(), "make: {make}");
+    }
+    assert_eq!(other.settings_folder(false).await.unwrap(), None, "none made");
+}
+
+/// The folder made hidden by a computer that's connected another way isn't in the server's list:
+/// it's found all the same, and no second one is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_folder_the_server_doesnt_list_is_found() {
+    let Some(mut s) = servers() else { return };
+    let user = new_user("settings-unlisted");
+    let mut other = other_client(&s, &user).await;
+    let relay = DroppingRelay::start(s.imap.clone()).await;
+    relay.rewrite(&format!("\"{SETTINGS_FOLDER}\""), "\"Not this one\"");
+    s.imap = (s.imap.0.clone(), relay.port);
+    let mut c = other_client(&s, &user).await;
+    assert_eq!(c.settings_folder(false).await.unwrap(), None);
+    other.session.create(SETTINGS_FOLDER).await.expect("CREATE");
+    for make in [false, true] {
+        assert_eq!(c.settings_folder(make).await.unwrap().as_deref(), Some(SETTINGS_FOLDER));
+    }
+    let names: Vec<String> = other.list_folders().await.unwrap().into_iter().map(|f| f.raw_name).filter(|n| n.contains(SETTINGS_FOLDER)).collect();
+    assert_eq!(names, [SETTINGS_FOLDER]);
+}
+
+/// Turned on on two computers at the same moment: one folder, however the server answers the
+/// second to make it, and each asks about what the other has, though set to take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_started_at_the_same_moment_share_a_folder_and_ask() {
+    use mail_core::settings_sync::Mode;
+    let Some(s) = servers() else { return };
+    let user = new_user("settings-folder");
+    let (mut a, mut b) = (other_client(&s, &user).await, other_client(&s, &user).await);
+    for _ in 0..15 {
+        let (x, y) = tokio::join!(a.settings_folder(true), b.settings_folder(true));
+        assert_eq!((x.unwrap().as_deref(), y.unwrap().as_deref()), (Some(SETTINGS_FOLDER), Some(SETTINGS_FOLDER)));
+        a.session.delete(SETTINGS_FOLDER).await.unwrap();
+    }
+    let tries = (0..6).map(|n| {
+        let s = &s;
+        async move {
+            let user = new_user(&format!("settings-start{n}"));
+            let (a, b) = (computer(s, &user, "-a").await, computer(s, &user, "-b").await);
+            for (x, html) in [(&a, "<p>From A</p>"), (&b, "<p>From B</p>")] {
+                x.core.store.save_signature(None, "Work", html).unwrap();
+                x.core.set_settings_sync(Some(user.clone()), Mode::Auto).unwrap();
+            }
+            let (mut ui_a, mut ui_b) = (options(None), options(None));
+            tokio::join!(settings_turn(&a, &mut ui_a), settings_turn(&b, &mut ui_b));
+            let mut asked = false;
+            for _ in 0..2 {
+                asked |= settings_turn(&a, &mut ui_a).await.offer.is_some();
+                asked |= settings_turn(&b, &mut ui_b).await.offer.is_some();
+            }
+            let html = |x: &App| x.core.store.signatures().unwrap().signatures[0].html.clone();
+            assert_eq!((html(&a).as_str(), html(&b).as_str(), asked), ("<p>From A</p>", "<p>From B</p>", true));
+        }
+    });
+    futures::future::join_all(tries).await;
+}
+
+/// Mail someone put in the settings' folder isn't the app's: it stays there, however often the
+/// settings are saved, and isn't taken for a folder with none in it yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_mail_in_the_settings_folder_stays_there() {
+    use mail_core::settings_sync::Mode;
+    let Some(s) = servers() else { return };
+    let user = new_user("settings-mail");
+    let mut other = other_client(&s, &user).await;
+    other.session.create(SETTINGS_FOLDER).await.expect("CREATE");
+    let lunch = |n: u32| raw_message("Jane Doe <jane@example.test>", &user, "Lunch", n);
+    other.session.append(SETTINGS_FOLDER, None, None, lunch(1)).await.unwrap();
+    let a = computer(&s, &user, "-a").await;
+    let mut ui = options(None);
+    a.core.set_settings_sync(Some(user.clone()), Mode::Auto).unwrap();
+    for theme in ["dark", "light", "paper"] {
+        ui.insert("ui.theme".into(), theme.into());
+        assert_eq!(settings_turn(&a, &mut ui).await.error, None);
+        assert_eq!(count_in(&mut other, SETTINGS_FOLDER).await, 2, "Jane's, and the settings");
+    }
+    // So much of it that the settings aren't among the newest: said, not saved as the first.
+    for n in 2..8 {
+        other.session.append(SETTINGS_FOLDER, None, None, lunch(n)).await.unwrap();
+    }
+    ui.insert("ui.theme".into(), "dark".into());
+    let turn = a.core.settings_sync(ui, Vec::new()).await.unwrap();
+    assert!(turn.error.as_deref().is_some_and(|e| e.contains("has other mail in it")), "{:?}", turn.error);
+    assert_eq!(count_in(&mut other, SETTINGS_FOLDER).await, 8);
+}
+
+/// The same through Microsoft Graph: in a folder Outlook doesn't show either, one message in it,
+/// which never comes as mail.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_stay_in_step_through_microsoft_graph() {
+    use mail_core::settings_sync::Mode;
+    // (`stand_in` answers for every account in the process.)
+    if !in_own_process("settings_stay_in_step_through_microsoft_graph").await {
+        return;
+    }
+    log();
+    let user = "john.doe@example.com";
+    let mailbox: Arc<std::sync::Mutex<GraphMailbox>> = Arc::default();
+    let at = mailbox.clone();
+    mail_core::oauth::stand_in(Box::new(move |host, method, path, body| at.lock().unwrap().answer(host, method, path, body)));
+    let mut computers = Vec::new();
+    for name in ["a", "b"] {
+        let dir = std::env::temp_dir().join(format!("mail-server-test-graph-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let secrets = Secrets::Memory(std::sync::Mutex::new([(user.to_string(), "refresh".to_string())].into()));
+        let options = SyncOptions { body_workers: 1, download_bodies: false, refresh_interval: Duration::from_secs(600), ..Default::default() };
+        let core = Arc::new(Core::with_strategy(&dir, secrets, Arc::new(mail_core::sync::chunked::ChunkedNewestFirst::new(40)), options).expect("opening the store"));
+        let account = core.store.insert_account(user, "John Doe", Provider::Outlook, "outlook.office365.com", 993).unwrap();
+        core.store.set_account_auth(account.id, AuthKind::Microsoft).unwrap();
+        core.store.set_account_graph(account.id, true).unwrap();
+        core.store.set_mail_graph(account.id, true).unwrap();
+        core.start().unwrap();
+        let c = App { core, account, dir };
+        folders_listed(&c).await;
+        c.core.set_settings_sync(Some(user.into()), Mode::Auto).unwrap();
+        computers.push(c);
+    }
+    let [a, b] = &computers[..] else { unreachable!() };
+    let (mut ui_a, mut ui_b) = (options(None), options(None));
+    settings_turn(a, &mut ui_a).await;
+    settings_turn(b, &mut ui_b).await;
+    ui_a.insert("ui.theme".into(), "dark".into());
+    b.core.store.set_account_nickname(b.account.id, Some("Work")).unwrap();
+    settings_turn(a, &mut ui_a).await;
+    settings_turn(b, &mut ui_b).await;
+    settings_turn(a, &mut ui_a).await;
+    assert_eq!(ui_b["ui.theme"], "dark");
+    assert_eq!(a.core.store.accounts().unwrap()[0].nickname.as_deref(), Some("Work"));
+    // Another computer's save gets in between this one's look and its own: made anew on that.
+    let before = mailbox.lock().unwrap().messages.clone();
+    // (How many messages were added since `from`.)
+    let added = |m: &GraphMailbox, from: usize| m.changes[from..].iter().filter(|c| c.starts_with("draft")).count();
+    b.core.store.set_account_nickname(b.account.id, Some("Job")).unwrap();
+    settings_turn(b, &mut ui_b).await;
+    let from = {
+        let mut m = mailbox.lock().unwrap();
+        let after = std::mem::replace(&mut m.messages, before);
+        m.at_look = Some((2, Box::new(move |m| *m = after)));
+        m.changes.len()
+    };
+    ui_a.insert("ui.threaded".into(), true.into());
+    settings_turn(a, &mut ui_a).await;
+    {
+        let m = mailbox.lock().unwrap();
+        assert!(m.at_look.is_none());
+        assert_eq!((added(&m, from), m.messages.len()), (1, 1), "{:?}", m.changes);
+    }
+    assert_eq!(a.core.store.accounts().unwrap()[0].nickname.as_deref(), Some("Job"));
+    // Changed here while a save goes out, and on the other computer before it: this one's stays.
+    a.core.store.set_account_nickname(a.account.id, Some("Elsewhere")).unwrap();
+    settings_turn(a, &mut ui_a).await;
+    b.core.store.set_remote_sender("news@example.com", true).unwrap();
+    let (core, id) = (b.core.clone(), b.account.id);
+    mailbox.lock().unwrap().at_look = Some((3, Box::new(move |_| core.store.set_account_nickname(id, Some("Here")).unwrap())));
+    b.core.settings_sync(ui_b.clone(), Vec::new()).await.unwrap();
+    assert!(mailbox.lock().unwrap().at_look.is_none());
+    for _ in 0..2 {
+        assert_eq!(b.core.store.accounts().unwrap()[0].nickname.as_deref(), Some("Here"));
+        b.core.settings_sync(ui_b.clone(), Vec::new()).await.unwrap();
+    }
+    settings_turn(a, &mut ui_a).await;
+    assert_eq!(a.core.store.accounts().unwrap()[0].nickname.as_deref(), Some("Here"));
+    // An answer doesn't count for what came in with this computer's own save, which wasn't shown.
+    b.core.set_settings_sync(Some(user.into()), Mode::Ask).unwrap();
+    a.core.store.set_remote_sender("shop@example.com", true).unwrap();
+    settings_turn(a, &mut ui_a).await;
+    let shown = |t: &mail_core::settings_turn::SettingsSynced| t.offer.as_ref().map(|o| o.changes.iter().map(|c| c.name.clone()).collect::<Vec<_>>());
+    let offer = b.core.settings_sync(ui_b.clone(), Vec::new()).await.unwrap();
+    assert_eq!(shown(&offer).unwrap(), ["shop@example.com", "ui.threaded"]);
+    let before = mailbox.lock().unwrap().messages.clone();
+    a.core.store.set_remote_sender("club@example.com", true).unwrap();
+    settings_turn(a, &mut ui_a).await;
+    let theirs = std::mem::replace(&mut mailbox.lock().unwrap().messages, before);
+    mailbox.lock().unwrap().at_look = Some((3, Box::new(move |m| m.extend(theirs))));
+    b.core.store.set_remote_sender("mine@example.com", true).unwrap();
+    let yes = |save: &str| mail_core::settings_turn::Answer { save: save.into(), take: true, accounts: Vec::new() };
+    let out = b.core.settings_sync_answer(ui_b.clone(), yes(&offer.offer.unwrap().save)).await.unwrap();
+    assert!(!out.answered && mailbox.lock().unwrap().at_look.is_none());
+    assert_eq!(shown(&out).unwrap(), ["club@example.com", "shop@example.com", "ui.threaded"], "offered anew, whole");
+    let out = b.core.settings_sync_answer(ui_b.clone(), yes(&out.offer.unwrap().save)).await.unwrap();
+    assert!(out.answered && out.options["ui.threaded"] == true);
+    settings_turn(a, &mut ui_a).await;
+    for x in [a, b] {
+        let mut rules = x.core.store.remote_senders().unwrap();
+        rules.sort();
+        assert_eq!(rules, ["club@example.com", "mine@example.com", "news@example.com", "shop@example.com"]);
+    }
+    b.core.set_settings_sync(Some(user.into()), Mode::Auto).unwrap();
+    settings_turn(b, &mut ui_b).await;
+    // An answer is to what was asked: what's taken on by itself is, though it came after.
+    let sends_as = |email: &str| mail_core::identities::Identity { id: 0, account_id: a.account.id, email: email.into(), name: "".into(), new_signature_id: None, reply_signature_id: None, is_default: false };
+    a.core.store.save_identity(&sends_as("chair@example.org")).unwrap();
+    settings_turn(a, &mut ui_a).await;
+    let offer = settings_turn(b, &mut ui_b).await.offer.expect("an address to send as is asked about");
+    a.core.store.set_account_nickname(a.account.id, Some("Later")).unwrap();
+    settings_turn(a, &mut ui_a).await;
+    let no = mail_core::settings_turn::Answer { save: offer.save, take: false, accounts: Vec::new() };
+    assert!(b.core.settings_sync_answer(ui_b.clone(), no).await.unwrap().answered);
+    assert_eq!((b.core.store.accounts().unwrap()[0].nickname.as_deref(), b.core.store.identities().unwrap().len()), (Some("Later"), 0));
+    // Set otherwise, or off, while a turn is under way: that counts, not what the turn began with.
+    for (to, mode) in [(Some(user.to_string()), Mode::Ask), (None, Mode::Auto), (Some(user.to_string()), Mode::Auto)] {
+        let (core, of) = (b.core.clone(), to.clone());
+        ui_b.insert("ui.theme".into(), if mode == Mode::Ask { "light" } else { "dark" }.into());
+        mailbox.lock().unwrap().at_look = Some((1, Box::new(move |_| core.set_settings_sync(of, mode).unwrap())));
+        b.core.settings_sync(ui_b.clone(), Vec::new()).await.unwrap();
+        if mailbox.lock().unwrap().at_look.take().is_some() {
+            // (Off, no turn looks.)
+            b.core.set_settings_sync(to.clone(), mode).unwrap();
+        }
+        let stands = b.core.settings_sync_state().unwrap();
+        assert_eq!((stands.account, stands.mode), (to, mode));
+    }
+    b.core.settings_sync(ui_b.clone(), Vec::new()).await.unwrap();
+    a.core.store.delete_identity(a.core.store.identities().unwrap()[0].id).unwrap();
+    for _ in 0..2 {
+        settings_turn(a, &mut ui_a).await;
+        settings_turn(b, &mut ui_b).await;
+    }
+    ui_a.insert("ui.threaded".into(), serde_json::Value::Null);
+    settings_turn(a, &mut ui_a).await;
+    settings_turn(b, &mut ui_b).await;
+    ui_a.insert("ui.threaded".into(), true.into());
+    settings_turn(a, &mut ui_a).await;
+    // An option is given until the window says it has it (this one didn't after the answer either).
+    for _ in 0..2 {
+        assert_eq!(b.core.settings_sync(ui_b.clone(), Vec::new()).await.unwrap().options.get("ui.threaded"), Some(&true.into()));
+    }
+    settings_turn(b, &mut ui_b).await;
+    assert_eq!(ui_b["ui.threaded"], true);
+    assert!(b.core.settings_sync(ui_b.clone(), Vec::new()).await.unwrap().options.is_empty());
+    // A save the server doesn't show yet: said, and not made again each time.
+    let from = {
+        let mut m = mailbox.lock().unwrap();
+        m.late = Some(Vec::new());
+        m.changes.len()
+    };
+    ui_a.insert("ui.theme".into(), "light".into());
+    for _ in 0..3 {
+        let turn = a.core.settings_sync(ui_a.clone(), Vec::new()).await.unwrap();
+        assert!(turn.error.as_deref().is_some_and(|e| e.contains("doesn't show the settings just saved")), "{:?}", turn.error);
+    }
+    {
+        let mut m = mailbox.lock().unwrap();
+        assert_eq!(added(&m, from), 1, "{:?}", m.changes);
+        let late = m.late.take().unwrap();
+        m.messages.extend(late);
+    }
+    settings_turn(a, &mut ui_a).await;
+    settings_turn(b, &mut ui_b).await;
+    assert_eq!((&ui_a["ui.theme"], &ui_b["ui.theme"]), (&"light".into(), &"light".into()));
+    {
+        let m = mailbox.lock().unwrap();
+        assert_eq!(m.hidden, [SETTINGS_FOLDER], "made once");
+        assert_eq!(m.messages.iter().map(|m| m.folder.as_str()).collect::<Vec<_>>(), [SETTINGS_FOLDER], "{:?}", m.changes);
+    }
+    a.core.check_now().await;
+    assert!(a.core.folders(a.account.id).unwrap().iter().all(|f| f.display_name != SETTINGS_FOLDER && a.core.list_messages(f.id, 0, 10).unwrap().total == 0));
 }

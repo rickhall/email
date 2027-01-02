@@ -23,6 +23,7 @@ pub mod export;
 pub mod graph_mail;
 pub mod later;
 pub mod service;
+pub mod settings;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -271,6 +272,8 @@ struct Shared {
     count_mismatch: Mutex<HashMap<i64, ((u32, u32), std::time::Instant)>>,
     /// Messages the last full sweep found in no folder (`Store::drop_strays`).
     strays: Mutex<HashSet<i64>>,
+    /// The raw name of the folder that keeps the settings in step, once found (`settings::run`).
+    settings_folder: Mutex<Option<String>>,
     urgent: mpsc::UnboundedSender<Job>,
     options: SyncOptions,
     /// The other accounts' syncs (see [`Syncs`]).
@@ -423,6 +426,7 @@ enum Job {
     /// turn.
     Refresh(i64),
     Folder(FolderRequest),
+    Settings(settings::SettingsRequest),
 }
 
 /// Make or delete folders on the server (`Core::create_folder`, `Core::delete_folder`).
@@ -573,6 +577,7 @@ impl AccountSync {
             counts_dirty: Mutex::new(HashSet::new()),
             count_mismatch: Mutex::new(HashMap::new()),
             strays: Mutex::new(HashSet::new()),
+            settings_folder: Mutex::new(None),
             urgent: urgent_tx.clone(),
             options,
             syncs,
@@ -680,6 +685,13 @@ impl AccountSync {
     /// Make or delete folders, on the interactive connection.
     pub fn folder_op(&self, req: FolderRequest) {
         if let Err(mpsc::error::SendError(Job::Folder(req))) = self.urgent_tx.send(Job::Folder(req)) {
+            let _ = req.reply.send(Err(anyhow::anyhow!("This account isn't connected.")));
+        }
+    }
+
+    /// Look at the settings kept in step, or replace them, on the interactive connection.
+    pub fn settings_op(&self, req: settings::SettingsRequest) {
+        if let Err(mpsc::error::SendError(Job::Settings(req))) = self.urgent_tx.send(Job::Settings(req)) {
             let _ = req.reply.send(Err(anyhow::anyhow!("This account isn't connected.")));
         }
     }
@@ -1755,6 +1767,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
         let mut parts = Vec::new();
         let mut refresh: Vec<i64> = Vec::new();
         let mut folder_ops = Vec::new();
+        let mut settings = Vec::new();
         for j in jobs {
             match j {
                 // Bodies may have landed via a background worker in the meantime.
@@ -1764,6 +1777,7 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
                 Job::Body(id) => bodies.push(id),
                 Job::Part(p) => parts.push(p),
                 Job::Folder(f) => folder_ops.push(f),
+                Job::Settings(s) => settings.push(s),
                 Job::Refresh(f) => {
                     if !refresh.contains(&f) {
                         refresh.push(f);
@@ -1899,6 +1913,42 @@ async fn interactive_task(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<J
             if let Err(e) = &result {
                 tracing::warn!("folder change failed: {}", crate::imap::readable(e));
                 conn = None;
+            }
+            let _ = req.reply.send(result);
+        }
+        for req in settings {
+            if let Some(c) = conn.as_mut() {
+                if !answers(c.as_mut()).await {
+                    conn = None;
+                }
+            }
+            // Looking is tried again on a new connection (a server ends one whose folder was
+            // deleted elsewhere). Putting isn't: a message added before the connection broke is
+            // there, and the next turn finds it.
+            let tries = if matches!(req.op, settings::SettingsOp::Look { .. }) { 2 } else { 1 };
+            let mut result = Err(anyhow::anyhow!("couldn't connect to the server"));
+            for _ in 0..tries {
+                if conn.is_none() {
+                    match shared.connect().await {
+                        Ok(c) => conn = Some(c),
+                        Err(e) => {
+                            result = Err(e);
+                            break;
+                        }
+                    }
+                }
+                let c = conn.as_mut().unwrap();
+                let activity = c.activity();
+                result = imap::stall_timeout(&activity, Duration::from_secs(60), "the settings kept in step", settings::run(&shared, c.as_mut(), &req.op))
+                    .await
+                    .and_then(|r| r);
+                match &result {
+                    Ok(_) => break,
+                    Err(e) => {
+                        tracing::debug!("settings kept in step: {}", crate::imap::readable(e));
+                        conn = None;
+                    }
+                }
             }
             let _ = req.reply.send(result);
         }

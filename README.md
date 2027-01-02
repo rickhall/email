@@ -39,7 +39,8 @@ doesn't update itself: install the newer one the same way.
 
 ## Privacy and trust
 
-- **Nothing is sent to us.** No analytics, crash reports or usage data, and no account with us.
+- **Nothing is sent to us.** No analytics, crash reports or usage data, and no account with us:
+  settings kept in step between your computers go through your own mailbox, without passwords.
 - **Your mail stays on your computer**, and your passwords are in the system's keychain. Email
   talks to your own mail service and GitHub (for updates), plus only the services you turn on and
   what you ask for, such as a message's pictures.
@@ -116,7 +117,8 @@ pictures and the details.
   go through Graph, which needs your permission once: Settings › Accounts › the account ›
   Services › Turn on…. A work or school account may need your administrator to allow it first.
 - **Set up another computer the same way:** Settings › General › Send settings to myself…, then
-  open that message on the other computer and choose Import these settings….
+  open that message on the other computer and choose Import these settings…. To keep them the
+  same from then on, choose the same account under Keep in step there on each computer.
 - **Something not working?** Settings › Troubleshooting shows the app's log.
 
 ## For developers

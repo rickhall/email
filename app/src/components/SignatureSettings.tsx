@@ -1,11 +1,11 @@
 import { t } from '../locales';
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { pastedPictures } from '../lib/pictures';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import Image from '@tiptap/extension-image';
-import { api, errorMessage } from '../api';
+import { api, errorMessage, type Signature } from '../api';
 import { accounts } from '../state';
 import { loadSignatures, pictureForSignature, reloadSignatures, sigs } from '../lib/signatures';
 import { confirmDialog } from './Actions';
@@ -132,17 +132,31 @@ export function SignaturesSection() {
 
   // The chosen one into the fields: one made with colours or a table (pasted HTML) opens as
   // HTML, which the simple editor would lose.
+  function show(s: Signature | undefined) {
+    shown = asSaved(s);
+    loading = true;
+    setName(s?.name ?? '');
+    setHtmlDraft(s?.html ?? '');
+    setMode(s && needsHtml(s.html) ? 'html' : 'rich');
+    editor?.commands.setContent(s?.html ?? '');
+    editor?.setEditable(s != null);
+    loading = false;
+    setMsg(null);
+  }
+  const asSaved = (s: Signature | undefined) => (s ? JSON.stringify([s.name, s.html]) : null);
+  /** The chosen one as it was last read. */
+  let shown: string | null = null;
+  let saving = false;
+  createEffect(on(current, (id) => show(sigs().signatures.find((x) => x.id === id))));
+  // Changed elsewhere while it's open here (in another window, or on another computer): as it is
+  // now, or the next letter typed would save the old one over it. Not while something typed
+  // waits to be saved: then that counts.
   createEffect(
-    on(current, (id) => {
-      const s = sigs().signatures.find((x) => x.id === id);
-      loading = true;
-      setName(s?.name ?? '');
-      setHtmlDraft(s?.html ?? '');
-      setMode(s && needsHtml(s.html) ? 'html' : 'rich');
-      editor?.commands.setContent(s?.html ?? '');
-      editor?.setEditable(s != null);
-      loading = false;
-      setMsg(null);
+    on(sigs, (all) => {
+      const s = all.signatures.find((x) => x.id === untrack(current));
+      if (!s || asSaved(s) === shown) return;
+      if (saving || saveTimer) shown = asSaved(s);
+      else show(s);
     }),
   );
 
@@ -160,6 +174,7 @@ export function SignaturesSection() {
       setMsg(t('signatures.needsName'));
       return;
     }
+    saving = true;
     try {
       await api.saveSignature(id, name(), mode() === 'html' ? htmlDraft().trim() : editor.isEmpty ? '' : editor.getHTML());
       await reloadSignatures();
@@ -167,6 +182,7 @@ export function SignaturesSection() {
     } catch (e) {
       setMsg(errorMessage(e));
     }
+    saving = false;
   }
 
   async function add() {

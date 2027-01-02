@@ -45,6 +45,9 @@ import type {
   SyncPhase,
   SyncStatus,
   SendRequest,
+  SettingsChange,
+  SettingsSynced,
+  SettingsSyncMode,
 } from './types';
 
 import { fieldMatches, norm, parseTree, positive, tokenize, type QueryNode, type Term } from './lib/query';
@@ -1876,6 +1879,46 @@ export function createMockBackend(): Backend {
     return it?.request.draft ?? null;
   }
   setTimeout(syncScheduled, 0);
+
+  // The settings kept in step between computers (#146): off, unless `?settingssync` (or `=auto`,
+  // `=ignore`), which has some changed on another one. In localStorage: Settings is a page of its own.
+  const MOCK_SYNC = 'mock.settingsSync';
+  const SYNC_FROM = 'Office computer';
+  type SyncKept = { account: string | null; mode: SettingsSyncMode; checked: number | null; dealt: boolean; left?: string[] };
+  const syncAsked = new URLSearchParams(location.search).get('settingssync');
+  if (syncAsked != null && !localStorage.getItem(MOCK_SYNC)) {
+    const mode: SettingsSyncMode = syncAsked === 'auto' || syncAsked === 'ignore' ? syncAsked : 'ask';
+    localStorage.setItem(MOCK_SYNC, JSON.stringify({ account: 'john.doe@example.com', mode, checked: null, dealt: false }));
+    localStorage.setItem('mock.settingsChanged', 'true');
+  }
+  const syncKept = (): SyncKept =>
+    JSON.parse(localStorage.getItem(MOCK_SYNC) ?? 'null') ?? { account: null, mode: 'ask', checked: null, dealt: false };
+  /** What was changed on the other computer and waits here. */
+  function syncOffered(): SettingsChange[] {
+    const kept = syncKept();
+    if (kept.dealt || !kept.account || !localStorage.getItem('mock.settingsChanged')) return [];
+    const all: SettingsChange[] = [
+      { kind: 'newAccount', name: 'john.doe@example.net', removed: false, asks: true },
+      { kind: 'account', name: 'john.doe@example.com', removed: false, asks: false },
+      { kind: 'signature', name: 'Work', removed: false, asks: false },
+      { kind: 'signature', name: 'Old address', removed: true, asks: false },
+      { kind: 'tag', name: 'Travel', removed: false, asks: false },
+      { kind: 'option', name: 'ui.theme', removed: false, asks: false },
+      { kind: 'option', name: 'ui.keyPreset', removed: false, asks: false },
+      { kind: 'option', name: 'ui.senderPane', removed: false, asks: false },
+    ];
+    return kept.left ? all.filter((c) => kept.left!.includes(c.name)) : all;
+  }
+  /** The window's options among it (`mock.settingsOptions`: others, for the tests). */
+  const syncOptions = (): Record<string, unknown> =>
+    JSON.parse(localStorage.getItem('mock.settingsOptions') ?? 'null') ?? { ...SETTINGS_UI, 'ui.senderPane': true };
+  const syncSave = () => localStorage.getItem('mock.settingsSave') ?? 'a1';
+  function syncStands(): SettingsSynced {
+    const { account, mode, checked } = syncKept();
+    const changes = syncOffered();
+    const offer = account && checked && mode !== 'ignore' && changes.length ? { save: syncSave(), by: SYNC_FROM, made: Date.UTC(2026, 11, 9, 14), joining: false, changes } : null;
+    return { account, mode, checked, error: null, offer, taken: [], by: null, options: {}, answered: false };
+  }
 
   /** What importing the sample settings with `ticked` accounts does (the account ids added). */
   function importSettings(ticked: string[]): number[] {
@@ -3749,6 +3792,49 @@ export function createMockBackend(): Backend {
       localStorage.setItem(MOCK_IMPORTED, JSON.stringify(ticked));
       const added = importSettings(ticked);
       return { added, ui: settings ? { ...SETTINGS_UI } : {} };
+    },
+    async settings_sync_state() {
+      await sleep(5);
+      return syncStands();
+    },
+    async set_settings_sync({ account, mode }) {
+      await sleep(20);
+      const was = syncKept();
+      localStorage.setItem(MOCK_SYNC, JSON.stringify(account === was.account ? { ...was, mode } : { account, mode, checked: null, dealt: false }));
+    },
+    async settings_sync({ ui, took }) {
+      localStorage.setItem('mock.settingsSaved', JSON.stringify(ui));
+      // (`mock.settingsSlow`: a mail server that takes its time.)
+      await sleep(Number(localStorage.getItem('mock.settingsSlow') ?? 60));
+      const kept = syncKept();
+      if (!kept.account) return syncStands();
+      const checked = Date.now();
+      // Its options are here once the window took them.
+      if (took.length || kept.dealt || kept.mode !== 'auto') {
+        localStorage.setItem(MOCK_SYNC, JSON.stringify({ ...kept, checked }));
+        return syncStands();
+      }
+      if (!syncOffered().length) return syncStands();
+      const taken = syncOffered().filter((c) => !c.asks);
+      localStorage.setItem(MOCK_SYNC, JSON.stringify({ ...kept, checked, left: syncOffered().filter((c) => c.asks).map((c) => c.name) }));
+      return { ...syncStands(), taken, by: SYNC_FROM, options: taken.some((c) => c.kind === 'option') ? syncOptions() : {} };
+    },
+    async settings_sync_answer({ answer }) {
+      await sleep(80);
+      // (`mock.settingsSave`: changed again on the other computer.)
+      if (answer.save !== syncSave()) return syncStands();
+      const offered = syncOffered();
+      localStorage.setItem(MOCK_SYNC, JSON.stringify({ ...syncKept(), checked: Date.now(), dealt: true }));
+      if (!answer.take) return { ...syncStands(), answered: true };
+      // (The accounts in localStorage, as an import's.)
+      localStorage.setItem(MOCK_IMPORTED, JSON.stringify(answer.accounts));
+      importSettings([...answer.accounts, 'john.doe@example.com']);
+      return {
+        ...syncStands(),
+        taken: offered.filter((c) => c.kind !== 'newAccount' || answer.accounts.includes(c.name)),
+        options: syncOptions(),
+        answered: true,
+      };
     },
     async http_pictures() {
       await sleep(3);

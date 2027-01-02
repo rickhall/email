@@ -5548,6 +5548,315 @@ describe('settings mailed to yourself', () => {
   });
 });
 
+/** The settings kept in step between computers (#146), with some changed on another one. */
+describe('settings kept in step', () => {
+  const row = (page) => page.locator('.sf-settings');
+  const dialog = (page) => page.locator('.settings-sync');
+  const theme = (page) => page.evaluate(() => document.documentElement.dataset.scheme);
+  /** Gone if the window started again. */
+  const mark = (page) => page.evaluate(() => void (window.__same = true));
+  const same = (page) => page.evaluate(() => window.__same === true);
+
+  test('asked first: a line in the sidebar, what was changed by name, and used here without a restart', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&settingssync' });
+    try {
+      await row(page).waitFor({ timeout: 8000 });
+      await mark(page);
+      const light = await theme(page);
+      assert.equal(await page.locator('.toast').count(), 0, 'nothing done yet');
+      await row(page).click();
+      const text = await dialog(page).innerText();
+      for (const said of [
+        'Settings changed on Office computer',
+        'john.doe@example.com: its name, look, notifications or signatures',
+        'Work, Old address (removed)',
+        'Travel',
+        'Theme, Keyboard shortcuts, Senders’ addresses, pictures and pane',
+      ]) assert.ok(text.includes(said), `${said} in:\n${text}`);
+      await dialog(page).getByRole('button', { name: 'Use them' }).click();
+      await page.locator('.toast', { hasText: 'Sign in to the added account' }).waitFor();
+      await page.locator('.sidebar .account', { hasText: 'john.doe@example.net' }).waitFor();
+      await page.locator('.sidebar .account', { hasText: 'Home' }).waitFor();
+      await page.locator('.sender-pane').waitFor();
+      assert.notEqual(await theme(page), light, 'the theme');
+      assert.ok(await same(page), 'the window started again');
+      assert.equal(await row(page).count(), 0);
+      assert.equal(await dialog(page).count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a new account unticked isn’t added; kept as it is, nothing here changes', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&settingssync' });
+    try {
+      await row(page).waitFor({ timeout: 8000 });
+      await row(page).click();
+      await dialog(page).locator('input').uncheck();
+      await dialog(page).getByRole('button', { name: 'Use them' }).click();
+      await page.locator('.toast', { hasText: 'The settings are in use here now.' }).waitFor();
+      assert.equal(await page.locator('.sidebar .account', { hasText: 'john.doe@example.net' }).count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+    const kept = await open({ threaded: false, query: '&settingssync' });
+    try {
+      await row(kept.page).waitFor({ timeout: 8000 });
+      const light = await theme(kept.page);
+      // (Closed: they go on waiting.)
+      await row(kept.page).click();
+      await kept.page.keyboard.press('Escape');
+      await dialog(kept.page).waitFor({ state: 'detached' });
+      await row(kept.page).click();
+      await dialog(kept.page).getByRole('button', { name: 'Keep this computer’s' }).click();
+      await row(kept.page).waitFor({ state: 'detached' });
+      assert.equal(await theme(kept.page), light);
+      assert.equal(await kept.page.locator('.sidebar .account', { hasText: 'Home' }).count(), 0);
+      assert.equal(await kept.page.locator('.toast').count(), 0);
+      assert.deepEqual(kept.errors, []);
+    } finally {
+      await kept.close();
+    }
+  });
+
+  test('applied automatically: said once, and a new account still waits for you; ignored: nothing', async () => {
+    const [auto, ignore] = await Promise.all(['auto', 'ignore'].map((mode) => open({ threaded: false, query: `&settingssync=${mode}` })));
+    try {
+      await auto.page.locator('.toast', { hasText: 'Settings changed on Office computer are in use here now.' }).waitFor({ timeout: 8000 });
+      await auto.page.locator('.sender-pane').waitFor();
+      await row(auto.page).click();
+      const text = await dialog(auto.page).innerText();
+      assert.ok(text.includes('john.doe@example.net') && !text.includes('Theme'), text);
+      assert.equal(await row(ignore.page).count(), 0);
+      assert.equal(await ignore.page.locator('.toast').count(), 0);
+      assert.deepEqual([...auto.errors, ...ignore.errors], []);
+    } finally {
+      await Promise.all([auto.close(), ignore.close()]);
+    }
+  });
+
+  test('another language waits for the next start, or for you to say so', async () => {
+    const init = () => {
+      if (!localStorage.getItem('mock.settingsOptions')) localStorage.setItem('mock.settingsOptions', JSON.stringify({ 'ui.language': 'da' }));
+    };
+    const { page, errors, context, close } = await open({ threaded: false, query: '&settingssync=auto', init });
+    try {
+      await mark(page);
+      const win = await context.newPage();
+      await win.goto(base + '?demo&settings');
+      await win.locator('.st-nav-item', { hasText: 'General' }).waitFor();
+      await mark(win);
+      const use = page.locator('.toast').getByRole('button', { name: 'Use the language now' });
+      await use.waitFor({ timeout: 8000 });
+      await page.waitForTimeout(300);
+      assert.ok((await same(page)) && (await same(win)), 'a window started again by itself');
+      await use.click();
+      await page.locator('.sidebar').getByText('Postkasser').waitFor();
+      await win.locator('.st-nav-item', { hasText: 'Generelt' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a folder made a favorite while the mail server answers stays one', async () => {
+    const init = () => {
+      localStorage.setItem('mock.settingsSlow', '2500');
+      localStorage.setItem('mock.settingsOptions', JSON.stringify({ 'ui.favoriteFolders': [], 'ui.senderPane': true }));
+    };
+    const { page, errors, close } = await open({ threaded: false, query: '&settingssync=auto', init });
+    try {
+      await page.waitForFunction(() => localStorage.getItem('mock.settingsSaved'), null, { timeout: 8000 });
+      await page.locator('.sidebar .folder', { hasText: 'Receipts' }).first().click({ button: 'right' });
+      await page.locator('.ctx-menu .vm-item', { hasText: 'Add to favorites' }).click();
+      await page.locator('.sidebar .favorites .folder').waitFor();
+      assert.equal(await page.locator('.sender-pane').count(), 0, 'the answer isn’t here yet');
+      // What else was changed is in use; the favorites are as they are here, and saved.
+      await page.locator('.sender-pane').waitFor({ timeout: 8000 });
+      assert.deepEqual(await page.locator('.sidebar .favorites .folder-name').allTextContents(), ['Receipts']);
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('mock.settingsSaved'))['ui.favoriteFolders']?.length === 1, null, { timeout: 8000 });
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('changed again there before you answer: it says so, and does nothing', async () => {
+    const { page, errors, close } = await open({ threaded: false, query: '&settingssync' });
+    try {
+      await row(page).waitFor({ timeout: 8000 });
+      const light = await theme(page);
+      await row(page).click();
+      await page.evaluate(() => localStorage.setItem('mock.settingsSave', 'a2'));
+      await dialog(page).getByRole('button', { name: 'Use them' }).click();
+      await dialog(page).getByText('They were changed again just now.').waitFor();
+      assert.equal(await theme(page), light);
+      await dialog(page).getByRole('button', { name: 'Use them' }).click();
+      await dialog(page).waitFor({ state: 'detached' });
+      assert.notEqual(await theme(page), light);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a signature open in Settings shows what it was changed to elsewhere, but never over what you type', async () => {
+    const { page, errors, context, close } = await open({ threaded: false });
+    try {
+      const wins = [];
+      for (let n = 0; n < 2; n++) {
+        const win = await context.newPage();
+        win.on('pageerror', (e) => errors.push(e.message));
+        await win.goto(base + '?demo&settings');
+        await win.locator('.st-nav-item', { hasText: 'Signatures' }).click();
+        wins.push(win);
+      }
+      const [here, there] = wins;
+      const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('mock.signatures')).signatures[0].html);
+      const until = async (part) => {
+        for (let n = 0; n < 50 && !(await saved()).includes(part); n++) await page.waitForTimeout(100);
+        assert.ok((await saved()).includes(part), `${part} in ${await saved()}`);
+      };
+      await here.getByRole('button', { name: /New signature/ }).click();
+      await there.locator('.sig-list .sig-item').first().click();
+      const text = (win) => win.locator('.tiptap');
+      await text(there).click();
+      await there.keyboard.type('From the other');
+      await until('From the other');
+      await text(here).getByText('From the other').waitFor({ timeout: 5000 });
+      await text(here).click();
+      await here.keyboard.press('End');
+      await here.keyboard.type(', and here');
+      await until('From the other, and here');
+      await text(there).getByText('From the other, and here').waitFor({ timeout: 5000 });
+      assert.equal(await text(here).innerText(), 'From the other, and here');
+      // Changed there in the middle of typing here: what's typed is all there, and is what's kept.
+      await text(here).click();
+      await here.keyboard.press('End');
+      await text(there).click();
+      await there.keyboard.type('Over there. ');
+      const more = ' while this is typed without a pause';
+      for (const letter of more) {
+        await here.keyboard.type(letter);
+        await here.waitForTimeout(60);
+      }
+      await until(more);
+      assert.equal(await text(here).innerText(), 'From the other, and here' + more);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('Settings: off until an account is chosen, nothing moves, and what waits opens in the main window', async () => {
+    const init = () => localStorage.setItem('mock.settingsChanged', 'true');
+    const { page, errors, context, close } = await open({ threaded: false, init });
+    try {
+      const win = await context.newPage();
+      win.on('pageerror', (e) => errors.push(e.message));
+      await win.goto(base + '?demo&settings');
+      await win.locator('.st-nav-item', { hasText: 'General' }).click();
+      const account = win.locator('.st-sync-account');
+      const mode = win.locator('.st-sync-mode');
+      await account.scrollIntoViewIfNeeded();
+      assert.equal((await account.innerText()).trim(), 'Off');
+      assert.equal((await mode.innerText()).trim(), 'Ask first');
+      assert.ok(await mode.isDisabled());
+      const send = win.locator('.st-send-settings');
+      const before = await send.boundingBox();
+      await account.click();
+      await win.locator('.sel-menu').getByText('john@example.org').click();
+      const review = win.locator('.st-sync-status').getByRole('button', { name: 'Review…' });
+      await review.waitFor({ timeout: 8000 });
+      assert.match(await win.locator('.st-sync-status').innerText(), /Changes from Office computer are waiting\./);
+      assert.deepEqual(await send.boundingBox(), before, 'what’s under it moved');
+      await review.click();
+      await dialog(page).waitFor();
+      await dialog(page).getByRole('button', { name: 'Keep this computer’s' }).click();
+      await win.locator('.st-sync-status', { hasText: /In step, checked at \d/ }).waitFor();
+      await mode.click();
+      await win.locator('.sel-menu').getByText('Ignore').click();
+      await win.locator('.st-sync-note', { hasText: 'still saved for the others' }).waitFor();
+      assert.deepEqual(await send.boundingBox(), before, 'what’s under it moved');
+      // Kept when Settings opens again.
+      await win.reload();
+      await win.locator('.st-nav-item', { hasText: 'General' }).click();
+      await win.locator('.st-sync-account', { hasText: 'john@example.org' }).waitFor();
+      await win.locator('.st-sync-mode', { hasText: 'Ignore' }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('narrow: the buttons and how it stands are all there to read', async () => {
+    const init = () => {
+      localStorage.setItem('ui.language', JSON.stringify('de'));
+      localStorage.setItem('mock.settingsSlow', '10');
+    };
+    const { page, errors, context, close } = await open({ threaded: false, query: '&settingssync', init });
+    try {
+      await page.setViewportSize({ width: 360, height: 400 });
+      // (Its box, and all of the text in it.)
+      const whole = (sel) => (p) =>
+        p.locator(sel).evaluateAll((all) =>
+          all.map((e) => {
+            const [box, around] = [e.getBoundingClientRect(), e.parentElement.getBoundingClientRect()];
+            return [e.textContent, e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight && box.left >= around.left - 1 && box.right <= around.right + 1];
+          }),
+        );
+      const buttons = whole('.settings-sync .form-actions .btn');
+      const status = whole('.st-sync-status .st-status, .st-sync-status .btn');
+      await row(page).waitFor({ state: 'attached', timeout: 8000 });
+      await row(page).evaluate((e) => e.click());
+      await dialog(page).waitFor();
+      const shown = await buttons(page);
+      assert.equal(shown.length, 2);
+      assert.ok(shown.every(([, fits]) => fits), JSON.stringify(shown));
+      await dialog(page).locator('.form-actions .btn').last().scrollIntoViewIfNeeded();
+      const box = await dialog(page).locator('.form-actions .btn').last().boundingBox();
+      assert.ok(box.y + box.height <= 400, 'the last button can be reached');
+      const win = await context.newPage();
+      await win.setViewportSize({ width: 560, height: 640 });
+      await win.goto(base + '?demo&settings&settingssync');
+      await win.locator('.st-nav-item').first().click();
+      await win.locator('.st-sync-status .btn').waitFor({ timeout: 8000 });
+      const stands = await status(win);
+      assert.ok(stands.length === 2 && stands.every(([, fits]) => fits), JSON.stringify(stands));
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a setting changed in either window is saved for the others soon after', async () => {
+    const init = () => localStorage.setItem('mock.settingsSync', JSON.stringify({ account: 'john.doe@example.com', mode: 'auto', checked: 1, dealt: true }));
+    const { page, errors, context, close } = await open({ threaded: false, init });
+    try {
+      const saved = (key) => page.evaluate((k) => JSON.parse(localStorage.getItem('mock.settingsSaved') ?? '{}')[k], key);
+      const until = async (key, value) => {
+        for (let n = 0; n < 60 && (await saved(key)) !== value; n++) await page.waitForTimeout(100);
+        assert.equal(await saved(key), value, key);
+      };
+      // The one as the app starts: every option it knows, those never chosen as null.
+      await until('ui.theme', null);
+      await page.locator('.folder-layer .view-menu-btn').click();
+      await page.locator('.view-menu .vm-item', { hasText: 'Group by conversation' }).click();
+      await until('ui.threaded', true);
+      const win = await context.newPage();
+      await win.goto(base + '?demo&settings');
+      await win.locator('.st-nav-item', { hasText: 'Notifications' }).click();
+      await win.locator('.st-check', { hasText: 'Also while' }).locator('input').click();
+      await until('notify.whileInUse', false);
+      assert.deepEqual(errors, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('sender check', () => {
   // A forged sender (#104): a red shield at the top right of the message and a mark on its row,
   // from the (pretend) server's checks (`mock.failedSenders` in src/mock.ts). It only warns: a

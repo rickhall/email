@@ -58,6 +58,80 @@ export const en = {
       },
     },
   },
+  /** The settings kept in step between the user's computers (#146). */
+  settingsSync: {
+    label: 'Keep in step',
+    /** Settings › General › Another computer. */
+    about:
+      'Settings changed on one of your computers are saved in a folder of your mailbox that Email doesn\'t show, where the others find them: accounts (without their passwords), signatures, tags, picture rules and options. Choose the same account on each computer.',
+    keptIn: 'Keep them in',
+    off: 'Off',
+    whenChanged: 'When another computer changes them',
+    auto: 'Apply automatically',
+    ask: 'Ask first',
+    ignore: 'Ignore',
+    autoNote: 'New accounts, mail servers and send-as addresses are still asked about.',
+    askNote: 'A line at the foot of the sidebar says when there are changes to look at.',
+    ignoreNote: 'What you change here is still saved for the others.',
+    /** How it stands, under the choices; {time} is the time of day. */
+    checking: 'Checking…',
+    inStep: 'In step, checked at {time}',
+    waiting: 'Changes from another computer are waiting.',
+    waitingFrom: 'Changes from {computer} are waiting.',
+    review: 'Review…',
+    /** At the foot of the sidebar: opens what waits. */
+    row: 'Settings changed…',
+    /** A toast, after changes were taken on. */
+    applied: 'Settings changed on another computer are in use here now.',
+    appliedFrom: 'Settings changed on {computer} are in use here now.',
+    used: {
+      zero: 'The settings are in use here now.',
+      one: 'Settings in use. Sign in to the added account in the sidebar.',
+      other: 'Settings in use. Sign in to the {count} added accounts in the sidebar.',
+    },
+    /** In that toast: starts the window again. */
+    useLanguage: 'Use the language now',
+    /** In a computer's name's place, when it isn't known. */
+    anotherComputer: 'another computer',
+    /** What waits, to use or leave; {computer} is a computer's name. */
+    title: 'Settings changed on {computer}',
+    joinTitle: 'Use the settings from {computer}?',
+    intro: 'Use the changes here too, or keep this computer as it is?',
+    joinIntro: 'These differ from the settings here, and using them puts them in the place of yours. Whichever you choose, what you change from now on is saved for both.',
+    saved: 'Saved {date}.',
+    newAccounts: 'New accounts',
+    accounts: 'Accounts',
+    account: '{email}: its name, look, notifications or signatures',
+    servers: '{email}: mail servers ({servers})',
+    sendAs: '{email}: sends as {addresses}',
+    sendAsNone: '{email}: no send-as addresses',
+    signatures: 'Signatures',
+    tags: 'Tags',
+    pictureRules: 'Picture rules',
+    forgotten: 'Addresses left out of suggestions',
+    optionsTitle: 'Options',
+    removed: '{name} (removed)',
+    keep: 'Keep this computer’s',
+    use: 'Use them',
+    /** Under the choice, when what it was about is no longer what's there. */
+    changedAgain: 'They were changed again just now. Look at them again, then choose.',
+    /** What the options are called there, several under one name. */
+    options: {
+      theme: 'Theme',
+      language: 'Language',
+      keys: 'Keyboard shortcuts',
+      list: 'How mail is listed',
+      search: 'Search options',
+      favorites: 'Favorites and saved searches',
+      senders: 'Senders’ addresses, pictures and pane',
+      notifications: 'Notifications',
+      sending: 'Sending',
+      updates: 'Updates',
+      ai: 'AI model',
+      privacy: 'Privacy',
+      more: 'Other options',
+    },
+  },
   /** Settings: its sections, an account's page, and each section's text. */
   settings: {
     title: 'Settings',

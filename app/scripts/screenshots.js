@@ -890,6 +890,17 @@ const SCENES = [
     },
   },
   {
+    // Settings kept in step: what was changed on another computer, to use here or not.
+    name: 'settings-sync',
+    query: '&settingssync',
+    async run({ page, shot }) {
+      await page.click('.sf-settings');
+      await page.waitForSelector('.settings-sync');
+      await page.waitForTimeout(300);
+      await shot(page);
+    },
+  },
+  {
     // The Paper theme (Settings › General › Theme).
     name: 'paper',
     async run({ page, shot }) {

@@ -13,6 +13,7 @@ import { pinFavorites, setPinFavorites } from '../lib/favorites';
 import { SWIPE_ACTIONS, type SwipeAction } from '../lib/swipe';
 import { setSwipeFlip, setSwipeLeft, setSwipeOn, setSwipeRight, swipeFlip, swipeLeft, swipeOn, swipeRight } from '../lib/swipeActions';
 import { SendSettings } from './SettingsImport';
+import { SettingsSyncChoices } from './SettingsSync';
 import { accountLogo, logoFromFile, setAccountLogo } from '../lib/accountLogos';
 import {
   bindKey,
@@ -1517,7 +1518,10 @@ function GeneralSection() {
         </SettingsGroup>
       </Show>
       <SettingsGroup title={t('settings.general.anotherComputer')}>
-        <Field label={t('settings.general.settings')} class="st-field-top">
+        <Field label={t('settingsSync.label')} class="st-field-top">
+          <SettingsSyncChoices />
+        </Field>
+        <Field label={t('settings.general.settings')} class="st-field-top st-divided">
           <SendSettings />
         </Field>
       </SettingsGroup>

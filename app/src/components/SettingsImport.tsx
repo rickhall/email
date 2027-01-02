@@ -153,7 +153,7 @@ function ImportDialog(props: { messageId: number; preview: SettingsPreview; onCl
 }
 
 /** A line of the preview under its box. */
-function Tick(props: { on: boolean; disabled?: boolean; onChange: (on: boolean) => void; children: JSX.Element }) {
+export function Tick(props: { on: boolean; disabled?: boolean; onChange: (on: boolean) => void; children: JSX.Element }) {
   return (
     <label class="si-account" classList={{ disabled: !!props.disabled }}>
       <input type="checkbox" checked={props.on} disabled={props.disabled} onChange={(e) => props.onChange(e.currentTarget.checked)} />

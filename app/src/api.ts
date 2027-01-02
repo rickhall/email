@@ -41,6 +41,9 @@ import type {
   SettingsApplied,
   SettingsSaved,
   SettingsOffer,
+  SettingsSynced,
+  SettingsSyncAnswer,
+  SettingsSyncMode,
   Identity,
   SenderPage,
   Card,
@@ -475,6 +478,12 @@ export const api = {
   /** `accounts`: those ticked in the preview, added or overwritten; `settings`: the rest too. */
   settingsImport: (id: number, accounts: string[], settings: boolean): Promise<SettingsApplied> =>
     call('settings_import', { id, accounts, settings }),
+  // Kept in step between the user's computers (#146): lib/settingsSync.ts.
+  settingsSyncState: (): Promise<SettingsSynced> => call('settings_sync_state', undefined),
+  setSettingsSync: (account: string | null, mode: SettingsSyncMode): Promise<void> => call('set_settings_sync', { account, mode }),
+  settingsSync: (ui: Record<string, unknown>, took: string[]): Promise<SettingsSynced> => call('settings_sync', { ui, took }),
+  settingsSyncAnswer: (ui: Record<string, unknown>, answer: SettingsSyncAnswer): Promise<SettingsSynced> =>
+    call('settings_sync_answer', { ui, answer }),
   /** Whether a picture that only loads over plain http may be fetched that way. */
   httpPictures: (): Promise<boolean> => call('http_pictures', undefined),
   setHttpPictures: (on: boolean): Promise<void> => call('set_http_pictures', { on }),

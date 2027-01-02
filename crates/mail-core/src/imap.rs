@@ -570,6 +570,98 @@ impl Connection {
         Ok((mb.exists, mb.unseen.unwrap_or(0)))
     }
 
+    /// The folder that keeps the settings in step (`settings_sync`): at the top, or under INBOX
+    /// where that's the only place for folders. With `make`, made if it isn't there, and not
+    /// subscribed to: most mail apps then don't list it.
+    pub async fn settings_folder(&mut self, make: bool) -> Result<Option<String>> {
+        let name = crate::settings_sync::FOLDER;
+        if let Some(raw) = self.find_settings_folder().await? {
+            return Ok(Some(raw));
+        }
+        // A listing cut short by a closed connection looks like none there, which would have this
+        // computer's settings saved as the first. Every server lists INBOX: this one still answers.
+        let inbox: Vec<_> = self.session.list(Some(""), Some("INBOX")).await?.try_collect().await?;
+        if inbox.is_empty() {
+            return Err(disconnected("looking for the settings' folder: the connection closed".into()));
+        }
+        if !make {
+            return Ok(None);
+        }
+        let refused = match self.session.create(name).await {
+            Ok(()) => return Ok(Some(name.to_string())),
+            Err(e @ async_imap::error::Error::No(_)) => e,
+            Err(e) => return Err(e.into()),
+        };
+        // Refused as another computer made it just now? Then it's that one, not a second under INBOX.
+        if let Some(raw) = self.find_settings_folder().await? {
+            return Ok(Some(raw));
+        }
+        let under = format!("INBOX{}{name}", self.separator(None).await?);
+        match self.session.create(&under).await {
+            Ok(()) => Ok(Some(under)),
+            Err(async_imap::error::Error::No(_)) => match self.find_settings_folder().await? {
+                Some(raw) => Ok(Some(raw)),
+                None => Err(anyhow::Error::from(refused).context(format!("making the folder \"{name}\", which keeps the settings"))),
+            },
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The settings' folder: at the top, or else under INBOX.
+    async fn find_settings_folder(&mut self) -> Result<Option<String>> {
+        let name = crate::settings_sync::FOLDER;
+        self.selected = None;
+        let found: Vec<_> = self.session.list(Some(""), Some(&crate::actions::quote(&format!("*{name}")))).await?.try_collect().await?;
+        let under_inbox = |n: &&async_imap::types::Name| {
+            let parent = n.name().strip_suffix(name).and_then(|p| p.strip_suffix(n.delimiter().unwrap_or("/")));
+            parent.is_some_and(|p| p.eq_ignore_ascii_case("INBOX"))
+        };
+        if let Some(n) = found.iter().find(|n| n.name() == name).or_else(|| found.iter().find(under_inbox)) {
+            return Ok(Some(n.name().to_string()));
+        }
+        // One made hidden by another computer (through Microsoft Graph) may be there unlisted.
+        match self.session.examine(name).await {
+            Ok(mb) if mb.uid_validity.is_some() => Ok(Some(name.to_string())),
+            Ok(_) => Err(disconnected("looking for the settings' folder: the connection closed".into())),
+            Err(async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The settings' folder's UIDVALIDITY and its messages' UIDs, oldest first. Opened anew, so
+    /// they're as the server has them now.
+    pub async fn settings_listed(&mut self, folder: &str) -> Result<(u32, Vec<u32>)> {
+        let mb = self.select(folder).await?;
+        let mut uids = if mb.exists == 0 { Vec::new() } else { self.uid_search_all().await? };
+        if uids.is_empty() && mb.exists > 0 {
+            return Err(disconnected("looking at the settings' folder: the connection closed".into()));
+        }
+        uids.sort_unstable();
+        Ok((mb.uid_validity.unwrap_or(0), uids))
+    }
+
+    pub async fn add_settings(&mut self, folder: &str, raw: &[u8]) -> Result<()> {
+        self.session.append(folder, Some("(\\Seen)"), None, raw).await?;
+        Ok(())
+    }
+
+    /// Take messages out of the settings' folder for good: as `remove_waiting`; without UIDPLUS
+    /// with a plain EXPUNGE, unless that would take someone else's along (they stay marked then).
+    pub async fn remove_settings(&mut self, folder: &str, trash: Option<&str>, uids: &[u32]) -> Result<()> {
+        if self.caps.uidplus {
+            return self.remove_waiting(folder, trash, uids).await;
+        }
+        self.ensure_selected(folder).await?;
+        let r: Vec<_> = self.session.uid_store(&uid_set(uids), "+FLAGS.SILENT (\\Deleted)").await?.try_collect().await?;
+        drop(r);
+        if self.session.uid_search("DELETED").await?.iter().any(|u| !uids.contains(u)) {
+            return Ok(());
+        }
+        let r: Vec<_> = self.session.expunge().await?.try_collect().await?;
+        drop(r);
+        Ok(())
+    }
+
     /// The server's hierarchy separator under `parent` (a raw name), or at the top ("" when it
     /// has no hierarchy).
     pub async fn separator(&mut self, parent: Option<&str>) -> Result<String> {
