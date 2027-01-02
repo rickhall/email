@@ -352,8 +352,7 @@ pub fn body_summary(raw: &[u8]) -> (Option<String>, bool) {
     let snippet = msg.body_preview(160).map(|s| {
         s.split_whitespace().collect::<Vec<_>>().join(" ")
     });
-    let has_attachments = msg.attachments().any(|a| !is_inline_image(&msg, a));
-    (snippet, has_attachments)
+    (snippet, !stored_attachments(&msg).is_empty())
 }
 
 /// What a reply adds, as its chat notification shows it (#131): its plain text without the lines
@@ -392,12 +391,9 @@ pub fn chat_text(raw: &[u8]) -> Option<String> {
 /// its first emoji). Anything malformed isn't one: the message is shown as written.
 pub fn reaction_of(raw: &[u8]) -> Option<String> {
     let msg = MessageParser::default().parse(raw)?;
-    let is = |p: &mail_parser::MessagePart, t: &str, s: &str| {
-        p.content_type().is_some_and(|ct| ct.ctype().eq_ignore_ascii_case(t) && ct.subtype().is_some_and(|x| x.eq_ignore_ascii_case(s)))
-    };
     let disposition = |p: &mail_parser::MessagePart| p.content_disposition().map(|d| d.ctype().to_ascii_lowercase());
     for p in &msg.parts {
-        if is(p, "text", "vnd.google.email-reaction+json") && disposition(p).as_deref() != Some("attachment") {
+        if marks_reaction(p) {
             let v: serde_json::Value = serde_json::from_slice(p.contents()).ok()?;
             let emoji = v.get("emoji")?.as_str()?.trim();
             return (v.get("version")?.as_i64()? == 1 && is_emoji(emoji)).then(|| emoji.to_string());
@@ -410,7 +406,7 @@ pub fn reaction_of(raw: &[u8]) -> Option<String> {
     };
     outer
         .into_iter()
-        .filter(|p| disposition(p).as_deref() == Some("reaction") && is(p, "text", "plain"))
+        .filter(|p| disposition(p).as_deref() == Some("reaction") && p.content_type().is_some_and(|_| part_mime(p) == "text/plain"))
         .find_map(|p| std::str::from_utf8(p.contents()).ok()?.split_whitespace().next().filter(|e| is_emoji(e)).map(str::to_string))
 }
 
@@ -752,10 +748,16 @@ fn attachment_name(part: &mail_parser::MessagePart) -> String {
 }
 
 /// The attachments shown for a stored message, in order: everything mail-parser reports as an
-/// attachment except inline images (those are rendered in the body). Shared by the reader
+/// attachment except inline images (those are rendered in the body) and what marks a reaction
+/// (`reaction_of`: it says so to a program, and is no file). Shared by the reader
 /// and by extraction so an attachment's index means the same thing in both.
 fn stored_attachments<'a>(msg: &'a mail_parser::Message<'a>) -> Vec<&'a mail_parser::MessagePart<'a>> {
-    msg.attachments().filter(|p| !is_inline_image(msg, p)).collect()
+    msg.attachments().filter(|p| !is_inline_image(msg, p) && !marks_reaction(p)).collect()
+}
+
+/// Gmail's part for a reaction, unless someone attached it as a file.
+fn marks_reaction(part: &mail_parser::MessagePart) -> bool {
+    part_mime(part) == "text/vnd.google.email-reaction+json" && !part.content_disposition().is_some_and(|d| d.is_attachment())
 }
 
 /// Decoded bytes of the `index`-th stored attachment: (name, mime, bytes).
@@ -1077,7 +1079,8 @@ pub(crate) mod tests {
             assert_eq!(reaction_of(gmail_reaction(bad, "").as_bytes()), None, "{bad}");
         }
         // An attachment of that type isn't one either.
-        assert_eq!(reaction_of(gmail_reaction(r#"{"emoji":"👍","version":1}"#, "Content-Disposition: attachment; filename=r.json\r\n").as_bytes()), None);
+        let attached = gmail_reaction(r#"{"emoji":"👍","version":1}"#, "Content-Disposition: attachment; filename=r.json\r\n");
+        assert_eq!(reaction_of(attached.as_bytes()), None);
         // RFC 9078: the whole message, or a part of its outermost multipart.
         let whole = "From: Jane Doe <jane@example.com>\r\nIn-Reply-To: <a@example.com>\r\nSubject: Lunch\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: reaction\r\n\r\n😂\r\n";
         assert_eq!(reaction_of(whole.as_bytes()).as_deref(), Some("😂"));
@@ -1086,6 +1089,31 @@ pub(crate) mod tests {
         // An ordinary reply, even one that's only an emoji, isn't.
         let plain = "From: Jane Doe <jane@example.com>\r\nIn-Reply-To: <a@example.com>\r\nSubject: Re: Lunch\r\nContent-Type: text/plain\r\n\r\n👍\r\n";
         assert_eq!(reaction_of(plain.as_bytes()), None);
+    }
+
+    /// What marks a reaction is for programs: no file to open or save, in the message shown as
+    /// written (the one it answers isn't here yet), its row or a search.
+    #[test]
+    fn what_marks_a_reaction_is_no_attachment() {
+        let files = |raw: &str| render(1, raw.as_bytes(), 0).unwrap().attachments.into_iter().map(|a| a.name).collect::<Vec<_>>();
+        // (A newer format's too: the message shows as written, and that's no file either.)
+        for json in [r#"{"emoji":"👍","version":1}"#, r#"{"emoji":"👍","version":2}"#] {
+            let raw = gmail_reaction(json, "");
+            assert_eq!(files(&raw), Vec::<String>::new(), "{json}");
+            assert!(!body_summary(raw.as_bytes()).1 && stored_attachment_count(raw.as_bytes()) == 0, "{json}");
+            assert_eq!(search_text(raw.as_bytes(), &[], true).unwrap().1, "", "{json}");
+        }
+        // A file beside it is still one, and the first.
+        let raw = format!(
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\n{}\r\n--m\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=seeds.csv\r\n\r\na,b\r\n--m--\r\n",
+            gmail_reaction(r#"{"emoji":"👍","version":1}"#, "").split_once("MIME-Version: 1.0\r\n").unwrap().1
+        );
+        assert_eq!(files(&raw), ["seeds.csv"]);
+        assert!(body_summary(raw.as_bytes()).1);
+        assert_eq!(stored_attachment(raw.as_bytes(), 0).unwrap().0, "seeds.csv");
+        // Someone attached one as a file.
+        let raw = gmail_reaction(r#"{"emoji":"👍","version":1}"#, "Content-Disposition: attachment; filename=r.json\r\n");
+        assert_eq!(files(&raw), ["r.json"]);
     }
 
     /// A one-page PDF saying `text` (in Helvetica), for tests.

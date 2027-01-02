@@ -917,6 +917,12 @@ const MIGRATIONS: &[(&str, fn(&Connection) -> Result<()>)] = &[
     }),
     // whether an account's unread mail counts in the Dock icon's number (its Notifications tab)
     ("accounts in the dock's number", |db| add_column(db, "accounts", "notify_count", "INTEGER NOT NULL DEFAULT 1")),
+    // what marks a reaction counted as an attachment: those stored before have none, unless there
+    // is a file as well (`attachments_stored`, or left on the server)
+    ("reactions' attachments", |db| {
+        db.execute("UPDATE messages SET has_attachments=0 WHERE reaction<>'' AND has_attachments=1 AND omitted IS NULL AND attachments_stored=0", [])?;
+        Ok(())
+    }),
 ];
 const SCHEMA_VERSION: i64 = BASE_VERSION + MIGRATIONS.len() as i64;
 /// Steps folded into `SCHEMA` when the base moved up: a database that recorded them has their
@@ -942,7 +948,11 @@ const FOLDED_STEPS: &[&str] = &[];
 /// When in doubt, leave it out: the older build then says it can't open the mail, and nothing is
 /// harmed. (The steps up to "accounts in the dock's number" needn't be here: every build that
 /// reads the marks has them.)
-const SAFE_STEPS: &[&str] = &[];
+const SAFE_STEPS: &[&str] = &[
+    // (Nothing added: a flag put right, which an older build reads as it always did. A reaction that
+    // one stores has the flag again, and a paperclip by its row, no more.)
+    "reactions' attachments",
+];
 
 /// The steps a database has had, by name (see `MIGRATIONS`).
 const MIGRATIONS_TABLE: &str =
@@ -8821,7 +8831,7 @@ mod tests {
 
     #[test]
     fn a_reaction_is_shown_on_the_message_it_reacts_to_once_its_body_is_here() {
-        let dir = std::env::temp_dir().join(format!("mail-core-reaction-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mail-core-reaction-shown-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = Store::open(&dir).unwrap();
         let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "h", 993).unwrap();
@@ -8854,6 +8864,42 @@ mod tests {
         // a reaction too).
         assert_eq!((v[2].reaction.as_deref(), v[2].replies_to), (None, Some(first)), "an ordinary reply");
         assert_eq!((v[0].reaction.as_deref(), v[0].replies_to), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Builds before this one took what marks a reaction for an attachment: those they stored
+    /// have none once it's opened here, unless a file came with it.
+    #[test]
+    fn a_reaction_stored_before_loses_the_attachment_it_never_had() {
+        let dir = std::env::temp_dir().join(format!("mail-core-reaction-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let acct = store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "h", 993).unwrap();
+        store
+            .sync_folder_list(acct.id, &[ListedFolder { raw_name: "INBOX".into(), path: vec!["INBOX".into()], role: Some(FolderRole::Inbox), selectable: true }])
+            .unwrap();
+        let inbox = store.folders(acct.id).unwrap()[0].id;
+        let mk = |uid: u32| HeaderRecord { gm_msgid: None, gm_labels: None, message_id: Some(format!("r{uid}@example.com")), ..rec(uid, 0, &[]) };
+        store.upsert_headers(acct.id, inbox, &[mk(1), mk(2), mk(3), mk(4)], &HashMap::new()).unwrap();
+        let ids: Vec<i64> = (1..=4)
+            .map(|uid| store.db().query_row("SELECT message_id FROM entries WHERE folder_id=?1 AND uid=?2", params![inbox, uid], |r| r.get(0)).unwrap())
+            .collect();
+        let react = "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nJane reacted\r\n--b\r\nContent-Type: text/vnd.google.email-reaction+json\r\n\r\n{\"emoji\":\"👍\",\"version\":1}\r\n--b--\r\n";
+        let with = |part: &str| format!("MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\n{}\r\n--m\r\n{part}\r\n--m--\r\n", react.split_once("\r\n").unwrap().1);
+        let file = "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=seeds.pdf\r\n\r\n%PDF-";
+        // As such a build stored them: a reaction; one with a file; one whose file is still on the
+        // server; and an ordinary message with a file.
+        store.store_body(ids[0], react.as_bytes(), None, true, None).unwrap();
+        store.store_body(ids[1], with(file).as_bytes(), None, true, None).unwrap();
+        store.store_body(ids[2], react.as_bytes(), None, true, Some("[]")).unwrap();
+        store.store_body(ids[3], b"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=seeds.pdf\r\n\r\n%PDF-", None, true, None).unwrap();
+        store.db().execute("DELETE FROM migrations WHERE name='reactions'' attachments'", []).unwrap();
+        let files = |store: &Store| ids.iter().map(|id| store.db().query_row("SELECT has_attachments FROM messages WHERE id=?1", [id], |r| r.get(0)).unwrap()).collect::<Vec<bool>>();
+        assert_eq!(files(&store), [true; 4]);
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(files(&store), [false, true, true, true]);
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10109,7 +10155,7 @@ mod tests {
             "ALTER TABLE address_book DROP COLUMN first; ALTER TABLE address_book DROP COLUMN last;
              ALTER TABLE address_book DROP COLUMN email_labels; ALTER TABLE address_book DROP COLUMN phone_labels;
              DELETE FROM migrations WHERE name='contacts'' names and labels'; PRAGMA user_version={};",
-            SCHEMA_VERSION - 1
+            SCHEMA_VERSION - 2
         ))
         .unwrap();
         drop(db);
@@ -11034,12 +11080,12 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         store.insert_account("john.doe@example.com", "John Doe", Provider::Imap, "imap.example.com", 993).unwrap();
         drop(store);
-        let (missed, _) = MIGRATIONS[MIGRATIONS.len() - 10];
+        let (missed, _) = MIGRATIONS[MIGRATIONS.len() - 11];
         assert_eq!(missed, "muted accounts", "the test drops that step's column");
         {
             let db = Connection::open(dir.join("mail.db")).unwrap();
             db.execute("DELETE FROM migrations WHERE name=?1", [missed]).unwrap();
-            db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 9)).unwrap();
+            db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; PRAGMA user_version={};", SCHEMA_VERSION - 10)).unwrap();
         }
         let store = Store::open(&dir).unwrap();
         let id = store.accounts().unwrap()[0].id;
@@ -11275,7 +11321,7 @@ mod tests {
             // senders, for each account's notifications, for mail through Graph, for List-Ids and
             // for muted accounts, for senders' checks, for reactions, for the chat index and for
             // chat edits
-            SCHEMA_VERSION - 19
+            SCHEMA_VERSION - 20
         ))
         .unwrap();
         drop(db);
@@ -11299,7 +11345,7 @@ mod tests {
         };
         // As version 24 left it: no column for muting (the senders' checks step comes after).
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 10)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 11)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         // Added, not muted; what was set before is kept.
@@ -11454,7 +11500,7 @@ mod tests {
         // step adds it, and the background batches fill it in.
         drop(store);
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 9)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE messages DROP COLUMN sender_auth; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 10)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         let auth = |id: i64| -> Option<i64> { store.rdb().query_row("SELECT sender_auth FROM messages WHERE id=?1", [id], |r| r.get(0)).unwrap() };
@@ -11482,7 +11528,7 @@ mod tests {
             // at 22, before the Graph step (23), the one for List-Ids (24), the one for muted
             // accounts (25), the one for senders' checks (26), the one for reactions (27), the chat
             // index (28) and the one for chat edits (29)
-            SCHEMA_VERSION - 12
+            SCHEMA_VERSION - 13
         ))
         .unwrap();
         drop(db);
@@ -11503,7 +11549,7 @@ mod tests {
         // As a build of #104 left it: its step (the sender_auth column) as 25, so at 25 without
         // the muted accounts' column; the step for muted accounts (25) is skipped, as done.
         let db = Connection::open(dir.join("mail.db")).unwrap();
-        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 9)).unwrap();
+        db.execute_batch(&format!("ALTER TABLE accounts DROP COLUMN notify_muted; DROP TABLE migrations; PRAGMA user_version={};", SCHEMA_VERSION - 10)).unwrap();
         drop(db);
         let store = Store::open(&dir).unwrap();
         assert_eq!(store.accounts().unwrap().len(), 1, "the accounts read, the column there");
