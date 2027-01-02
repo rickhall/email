@@ -11754,6 +11754,8 @@ describe('a message that failed to send', () => {
     const { page, errors, close } = await open({
       threaded: false,
       init: () => {
+        // (It runs in every frame, the message's too: once it's sent, that would put it back.)
+        if (localStorage.getItem('mock.scheduled')) return;
         localStorage.setItem('send.undoSeconds', '0');
         const request = {
           accountId: 1, to: [{ name: 'Jane Doe', addr: 'jane.doe@example.org' }], cc: [], bcc: [], subject: 'Lunch on Friday',
