@@ -110,6 +110,18 @@ async function searchOptions(page) {
   return menu;
 }
 
+/** The message as compose window `w` has saved it matches each of `as`. It's saved a moment after
+ *  it's changed, and later on a slow machine: waited for, 10 s at most. */
+async function savedAs(w, ...as) {
+  const saved = () => w.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.drafts') ?? '{}')).map((d) => d.html).join(''));
+  let html = await saved();
+  for (let i = 0; i < 100 && !as.every((re) => re.test(html)); i++) {
+    await w.waitForTimeout(100);
+    html = await saved();
+  }
+  for (const re of as) assert.match(html, re, html || 'nothing saved');
+}
+
 /** Wait until `locator`'s text is `want` (or time out with what it was). */
 /** Choose `label` in one of our drop-downs (components/Select.tsx): `box` is its button. */
 async function choose(box, label) {
@@ -425,12 +437,13 @@ describe('compose', () => {
       await w.locator('.fmt-btn[aria-label="Code block"]').click();
       await editor.locator('pre', { hasText: 'plain words' }).waitFor();
       // What's kept (and sent) carries its own styles: the recipient's mail app has none of ours.
-      await w.waitForTimeout(900);
-      const html = await w.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.drafts') ?? '{}')).map((d) => d.html).join(''));
       // (The browser writes the styles its own way: rgb() colours, spaces.)
-      assert.match(html, /<p>Run <code style="[^"]*font-family:[^"]*monospace[^"]*">age<\/code> first\.<\/p>/, html);
-      assert.match(html, /<pre style="[^"]*background:[^"]*white-space: ?pre-wrap[^"]*"><code>age\(\) \{\n    local t<\/code><\/pre>/, html);
-      assert.match(html, /<pre style="[^"]*"><code>plain words<\/code><\/pre>/, html);
+      await savedAs(
+        w,
+        /<p>Run <code style="[^"]*font-family:[^"]*monospace[^"]*">age<\/code> first\.<\/p>/,
+        /<pre style="[^"]*background:[^"]*white-space: ?pre-wrap[^"]*"><code>age\(\) \{\n    local t<\/code><\/pre>/,
+        /<pre style="[^"]*"><code>plain words<\/code><\/pre>/,
+      );
       assert.deepEqual(errors, []);
     } finally {
       await close();
@@ -497,9 +510,7 @@ describe('compose', () => {
       await w.keyboard.press('Escape');
       assert.equal(await w.locator('.tbl-menu').count(), 0);
       // Kept (and sent) with its borders on each cell.
-      await w.waitForTimeout(900);
-      const html = await w.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.drafts') ?? '{}')).map((d) => d.html).join(''));
-      assert.match(html, /<table data-grid="" style="[^"]*border-collapse: ?collapse[^"]*"><tbody><tr><th[^>]* style="[^"]*border: ?1px solid[^"]*"[^>]*><p style="margin:0">Item<\/p><\/th>/, html);
+      await savedAs(w, /<table data-grid="" style="[^"]*border-collapse: ?collapse[^"]*"><tbody><tr><th[^>]* style="[^"]*border: ?1px solid[^"]*"[^>]*><p style="margin:0">Item<\/p><\/th>/);
       await act('Delete table');
       assert.equal(await editor.locator('table').count(), 0);
       assert.deepEqual(errors, []);
@@ -627,11 +638,7 @@ describe('compose', () => {
       await select('Red words'.length);
       await choose('Text color', 'Red');
       await editor.locator('span[style*="color"]', { hasText: 'Red words' }).waitFor();
-      await w.waitForTimeout(900);
-      const saved = () => w.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.drafts') ?? '{}')).map((d) => d.html).join(''));
-      const html = await saved();
-      assert.match(html, /<span style="color: ?(#d1242f|rgb\(209, 36, 47\));?">Red words<\/span>/, html);
-      assert.match(html, /<mark [^>]*style="background-color: ?(#fff3a3|rgb\(255, 243, 163\))[^"]*">marked ones<\/mark>/, html);
+      await savedAs(w, /<span style="color: ?(#d1242f|rgb\(209, 36, 47\));?">Red words<\/span>/, /<mark [^>]*style="background-color: ?(#fff3a3|rgb\(255, 243, 163\))[^"]*">marked ones<\/mark>/);
       // Default takes the colour off again.
       await choose('Text color', 'Default');
       assert.equal(await editor.locator('span[style*="color"]').count(), 0);
@@ -992,10 +999,8 @@ describe('compose', () => {
       await w.keyboard.press('Enter');
       await w.keyboard.type('---');
       await editor.locator('hr').waitFor();
-      await w.waitForTimeout(900);
-      const html = await w.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.drafts') ?? '{}')).map((d) => d.html).join(''));
       // (The browser writes the border its own way.)
-      assert.match(html, /<p>Above<\/p><hr style="[^"]*border[^"]*">/, html.slice(-600));
+      await savedAs(w, /<p>Above<\/p><hr style="[^"]*border[^"]*">/);
       // A heading: `# ` as in Markdown, the button, its size inline.
       await w.keyboard.type('# Plan');
       await editor.locator('h1', { hasText: 'Plan' }).waitFor();
@@ -1003,9 +1008,7 @@ describe('compose', () => {
       await w.locator('.fmt-btn[aria-label="Heading"]').click();
       assert.equal(await editor.locator('h1').count(), 0, 'the button turns it back');
       await w.locator('.fmt-btn[aria-label="Heading"]').click();
-      await w.waitForTimeout(900);
-      const withHeading = await w.evaluate(() => Object.values(JSON.parse(localStorage.getItem('mock.drafts') ?? '{}')).map((d) => d.html).join(''));
-      assert.match(withHeading, /<h1 style="[^"]*font-size: ?20px[^"]*">Plan<\/h1>/, withHeading);
+      await savedAs(w, /<h1 style="[^"]*font-size: ?20px[^"]*">Plan<\/h1>/);
       assert.deepEqual(errors, []);
     } finally {
       await close();
